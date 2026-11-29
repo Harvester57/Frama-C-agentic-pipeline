@@ -312,6 +312,7 @@ class TestCli:
         assert cgt.main([str(bad), "--root", str(tmp_path), "--no-allowlist"]) == 1
         assert "a.c:1: [control-char]" in capsys.readouterr().out
 
+    @pytest.mark.slow
     def test_the_repository_is_clean(self) -> None:
         """Every tracked file passes, apart from the justified entries in check_generated_text.allow."""
         allow = cgt.load_allowlist(cgt.DEFAULT_ALLOWLIST)

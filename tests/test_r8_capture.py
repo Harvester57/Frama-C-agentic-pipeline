@@ -382,9 +382,7 @@ def test_ci_checks_both_images():
 @pytest.mark.unit
 def test_every_script_module_is_first_party():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    block = re.search(r"^known-first-party = \[(.*?)^\]", text, re.MULTILINE | re.DOTALL)
-    assert block
-    first_party = re.findall(r'"([^"]+)"', block.group(1))
-    modules = {p.stem for p in (ROOT / "scripts").glob("*.py")}
-    assert modules <= set(first_party), sorted(modules - set(first_party))
-    assert first_party == sorted(first_party)
+    m = re.search(r"^src = \[([^\]]+)\]", text, re.MULTILINE)
+    assert m, "expected [tool.ruff] src = [...] in pyproject.toml"
+    src_dirs = re.findall(r'"([^"]+)"', m.group(1))
+    assert {"scripts", "tests", "tools"} <= set(src_dirs)

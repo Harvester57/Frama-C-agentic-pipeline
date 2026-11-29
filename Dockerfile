@@ -171,9 +171,9 @@ COPY templates/ /opt/framac-pipeline/templates/
 COPY schemas/ /opt/framac-pipeline/schemas/
 COPY skills/ /opt/framac-pipeline/skills/
 COPY docs/references/ /opt/framac-pipeline/docs/references/
-# Jobs run as an arbitrary non-root uid (the wrappers pass --user <host uid>:<host gid>; compose uses
-# FRAMAC_UID/FRAMAC_GID): everything they read must be world-readable, and HOME plus the default working
-# directory must be writable by any uid (sticky, like /tmp), since that uid has no passwd entry or home.
+# Jobs run as an arbitrary non-root uid (the wrappers pass --user <host uid>:<host gid>): everything
+# they read must be world-readable, and HOME plus the default working directory must be writable by
+# any uid (sticky, like /tmp), since that uid has no passwd entry or home.
 RUN chmod -R a+rX /opt/framac-pipeline \
     && chmod a+x /opt/framac-pipeline/scripts/*.py /opt/framac-pipeline/scripts/*.sh \
     && mkdir -p /home/opam/.cache /framac-run /framac-scratch /framac-cache \

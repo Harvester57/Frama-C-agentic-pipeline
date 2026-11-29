@@ -1034,7 +1034,8 @@ def test_strlcpy_and_strlcat_shim_compiles_where_libc_does_not_declare_them():
 
 def test_effects_only_shim_is_built_and_linked(tmp_path, modern_cli):
     fake = FakeEacslGcc(instrumented_text=EFFECTS_INSTRUMENTED)
-    res = R.compile_eacsl_binary([str(_src(tmp_path))], tmp_path / "fuzz_mod", runner=fake, use_cache=False)
+    with pytest.warns(UserWarning, match=r"libc call\(s\) without errno shim: getsockname, socketpair, strtol"):
+        res = R.compile_eacsl_binary([str(_src(tmp_path))], tmp_path / "fuzz_mod", runner=fake, use_cache=False)
     assert res["returncode"] == 0, res
     assert res["errno_shim"]["eacsl_effects"] == ["strtol", "getsockname", "socketpair", "strerror", "gmtime"]
     link = fake.calls[-1][fake.calls[-1].index("-l") + 1].split()
