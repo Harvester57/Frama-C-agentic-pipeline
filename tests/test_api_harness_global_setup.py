@@ -828,6 +828,10 @@ harness_c = f'''
 #include <string.h>
 #include "global_lib.h"
 #define FRAMAC_FUZZ_COPY(b, o) ((b) + (o))
+#define FRAMAC_PROBE_CASE_START(c) ((void)0)
+#define FRAMAC_PROBE_INIT_FAIL(c) ((void)0)
+#define FRAMAC_PROBE_RET_I64(c, v) ((void)0)
+#define FRAMAC_PROBE_RET_PTR(c, p) ((void)0)
 extern int g_configured_hits;
 int run_case(const uint8_t *fuzz_buf, size_t fuzz_len) {{
     {stmt}

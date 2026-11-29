@@ -255,6 +255,10 @@ def test_generated_case_with_stub_and_terminator_runs_clean_under_asan(tmp_path)
             "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n"
             '#include "walk.h"\n'
             "#define FRAMAC_FUZZ_COPY(b, o) ((b) + (o))\n"
+            "#define FRAMAC_PROBE_CASE_START(c) ((void)0)\n"
+            "#define FRAMAC_PROBE_INIT_FAIL(c) ((void)0)\n"
+            "#define FRAMAC_PROBE_RET_I64(c, v) ((void)0)\n"
+            "#define FRAMAC_PROBE_RET_PTR(c, p) ((void)0)\n"
             + "\n".join(stubs)
             + "\nstatic void run_case(const uint8_t *fuzz_buf, size_t fuzz_len) { "
             + body
