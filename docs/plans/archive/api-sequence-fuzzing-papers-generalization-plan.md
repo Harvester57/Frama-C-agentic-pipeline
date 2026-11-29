@@ -116,7 +116,7 @@ Two tiers and two decisions come out of it. **Nothing here can be built today.**
 
 Recorded, not planned:
 
-- [`./papers-assessed.md`](../papers-assessed.md) and [`./paper-assessments-register.md`](../paper-assessments-register.md) both present themselves as the list of assessed papers, and neither holds all of the other's rows. This assessment is recorded in the first, which the `paper-assessment` skill reads.
+- [`./papers-assessed.md`](../papers-assessed.md) and the former `paper-assessments-register.md` (now merged into `papers-assessed.md`) both presented themselves as the list of assessed papers. This assessment is recorded in `papers-assessed.md`, which the `paper-assessment` skill reads.
 - The run directories of QCBOR, mpack and libmodbus are gone from `C:\Users\Florian\framac-pipeline\`, so the censuses of [`./harness-and-spec-papers-generalization-plan.md`](./harness-and-spec-papers-generalization-plan.md) (Sections 5 to 7) cannot be repeated or extended from disk.
 - `plan` in [`../../scripts/api_harness.py`](../../../scripts/api_harness.py) drops the reason when a lifecycle case cannot be built, so no `api_skipped` entry or note says why a handle type has none. Added on 2026-11-20 as an open pipeline gap to the lifecycle entry of [`../troubleshooting/harnesses-and-seeds.md`](../../troubleshooting/harnesses-and-seeds.md) ("Still open").
 - The row "Matches the threat model" of [`./schema-driven-api-harness-plan.md`](./schema-driven-api-harness-plan.md) (Section 2) counts `pb_write` among six cases. Its generated case passes a zeroed `pb_ostream_s`, so the row says which parameters receive input bytes, not that the call does its work.

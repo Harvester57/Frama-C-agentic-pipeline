@@ -13,7 +13,7 @@ It was read at commit `60107a9` on `phase0-redesign`; line numbers refer to that
 
 The fixes are planned in [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md) (steps S0–S13 and V), on branch `phase1-remediation`. That plan re-checks every defect on `main` at `edcbf50` and records the decisions taken since this review.
 
-Priorities and classes follow [`./archive/remediation-plan.md`](./archive/remediation-plan.md):
+Priorities and classes follow [`./remediation-plan.md`](./remediation-plan.md):
 - **P0 Critical**: a unit credited without the evidence the claim implies.
 - **P1 High**: the workflow cannot finish correctly, loses findings, or weakens isolation.
 - **P2 Medium**: silent degradation, or an instruction that does not match the code.

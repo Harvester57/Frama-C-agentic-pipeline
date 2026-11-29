@@ -5,12 +5,12 @@ here is implemented. It comes from the supervision of c-ares run-1
 (`docs/runs/2026-11-16-c-ares-run1-supervision.md`, held on the c-ares supervision branch; see
 [`../runs/README.md`](../runs/README.md)) and is meant for every target, not only c-ares. Section 4
 says what the evidence does not cover. All ten proposals (`P1`–`P10`, with `P4` rejected) and their
-alignment with [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md) (`D1b`, `D4`, `D8`,
+alignment with [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md) (`D1b`, `D4`, `D8`,
 `F7`) were settled with the user on 2026-11-16; numeric thresholds remain starting values to be
 calibrated once `P5` lands. A reassessment on 2026-11-16 against the scripts and run-1's lease
 records corrected section 1.4 and added `P7g` and section 6, whose points are open. Note: held fixes from the c-ares supervision branch are written `CA-F2`,
 `CA-F10`, and `CA-F11` below so they do not collide with `F1`–`F17` of
-[`./phase1-review.md`](./phase1-review.md).
+[`./phase1-review.md`](./archive/phase1-review.md).
 
 ## 1. Problem
 
@@ -170,7 +170,7 @@ that speeds and memory peaks are not measured under ignored sub-leases or phony 
 1. **Step 0 — Infrastructure & accounting prerequisites (`P7e`, `P7f`, `P7g`, `P1c`, `P10c`,
    `P2b`).** Honor `FRAMAC_SUBLEASE_ID` in `job_budget`/`enforced_memory_mb`; separate `build` from
    `fuzz` so no compilation runs inside a `fuzz` lease (aligned with `D8` of
-   [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md)); keep a build's cache key when
+   [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md)); keep a build's cache key when
    the dependency scan is slow, and report a missing key; charge only libFuzzer execution
    time to the round budget; clamp `RLIMIT_CORE` to `min(1, hard)` in `sandbox_exec.py`; warn on
    `--fuzz-engine eacsl`.
@@ -178,7 +178,7 @@ that speeds and memory peaks are not measured under ignored sub-leases or phony 
    and judge replay speed, and Phase 1 wall-time breakdown.
 3. **Step 2 — Explore/Judge split, per-case blinding, and batch offline symbolization (`P2`,
    `P1a`/`P1b`/`P1d`, `P10a`/`P10b`).** Resolves `D4` and integrates with `D1b` and `F7` of
-   [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md).
+   [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md).
 4. **Step 3 — Per-case floor pass and peak-based memory sizing (`P6`, `P7a`–`P7d`).** `P6a` isolates
    cases via `FRAMAC_FUZZ_ONLY_CASE` and yields per-worker ASan RSS peaks to size `P7` safely with a
    `2,048 MiB` container spike cushion and in-script cgroup `oom_kill` detection.
@@ -238,7 +238,7 @@ Settled design:
 ### P2. Explore with the sanitizer engine, judge with E-ACSL
 
 Settled on 2026-11-16; resolves `D4` and integrates with `D1b`, `D8`, and `F7` of
-[`./phase1-remediation-plan.md`](./phase1-remediation-plan.md). Under `fuzz_engine = auto` with both
+[`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md). Under `fuzz_engine = auto` with both
 builds available, the two engines get distinct Make stages and resource classes instead of splitting
 one campaign 50/50:
 
@@ -247,7 +247,7 @@ one campaign 50/50:
   executions with 704 inputs supplied, so the others were never judged.
 - **Most confirmed bugs are within the sanitizers' reach; none is known to require E-ACSL fuzzing.**
   See [`../bugs-found/README.md`](../bugs-found/README.md) and `D4` in
-  [`./phase1-review.md`](./phase1-review.md):
+  [`./phase1-review.md`](./archive/phase1-review.md):
   - The minmea bugs came from UBSan. The QCBOR shift bugs and the CryptoLib bug are reported by
     both engines.
   - On libmnl, session notes of 2026-11-07 have ASan+UBSan alone finding LIBMNL-01, -03, -04 and

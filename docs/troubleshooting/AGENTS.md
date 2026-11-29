@@ -25,7 +25,7 @@ Place each entry in the thematic sub-document matching the component or phase wh
 
 If you add a new thematic sub-document, add it both to the table in [`./README.md`](./README.md) and to the table above.
 
-[`./resolved.md`](./resolved.md) is not a thematic file: never add a new entry there. It only receives entries archived under section 4.
+[`./resolved.md`](./resolved.md) is a pointer stub to git history: never append new entries to it. Once an entry meets the retirement criteria in section 4, remove it from its thematic file so git history preserves it without bloating the working tree.
 
 ---
 
@@ -71,9 +71,9 @@ Because files in `docs/troubleshooting/` live **two levels below** the repositor
 
 ---
 
-## 4. Archiving Resolved Entries (`./resolved.md`)
+## 4. Retiring Resolved Entries (Git History)
 
-The thematic files list what is still actionable. Move an entry to [`./resolved.md`](./resolved.md) only when nothing in it is:
+The thematic files list what is still actionable. Remove an entry from its thematic file only when nothing in it is still open:
 
 - **Fixed:** every pipeline defect it records is fixed on `main`. Check that the commits are ancestors of `main` (`git merge-base --is-ancestor <sha> main`) and that the named regression test exists. A fix on an unmerged branch, or one that is "uncommitted", is not enough.
 - **Stale:** the script, flag, gate or file it describes no longer exists, or another entry supersedes it.
@@ -85,10 +85,9 @@ These entries stay in their thematic file:
 - an upstream limitation or target-side issue whose workaround still applies, which is current guidance;
 - an entry that code comments, runtime messages or tests point to (`git grep -n "docs/troubleshooting" -- scripts tests skills`).
 
-To archive an entry:
+To retire an entry:
 
-1. Cut it verbatim and put it under the `## From ./<file>` section of [`./resolved.md`](./resolved.md) for the file it came from.
-2. Add, as its first bullet, `- **Archived YYYY-MM-DD:** <fixed on main | stale | one-off>. <one-sentence reason with the commit or evidence>.`
-3. Reword any open marker left in it (for example `Pipeline bug (closed, see the archive note)`). Then `git grep -n -i "open pipeline" docs/troubleshooting/` still lists only open work.
+1. Delete it from its thematic file and state the reason and commit SHA in your commit message (git history preserves the full text; do not append it to [`./resolved.md`](./resolved.md)).
+2. Verify `git grep -n -i "open pipeline" docs/troubleshooting/` still lists only open work.
 
-If an archived symptom comes back, move the entry back to its thematic file and mark the new part open. When a kept entry's status changes (a branch merges, an upstream report is filed), update its text in the same session.
+If a retired symptom comes back, restore or re-add the entry to its thematic file and mark the new part open. When a kept entry's status changes (a branch merges, an upstream report is filed), update its text in the same session.

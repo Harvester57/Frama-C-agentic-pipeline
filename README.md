@@ -184,11 +184,13 @@ Invoke the skills from your AI coding assistant:
 
 Profiles change how much work a run does, never the evidence a finding or proof needs:
 
-| Profile | Scope | Fuzz budget per harness case (cap per link unit) | Prover budget per function | Retries before a breaker |
+| Profile | Scope | Fuzz budget per harness case (base cap per link unit, scaled by `sqrt(max(1, cases/12))` up to `3x`) | Prover budget per function | Retries before a breaker |
 | :--- | :--- | :---: | :---: | :---: |
 | `quick` | Phases 0 to 2, crash verification, and WP on Tier 1A entry chains only. Tier 3 is deferred. | 60 CPU-s (480) | 600 s | 2 |
-| `standard` (default) | All phases. Tier 3 modules get Eva and `rte` WP, without fuzzing. | 120 CPU-s (1200) | 900 s | 4 |
-| `deep` | The same scope as `standard`, with larger budgets. | 900 CPU-s (7200) | 1800 s | 6 |
+| `standard` (default) | All phases. Tier 3 modules get Eva and `rte` WP, without fuzzing. | 600 CPU-s (7200) | 900 s | 4 |
+| `deep` | The same scope as `standard`, with larger budgets. | 3600 CPU-s (43200) | 1800 s | 6 |
+
+With `FRAMAC_FUZZ_EXPLORE_JUDGE=off` (legacy rollback), fuzz budgets fall back to 60/120/900 CPU-s per case with flat link-unit caps of 480/1200/7200 CPU-s.
 
 ---
 

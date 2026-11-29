@@ -19,15 +19,37 @@ python3 -m pytest tests -n auto
 - Use `-n 0` only to debug one failing test, or to check whether a failure appears only in parallel.
 - With `FRAMAC_DOCKER_TESTS=1`, cap the workers (`-n 4`): each worker starts its own containers.
 - Tests write only under `tmp_path`, never into the repository, so they stay safe to run in parallel.
+- Run `ruff check scripts tests`, `ruff format --check scripts tests`, and `mypy scripts tests` before committing.
+- New test modules must not redefine shared module-level constants imported from another module (for example `TREE`). Check for name collisions first.
+- Known flaky tests: the concurrency/run-lock tests. Rerun once before investigating.
 
-See `tests/README.md` for the other variants and `skills/python-testing/SKILL.md` for test conventions.
+See [`./tests/README.md`](./tests/README.md) for the other variants and [`./skills/python-testing/SKILL.md`](./skills/python-testing/SKILL.md) for test conventions.
+
+## Shell & Windows environment
+
+- On Windows, prefer PowerShell for Docker and long-running commands, because Git Bash hits fork errors under load.
+- When generating files from Python, open them with `newline='\n'` so files are written with LF, not CRLF.
+- When matching container mount paths, normalize slashes rather than hand-escaping backslashes.
+- Symlinks may not work on Windows; check before relying on them.
 
 ## Generated-text guardrails
 
-- Write and change files with your file-writing/editing tools only, never through a shell heredoc or PowerShell here-string: the shell rewrites ACSL backslashes (`\result`, `\valid_read`), `\n` and line endings. (Claude Code blocks such commands with `tools/block_heredoc_writes.py`.)
-- Run Docker from PowerShell on Windows when Git Bash hits fork errors.
-- Pass commit messages via a file: write `msg.txt`, then `git commit -F msg.txt`.
+- Write and change files with your file-writing/editing tools only, never through a shell heredoc (`cat <<EOF`) or PowerShell here-string: the shell rewrites ACSL backslashes (`\result`, `\valid_read`), `\n` and line endings.
+- Pass commit messages via a file: write `msg.txt`, then `git commit -F msg.txt`. Do not pipe messages through PowerShell.
 - Run `python tools/check_generated_text.py` (whole repo, or the files you changed) before committing. It flags control characters, CRLF in `.sh`/`.py`, literal `\n` in `.sh`, mangled or backslash-less ACSL builtins, and test constants redefined from an imported module. Intended hits go in `tools/check_generated_text.allow` with a justification.
+
+## Worktrees & parallel agents
+
+- Cut agent worktrees from the current integration branch (typically `main`), never from an old commit. Confirm with `git merge-base` before dispatching.
+- When a live pipeline run is in progress, make code changes in an isolated worktree. Do not touch the run's working tree or containers.
+- Before merging, dry-run in a scratch worktree. After merging, delete only branches that are fully merged.
+- Commit only your own changes; other sessions may have uncommitted work in the same tree.
+
+## Long-running pipeline runs
+
+- Set an explicit timeout on every fuzz, Eva, or prover step.
+- Before blaming a slow phase, check what is actually running (leases, locks, container state).
+- Record every pipeline bug you hit in [`./docs/troubleshooting/`](./docs/troubleshooting/README.md).
 
 ## Documentation layout (`docs/`)
 

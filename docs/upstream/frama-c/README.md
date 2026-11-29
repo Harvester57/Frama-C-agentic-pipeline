@@ -16,8 +16,7 @@ This folder holds everything needed to report the Frama-C bugs the pipeline foun
 
 Invoke `/upstream-bug-report` whenever drafting, reviewing, validating, or filing an upstream Frama-C or MetAcsl bug report.
 
-The snapshot `./pub-frama-c_work_items_2026-11-09.csv` lists the 202 upstream items that were open
-on 2026-11-09. It predates Issues 15 to 40, so do not rely on it alone for deduplication.
+The former `./pub-frama-c_work_items_2026-11-09.csv` snapshot (202 upstream items open on 2026-11-09) has been pruned to a git-history stub. Always deduplicate against the live `pub/frama-c` tracker instead.
 
 ---
 

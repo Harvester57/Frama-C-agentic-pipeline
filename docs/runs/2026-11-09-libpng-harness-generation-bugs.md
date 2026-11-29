@@ -5,7 +5,7 @@ Target: libpng `a70313dbb`, **LF** checkout (`core.autocrlf=false`), CMake build
 Run dir: `C:\Users\Florian\framac-pipeline\libpng\run-3` (host) = `/framac-run` (container)
 Audience: a fresh engineer/model with no memory of the session. Everything needed to reproduce is below.
 
-Round 1 ([`./2026-11-08-libpng-harness-sources-bug.md`](./2026-11-08-libpng-harness-sources-bug.md)) is **fixed**: `pngfix`'s harness now has
+Round 1 (`2026-11-08-libpng-harness-sources-bug.md`, in git history) is **fixed**: `pngfix`'s harness now has
 `pngfix.c` + 16 library files, all programs link `-lz -lm`, `pnglibconf.h` is found by the prelude. This report
 covers what is left. There are **four independent defects** (A–D), ordered by impact. A blocks the run.
 
