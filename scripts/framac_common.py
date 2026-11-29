@@ -19,10 +19,10 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import shutil
 import socket
-import tempfile
 import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
@@ -217,15 +217,26 @@ def normalize_status(raw: str | None) -> str:
 def atomic_write_json(path: Path, data) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp_", suffix=".json")
+    # Create the sibling temp file with O_CREAT|O_EXCL ("x") instead of tempfile.mkstemp (which
+    # hardcodes 0o600) so permissions follow the process umask (0o644 under 0o022) and non-matching
+    # host UIDs (e.g. GHA runner 1001 vs container opam 1000) can read container-written artifacts.
+    tmp_path: Path | None = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        while True:
+            candidate = path.parent / f".tmp_{secrets.token_hex(8)}.json"
+            try:
+                f = open(candidate, "x", encoding="utf-8", newline="\n")
+            except FileExistsError:
+                continue
+            tmp_path = candidate
+            break
+        with f:
             json.dump(data, f, indent=2, sort_keys=False, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp_path, path)
     except Exception:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
         raise
 
 

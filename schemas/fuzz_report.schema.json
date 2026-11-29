@@ -27,7 +27,9 @@
         "remedies": {
           "type": "array",
           "items": {"type": "string", "minLength": 1}
-        }
+        },
+        "reason": {"type": "string", "minLength": 1},
+        "setup_function": {"type": "string", "minLength": 1}
       },
       "required": ["case", "fingerprint", "crashes"],
       "additionalProperties": false
@@ -140,6 +142,11 @@
       "uniqueItems": true
     },
     "unspent_budget_s": {"type": ["number", "null"], "minimum": 0},
+    "stopped_reason": {
+      "type": "string",
+      "enum": ["budget", "plateau", "crash"]
+    },
+    "cpu_saved_s": {"type": "number", "minimum": 0},
     "telemetry": {"$ref": "#/definitions/telemetry"},
     "artifacts": {
       "type": "array",

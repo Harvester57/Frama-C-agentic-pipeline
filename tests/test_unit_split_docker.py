@@ -6,7 +6,7 @@ pipeline path: `phase0_dump.ml` -> `phase0_model.build_model` -> `build_callgrap
 `generate_harness.generate_module_harness` -> `fuzz_build.build_module_binary` (sanitizers and/or
 E-ACSL) -> binary execution -> `run_eva_slice.run_eva_on_slice`.
 
-Covers every counterexample from `docs/plans/unit-split-address-flow-review.md` (CE-1..CE-7) plus
+Covers every counterexample from `docs/plans/archive/unit-split-address-flow-review.md` (CE-1..CE-7) plus
 deliberate link-stub abort detection (both ASan and E-ACSL, C4/C5) and deliberate omitted-body Eva
 rejection (C6). Opt-in via `FRAMAC_DOCKER_TESTS=1`.
 """
@@ -133,6 +133,9 @@ def _build_and_exec(
 
 def _run_full_pipeline(spec: dict[str, Any]) -> dict[str, Any]:
     os.chdir(RUN_DIR)
+    # Synthetic fixtures use kind="executable" with explicit api_* entry_points and no main()/threat model;
+    # keep V1 entry-point scoping so unit_split clusters those declared entry_points.
+    os.environ["FRAMAC_HARNESS_SCOPE_V2"] = "off"
     # Reuse the module-scoped compiled `phase0_dump.cmxs` (compiled from scripts/phase0_dump.ml
     # via the real `phase0_model.compile_dump_module`).
     phase0_model.compile_dump_module = lambda *a, **k: (DUMP_CMXS, "")
@@ -162,7 +165,7 @@ def _run_full_pipeline(spec: dict[str, Any]) -> dict[str, Any]:
         (
             name
             for name, sub in sorted((dag.get("submodules") or {}).items())
-            if target_anchor in (sub.get("anchors") or [])
+            if any(a == target_anchor or a.endswith(f"#{target_anchor}") for a in (sub.get("anchors") or []))
         ),
         None,
     )
@@ -427,7 +430,7 @@ def _assert_clean_run(build: dict[str, Any], expected_marker: str) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------
-# Counterexamples CE-1 .. CE-7 (docs/plans/unit-split-address-flow-review.md section 1.2)
+# Counterexamples CE-1 .. CE-7 (docs/plans/archive/unit-split-address-flow-review.md section 1.2)
 # ---------------------------------------------------------------------------------------------------
 
 

@@ -23,11 +23,12 @@
         "entry": {"type": ["string", "null"]},
         "status": {"type": "string", "enum": ["passed", "quarantined", "candidate_warning"]},
         "probes_run": {"type": "integer", "minimum": 0},
+        "engine": {"type": ["string", "null"], "enum": ["sanitizers", "eacsl", null]},
         "classification": {
           "type": ["string", "null"],
           "enum": ["harness_setup_fault", "empty_input_candidate", "target_crash_candidate", "startup_error", null]
         },
-        "probe_kind": {"type": ["string", "null"], "enum": ["empty", "zero64", "seed", null]},
+        "probe_kind": {"type": ["string", "null"], "enum": ["empty", "zero64", "exact_slots", "seed", null]},
         "payload_len": {"type": ["integer", "null"], "minimum": 0},
         "kind": {"type": ["string", "null"]},
         "fingerprint": {"type": ["string", "null"]},
@@ -39,6 +40,49 @@
       },
       "required": ["case", "status", "probes_run"],
       "additionalProperties": false
+    },
+    "probe_summary_counts": {
+      "type": "object",
+      "properties": {
+        "never_reached": {"type": "integer", "minimum": 0},
+        "init_always_fails": {"type": "integer", "minimum": 0},
+        "constant_return": {"type": "integer", "minimum": 0},
+        "low_samples": {"type": "integer", "minimum": 0},
+        "healthy": {"type": "integer", "minimum": 0}
+      },
+      "required": ["never_reached", "init_always_fails", "constant_return", "low_samples", "healthy"],
+      "additionalProperties": false
+    },
+    "probe_flagged_case": {
+      "type": "object",
+      "properties": {
+        "case": {"type": "integer", "minimum": 0},
+        "entry": {"type": ["string", "null"]},
+        "status": {
+          "type": "string",
+          "enum": ["never_reached", "init_always_fails", "constant_return"]
+        },
+        "runs": {"type": "integer", "minimum": 0},
+        "init_fail": {"type": "integer", "minimum": 0},
+        "ret_kind": {"type": "string", "enum": ["void", "i64", "ptr"]},
+        "constant_value": {"type": ["integer", "null"]}
+      },
+      "required": ["case", "entry", "status", "runs", "init_fail", "ret_kind", "constant_value"],
+      "additionalProperties": false
+    },
+    "probe_summary": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "probe_secs": {"type": "integer", "minimum": 0},
+        "summary_counts": {"$ref": "#/definitions/probe_summary_counts"},
+        "flagged_cases": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/probe_flagged_case"}
+        }
+      },
+      "required": ["enabled", "probe_secs", "summary_counts", "flagged_cases"],
+      "additionalProperties": false
     }
   },
   "properties": {
@@ -49,6 +93,11 @@
     "entry_style": {"type": "string", "minLength": 1},
     "dispatch_case_count": {"type": "integer", "minimum": 0, "maximum": 4096},
     "status": {"type": "string", "enum": ["ok", "degraded", "startup_error", "failed"]},
+    "case_engines_checked": {
+      "type": "array",
+      "items": {"type": "string", "enum": ["sanitizers", "eacsl"]},
+      "uniqueItems": true
+    },
     "startup": {
       "type": "object",
       "properties": {
@@ -98,6 +147,7 @@
       "required": ["total", "passed", "quarantined", "candidate_warning"],
       "additionalProperties": false
     },
+    "probe": {"$ref": "#/definitions/probe_summary"},
     "wall_s": {"type": "number", "minimum": 0}
   },
   "required": [

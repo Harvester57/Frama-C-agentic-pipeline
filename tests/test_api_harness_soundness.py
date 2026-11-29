@@ -501,9 +501,24 @@ def test_the_harness_copies_input_through_the_macro_and_seeds_still_read_the_slo
     # The scalar and the string are the harness's own copies: never straight from fuzz_buf, whose
     # bytes Eva cannot show initialized behind the length guard.
     assert "memcpy(&c0a0, FRAMAC_FUZZ_COPY(fuzz_buf, fuzz_off), sizeof(c0a0));" in stmt
-    assert "memcpy(c0a1, FRAMAC_FUZZ_COPY(fuzz_buf, fuzz_off), rest_n); c0a1[rest_n] = 0;" in stmt
+    assert "if (rest_n > 0) { memcpy(c0a1, FRAMAC_FUZZ_COPY(fuzz_buf, fuzz_off), rest_n); } c0a1[rest_n] = 0;" in stmt
     assert "fuzz_buf + fuzz_off" not in stmt
     assert sh.case_bindings(stmt, {"resolve"})["slots"] == ["c0a0"]
+
+
+def test_string_rest_memcpy_is_guarded_when_rest_n_is_zero():
+    """F3 regression: exact-slot inputs leave fuzz_off == fuzz_len (rest_n == 0).
+
+    E-ACSL's __e_acsl_builtin_memcpy aborts on memcpy(dst, buf + len, 0) because
+    source points one past the end of the allocation. Guarding with if (rest_n > 0)
+    still NUL-terminates the destination while skipping the zero-length memcpy.
+    """
+    rec = {"signature": "int(unsigned int,char const *)", "formals": _formals("value", "value")}
+    stmt, layout, _ = ah.single_case("resolve", rec, SPARE, _api())
+    assert stmt is not None and layout is not None
+    assert layout["rest"] == {"call": 0, "param": 1, "kind": "string"}
+    assert "if (rest_n > 0) { memcpy(c0a1, FRAMAC_FUZZ_COPY(fuzz_buf, fuzz_off), rest_n); }" in stmt
+    assert "c0a1[rest_n] = 0;" in stmt
 
 
 def test_the_template_gives_eva_an_initialized_shadow_for_those_copies():
@@ -601,8 +616,14 @@ def test_an_opaque_handle_is_constructed_and_released_around_the_call():
     assert stmt is not None and layout is not None
     # The constructor's argument comes from the input; no zeroed byte buffer stands in for the handle.
     assert "unsigned int c1a0;" in stmt and "unsigned char c0a0[" not in stmt
-    call = f"{CTX} c0a0 = seccomp_init(c1a0); (void)seccomp_load((void *)c0a0);"
-    assert f"{call} if (c0a0 != 0) {{ (void)seccomp_release(c0a0); }}" in stmt
+    assert f"{CTX} c0a0 = seccomp_init(c1a0);" in stmt
+    assert "seccomp_load((void *)c0a0)" in stmt
+    assert "if (c0a0 != 0) { (void)seccomp_release(c0a0); }" in stmt
+    assert (
+        stmt.index("seccomp_init(c1a0)")
+        < stmt.index("seccomp_load((void *)c0a0)")
+        < stmt.index("seccomp_release(c0a0)")
+    )
     assert layout["inits"] == [{"fn": "seccomp_init", "call": 1, "for": {"call": 0, "param": 0}}]
     assert [(s["call"], s["param"]) for s in layout["slots"]] == [(1, 0)]
     # Only the handle: the plain `void *` beside it stays a spare buffer.
@@ -620,7 +641,10 @@ def test_the_destructor_and_the_constructor_cases_do_not_release_twice_or_constr
     assert stmt is not None and layout is not None
     assert stmt.count("seccomp_init(") == 1 and "inits" not in layout
     # The handle the constructor's own case makes is released: no leak per run of the case.
-    assert f"{{ {CTX} c0r = seccomp_init(c0a0); if (c0r != 0) {{ (void)seccomp_release(c0r); }} }}" in stmt
+    assert (
+        f"{{ {CTX} c0r = seccomp_init(c0a0); FRAMAC_PROBE_RET_PTR(harness_selector, (const void *)(c0r)); "
+        "if (c0r != 0) { (void)seccomp_release(c0r); } }" in stmt
+    )
 
 
 def test_handles_stay_buffers_when_ownership_or_the_destructor_is_unknown():

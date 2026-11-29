@@ -36,9 +36,14 @@ Modes:
    `corpus_empty` say what was replayed. A pass on an empty corpus is not a pass on real inputs.
    A replayed input that crashes outside the checked functions (a seed that reproduces a known bug
    elsewhere in the module), with no E-ACSL report or with an E-ACSL failure in a function that is
-   not checked and was not reached through one, is dropped and the rest replayed again, at most
-   GUARDRAIL_MAX_EXCLUDED_INPUTS times; `excluded_inputs` lists each with its crash (and the E-ACSL
-   `failure` and `fingerprint`). Such a failure is never a `code_fault` or `rejected_overconstrained`
+   not checked and was not reached through one, is dropped and the rest replayed again, for at most
+   GUARDRAIL_MAX_EXCLUDED_INPUTS root causes: an E-ACSL failure with a fingerprint counts once per
+   `<kind>::<predicate hash>` (exclusion_root_cause), however many inputs and functions reach it (QCBOR
+   run-2: nine inputs, one known defect), and any other dropped input counts on its own. Each input is still
+   checked on its own stack and scope before it is dropped. `excluded_inputs` lists each dropped input with
+   its crash (and the E-ACSL `failure` and `fingerprint`), and `excluded_root_causes` groups them
+   (`root_cause`, `inputs`, `crash`). A pass after every corpus input was dropped (`corpus_replayed` 0) replayed
+   no real input, and its diagnostic hint says so. Such a failure is never a `code_fault` or `rejected_overconstrained`
    of the contract under check. When the input is a mutation of the burst, not a corpus file, the
    corpus is replayed again without mutations and `mutations_skipped` holds the crash (and, for an
    E-ACSL failure, its `failure` and `fingerprint`), whether or not E-ACSL reported it. When the
@@ -92,14 +97,18 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter, deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -162,6 +171,7 @@ from failure_identity import (  # noqa: E402, F401
     _resolve_source_candidates,
     failure_fingerprint,
     is_harness_fuzz_function,
+    is_pure_harness_crash,
     is_runtime_function,
     is_startup_failure,
     needs_attribution,
@@ -364,6 +374,648 @@ JUDGE_CORPUS_CAP_BY_PROFILE: dict[str, int] = {
 }
 JUDGE_BATCH_SIZE = 64
 JUDGE_DEFAULT_MAX_TIME_S = 1800
+# W1-D two-tier coverage-frontier E-ACSL judge selection (docs/plans/phase1-qcbor-lessons-plan.md).
+JUDGE_FRONTIER_ENV = "FRAMAC_JUDGE_FRONTIER"
+JUDGE_FRONTIER_CAP_BY_PROFILE: dict[str, int] = {
+    "quick": 2048,
+    "standard": 8192,
+    "deep": 16384,
+}
+JUDGE_TARGET_REPLAY_S_BY_PROFILE: dict[str, int] = {
+    "quick": 30,
+    "standard": 120,
+    "deep": 300,
+}
+JUDGE_TIER2_HARD_CAP = 16384
+JUDGE_MERGE_TIMEOUT_S = 30
+JUDGE_MERGE_FILES_PER_S = 300
+JUDGE_MERGE_MAX_TIMEOUT_S = 300
+JUDGE_MERGE_BUDGET_FRACTION = 3
+JUDGE_MERGE_STAGE_WORKERS = 8
+JUDGE_MERGE_STAGE_MAX_BYTES = 512 * 1024 * 1024
+JUDGE_MERGE_STAGE_MIN_FREE_BYTES = 64 * 1024 * 1024
+JUDGE_MERGE_STDERR_TAIL_BYTES = 2000
+_SLOW_MOUNT_FSTYPES: frozenset[str] = frozenset(
+    {
+        "9p",
+        "cifs",
+        "smb3",
+        "nfs",
+        "nfs4",
+        "drvfs",
+        "vboxsf",
+        "virtiofs",
+        "fuse",
+        "fuseblk",
+    }
+)
+
+# W1-D execution-count plateau stop (strictly execution-counted to preserve P3 hardware independence).
+FUZZ_PLATEAU_STOP_ENV = "FRAMAC_FUZZ_PLATEAU_STOP"
+PLATEAU_POLL_INTERVAL_S = 15.0
+PLATEAU_MAX_FT_REL_GROWTH = 0.005  # < 0.5% relative ft growth
+PLATEAU_SIGTERM_GRACE_S = 15.0
+PLATEAU_CONFIG_BY_PROFILE: dict[str, tuple[int, int]] = {
+    # profile -> (min_execs_per_worker, window_execs)
+    "quick": (1_000_000, 1_500_000),
+    "standard": (3_000_000, 4_000_000),
+    "deep": (10_000_000, 8_000_000),
+}
+
+# Multi-worker `-jobs=N -workers=N` crash stop: libFuzzer does not replace a crashed worker when
+# jobs == workers and lets surviving workers run until -max_total_time, losing the dead worker's
+# budget and leaving the crashed dispatch case live. Ending the round promptly on a fatal worker
+# exit lets `run_campaign_rounds` skip the crashed case and restart all workers with the remaining
+# budget. Set FRAMAC_FUZZ_CRASH_STOP=off to roll back.
+FUZZ_CRASH_STOP_ENV = "FRAMAC_FUZZ_CRASH_STOP"
+CRASH_POLL_INTERVAL_S = 1.0
+_LF_JOB_EXITED_RE = re.compile(
+    r"^=+\s*Job\s+(?P<job>\d+)\s+exited\s+with\s+exit\s+code\s+(?P<rc>-?\d+)\s*=+\s*$",
+    re.MULTILINE,
+)
+_FATAL_ARTIFACT_KINDS = frozenset({"crash", "leak", "timeout", "oom"})
+
+_ORIG_RUN_SANDBOXED = sandbox_exec.run_sandboxed
+
+
+def judge_frontier_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """True unless FRAMAC_JUDGE_FRONTIER is explicitly off/0/false/no (default on)."""
+    src = os.environ if env is None else env
+    raw = (src.get(JUDGE_FRONTIER_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def fuzz_plateau_stop_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """True unless FRAMAC_FUZZ_PLATEAU_STOP is explicitly off/0/false/no (default on)."""
+    src = os.environ if env is None else env
+    raw = (src.get(FUZZ_PLATEAU_STOP_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def fuzz_crash_stop_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """True unless FRAMAC_FUZZ_CRASH_STOP is explicitly off/0/false/no (default on)."""
+    src = os.environ if env is None else env
+    raw = (src.get(FUZZ_CRASH_STOP_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def plateau_config_for_profile(profile: str = "standard") -> tuple[int, int]:
+    """Return `(min_execs_per_worker, window_execs)` for `profile`."""
+    prof = (profile or "standard").strip().lower()
+    return PLATEAU_CONFIG_BY_PROFILE.get(prof, PLATEAU_CONFIG_BY_PROFILE["standard"])
+
+
+class ExecutionPlateauDetector:
+    """
+    Execution-counted stagnation detector for multi-worker shared-pass fuzzing (W1-D).
+
+    Preserves P3 hardware independence by tracking stagnation strictly in execution counts
+    (`unit`), never wall seconds:
+      - Requires every active worker to reach `min_execs_per_worker` (`3M` standard / `1M` quick
+        / `10M` deep).
+      - Stops only when EVERY active worker has observed at least `window_execs` (`W`: `4M`
+        standard / `1.5M` quick / `8M` deep) executions with `0` new `cov` edges AND strictly
+        `< max_ft_rel_growth` (`0.5%`) relative `ft` growth over the last `W` executions.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_execs_per_worker: int = 3_000_000,
+        window_execs: int = 4_000_000,
+        max_ft_rel_growth: float = PLATEAU_MAX_FT_REL_GROWTH,
+        expected_workers: int = 1,
+    ) -> None:
+        self.min_execs_per_worker = max(1, int(min_execs_per_worker))
+        self.window_execs = max(1, int(window_execs))
+        self.max_ft_rel_growth = max(0.0, float(max_ft_rel_growth))
+        self.expected_workers = max(1, int(expected_workers))
+        self._history: dict[str, list[tuple[int, int, int]]] = {}
+        self._exited: set[str] = set()
+
+    def mark_worker_exited(self, worker_id: str) -> None:
+        """Record that `worker_id` has exited so a dead worker does not block plateau detection."""
+        self._exited.add(worker_id)
+
+    @classmethod
+    def from_profile(
+        cls,
+        profile: str = "standard",
+        *,
+        expected_workers: int = 1,
+        max_ft_rel_growth: float = PLATEAU_MAX_FT_REL_GROWTH,
+    ) -> ExecutionPlateauDetector:
+        min_execs, window_execs = plateau_config_for_profile(profile)
+        return cls(
+            min_execs_per_worker=min_execs,
+            window_execs=window_execs,
+            max_ft_rel_growth=max_ft_rel_growth,
+            expected_workers=expected_workers,
+        )
+
+    def observe(self, worker_id: str, unit: int, cov: int, ft: int) -> None:
+        """Record a `(unit, cov, ft)` observation for `worker_id`."""
+        u, c, f = int(unit), int(cov), int(ft)
+        if u < 0 or c < 0 or f < 0:
+            return
+        hist = self._history.setdefault(worker_id, [])
+        if not hist:
+            hist.append((u, c, f))
+            return
+        last_u, last_c, last_f = hist[-1]
+        if u < last_u:
+            return
+        if u == last_u:
+            hist[-1] = (u, max(last_c, c), max(last_f, f))
+        else:
+            hist.append((u, max(last_c, c), max(last_f, f)))
+
+    def observe_log_text(self, worker_id: str, text: str) -> int:
+        """Parse libFuzzer worker status lines from `text` and record them for `worker_id`."""
+        count = 0
+        for m in _LF_WORKER_STATUS_RE.finditer(text or ""):
+            self.observe(worker_id, int(m.group("unit")), int(m.group("cov")), int(m.group("ft")))
+            count += 1
+        return count
+
+    def is_worker_plateaued(self, worker_id: str) -> bool:
+        """True when `worker_id` passed the execution floor and stagnated over the last `W` executions."""
+        hist = self._history.get(worker_id)
+        if not hist:
+            return False
+        u_now, cov_now, ft_now = hist[-1]
+        if u_now < self.min_execs_per_worker:
+            return False
+        target_u = u_now - self.window_execs
+        if target_u < 0:
+            return False
+        ref: tuple[int, int, int] | None = None
+        for pt in hist:
+            if pt[0] <= target_u:
+                ref = pt
+            else:
+                break
+        if ref is None:
+            return False
+        _u_ref, cov_ref, ft_ref = ref
+        if cov_now - cov_ref > 0:
+            return False
+        if ft_ref <= 0:
+            ft_rel = 0.0 if ft_now <= 0 else 1.0
+        else:
+            ft_rel = max(0, ft_now - ft_ref) / float(ft_ref)
+        return ft_rel < self.max_ft_rel_growth
+
+    def is_plateaued(self) -> bool:
+        """True when all active workers (at least `expected_workers` observed) are simultaneously plateaued."""
+        observed = set(self._history) | self._exited
+        if len(observed) < self.expected_workers:
+            return False
+        active = [wid for wid in self._history if wid not in self._exited]
+        if not active:
+            return False
+        return all(self.is_worker_plateaued(wid) for wid in active)
+
+    def summary(self) -> dict[str, Any]:
+        """Diagnostic snapshot of per-worker progress and plateau status."""
+        per_worker: dict[str, dict[str, Any]] = {}
+        for wid, hist in sorted(self._history.items()):
+            u_now, cov_now, ft_now = hist[-1]
+            per_worker[wid] = {
+                "unit": u_now,
+                "cov": cov_now,
+                "ft": ft_now,
+                "samples": len(hist),
+                "plateaued": self.is_worker_plateaued(wid),
+            }
+            if wid in self._exited:
+                per_worker[wid]["exited"] = True
+        return {
+            "workers_observed": len(self._history),
+            "expected_workers": self.expected_workers,
+            "min_execs_per_worker": self.min_execs_per_worker,
+            "window_execs": self.window_execs,
+            "max_ft_rel_growth": self.max_ft_rel_growth,
+            "plateaued": self.is_plateaued(),
+            "per_worker": per_worker,
+        }
+
+
+class _JobExitStream:
+    """Read-through wrapper on libFuzzer stderr that records `Job N exited with exit code RC`."""
+
+    def __init__(self, stream: Any, start_time: float) -> None:
+        self._stream = stream
+        self._start_time = start_time
+        self._lock = threading.Lock()
+        self._buf = ""
+        self._exits: dict[int, tuple[int, float]] = {}
+
+    def read(self, size: int = -1) -> bytes:
+        # Use `read1` on BufferedReader pipes so a short `Job N exited` line is observed as soon
+        # as the OS delivers it rather than blocking until 64 KiB accumulate or stderr hits EOF.
+        read1 = getattr(self._stream, "read1", None)
+        chunk: bytes = read1(size) if (read1 is not None and size > 0) else self._stream.read(size)
+        if chunk:
+            combined = self._buf + chunk.decode("utf-8", errors="replace")
+            if "\n" in combined:
+                complete, self._buf = combined.rsplit("\n", 1)
+                self._scan(complete)
+            else:
+                self._buf = combined
+        elif self._buf:
+            self._scan(self._buf)
+            self._buf = ""
+        return chunk
+
+    def _scan(self, text: str) -> None:
+        for m in _LF_JOB_EXITED_RE.finditer(text):
+            job_id = int(m.group("job"))
+            rc = int(m.group("rc"))
+            elapsed = max(0.0, time.monotonic() - self._start_time)
+            with self._lock:
+                self._exits[job_id] = (rc, elapsed)
+
+    def snapshot(self) -> dict[int, tuple[int, float]]:
+        with self._lock:
+            return dict(self._exits)
+
+
+def effective_worker_fuzz_s(
+    wall_fuzz_s: float,
+    workers: int,
+    job_exits: Mapping[int, tuple[int, float]] | Mapping[str, Mapping[str, Any]] | None,
+) -> float:
+    """
+    Effective worker-equivalent seconds spent by a `-jobs=W -workers=W` round when one or more
+    workers exited abnormally (`rc != 0`) before the round ended.
+
+    If every worker ran to completion (`rc == 0` or no early abnormal exit), returns `wall_fuzz_s`.
+    Otherwise, each worker slot `0 .. workers - 1` that exited with `rc != 0` contributes its actual
+    active duration `elapsed_s` (clamped to `[0, wall_fuzz_s]`), and surviving slots contribute
+    `wall_fuzz_s`; the mean across `workers` is the wall-equivalent budget consumed.
+    """
+    wall = max(0.0, float(wall_fuzz_s))
+    n = int(workers)
+    if n <= 1 or wall <= 0.0 or not job_exits:
+        return wall
+    abnormal_elapsed: dict[int, float] = {}
+    for raw_id, info in job_exits.items():
+        try:
+            jid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if not (0 <= jid < n):
+            continue
+        if isinstance(info, tuple) and len(info) == 2:
+            rc, elapsed = int(info[0]), float(info[1])
+        elif isinstance(info, Mapping):
+            rc = int(info.get("rc", 0))
+            elapsed = float(info.get("elapsed_s", wall))
+        else:
+            continue
+        if rc != 0:
+            abnormal_elapsed[jid] = min(wall, max(0.0, elapsed))
+    if not abnormal_elapsed:
+        return wall
+    total_worker_s = sum(abnormal_elapsed.get(i, wall) for i in range(n))
+    return min(wall, total_worker_s / float(n))
+
+
+def _worker_crash_triggers_stop(
+    *,
+    job_id: int,
+    scratch: Path,
+    artifacts_dir: Path | None,
+    before_meta: Mapping[str, tuple[int, str]] | None,
+    dispatch_cases: int | None,
+    dispatch_selector: str | None,
+) -> bool:
+    """
+    True when crashed worker `job_id` produced a fatal artifact (`crash-`, `leak-`, `timeout-`,
+    `oom-`) that warrants stopping the remaining `-jobs=N -workers=N` workers immediately so
+    `run_campaign_rounds` can skip the crashed case and restart all workers.
+
+    For a dispatch harness (`dispatch_cases > 0`), requires at least one fatal artifact to select a
+    valid dispatch case (`0 <= c < dispatch_cases`). Artifacts that select no case (such as a 0-byte
+    `oom-` input) or worker exits with no artifact keep the surviving workers running instead of
+    ending the campaign early with `no_new_case`.
+    """
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(p: Path) -> None:
+        if _artifact_kind(p.name) not in _FATAL_ARTIFACT_KINDS:
+            return
+        resolved = p if p.is_file() else (artifacts_dir / p.name if artifacts_dir is not None else p)
+        if resolved not in seen:
+            seen.add(resolved)
+            candidates.append(resolved)
+
+    log_path = scratch / f"fuzz-{job_id}.log"
+    if log_path.is_file():
+        try:
+            tail_limit = 64 * 1024
+            sz = log_path.stat().st_size
+            with log_path.open("rb") as f:
+                if sz > tail_limit:
+                    f.seek(sz - tail_limit)
+                tail_text = f.read(tail_limit).decode("utf-8", errors="replace")
+            for m in _TEST_UNIT_WRITTEN_RE.finditer(tail_text):
+                _add(Path(m.group("path").strip()))
+        except OSError:
+            pass
+
+    if artifacts_dir is not None and artifacts_dir.is_dir():
+        prior = before_meta or {}
+        try:
+            for p in sorted(artifacts_dir.iterdir()):
+                if not p.is_file() or p.is_symlink():
+                    continue
+                if _artifact_kind(p.name) not in _FATAL_ARTIFACT_KINDS:
+                    continue
+                if p.name not in prior:
+                    _add(p)
+                else:
+                    old_mtime, _old_sha = prior[p.name]
+                    with contextlib.suppress(OSError):
+                        if p.stat().st_mtime_ns != old_mtime:
+                            _add(p)
+        except OSError:
+            pass
+
+    if not candidates:
+        return False
+    if dispatch_cases is None or dispatch_cases <= 0:
+        return True
+    eff_selector = dispatch_selector or DISPATCH_SELECTOR_MODULO
+    for art in candidates:
+        if not art.is_file():
+            continue
+        case = artifact_dispatch_case({"artifact": str(art)}, dispatch_cases, eff_selector)
+        if case is not None and 0 <= case < dispatch_cases:
+            return True
+    return False
+
+
+def _poll_worker_logs(
+    scratch: Path,
+    detector: ExecutionPlateauDetector,
+    offsets: dict[Path, int],
+    remainders: dict[Path, str],
+) -> None:
+    """Incrementally read newly appended bytes from `fuzz-*.log` files into `detector`."""
+    for log_path in sorted(scratch.glob("fuzz-*.log")):
+        if not log_path.is_file():
+            continue
+        try:
+            sz = log_path.stat().st_size
+        except OSError:
+            continue
+        pos = offsets.get(log_path, 0)
+        if sz <= pos:
+            continue
+        try:
+            with log_path.open("rb") as f:
+                f.seek(pos)
+                chunk = f.read(sz - pos)
+        except OSError:
+            continue
+        offsets[log_path] = pos + len(chunk)
+        text = remainders.get(log_path, "") + chunk.decode("utf-8", errors="replace")
+        if "\n" in text:
+            complete, tail = text.rsplit("\n", 1)
+            remainders[log_path] = tail
+            detector.observe_log_text(log_path.name, complete)
+        else:
+            remainders[log_path] = text
+
+
+def _signal_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    """Deliver `sig` to `proc`'s process group when POSIX `os.killpg` is available."""
+    killpg = getattr(os, "killpg", None)
+    if killpg is not None:
+        try:
+            killpg(proc.pid, sig)
+            return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        if sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+    except (ProcessLookupError, OSError):
+        pass
+
+
+def _live_pgid_pids(pgid: int) -> list[int]:
+    """Non-zombie PIDs belonging to process group `pgid` on Linux `/proc` (empty elsewhere)."""
+    if os.name != "posix" or pgid <= 0:
+        return []
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return []
+    live: list[int] = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        rparen = stat.rfind(")")
+        if rparen < 0:
+            continue
+        fields = stat[rparen + 2 :].split()
+        if len(fields) < 3:
+            continue
+        state = fields[0]
+        try:
+            pgrp = int(fields[2])
+        except ValueError:
+            continue
+        if pgrp == pgid and state != "Z":
+            live.append(int(entry.name))
+    return live
+
+
+def _stop_process_group_gracefully(proc: subprocess.Popen[bytes], sigterm_grace_s: float) -> None:
+    """
+    Send `SIGTERM` to `proc`'s process group and wait up to `sigterm_grace_s` for both the parent
+    and any surviving workers in the group to flush final stats and exit; escalate to `SIGKILL` if
+    anything remains live past the grace window.
+    """
+    grace = max(0.5, float(sigterm_grace_s))
+    grace_deadline = time.monotonic() + grace
+    _signal_process_group(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    pgid = proc.pid
+    if proc.returncode is not None:
+        while time.monotonic() < grace_deadline and _live_pgid_pids(pgid):
+            time.sleep(0.05)
+    if proc.returncode is None or _live_pgid_pids(pgid):
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        _signal_process_group(proc, sigkill)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _run_sandboxed_with_plateau_monitor(
+    argv: Sequence[str],
+    writable: Sequence[Path],
+    timeout_s: int,
+    *,
+    scratch: Path,
+    detector: ExecutionPlateauDetector | None,
+    poll_interval_s: float = PLATEAU_POLL_INTERVAL_S,
+    sigterm_grace_s: float = PLATEAU_SIGTERM_GRACE_S,
+    cwd: Path | None = None,
+    limits: Limits | None = None,
+    extra_env: dict[str, str] | None = None,
+    stop_on_crash: bool = False,
+    crash_poll_interval_s: float = CRASH_POLL_INTERVAL_S,
+    artifacts_dir: Path | None = None,
+    before_meta: Mapping[str, tuple[int, str]] | None = None,
+    dispatch_cases: int | None = None,
+    dispatch_selector: str | None = None,
+    monitor_stats: dict[str, Any] | None = None,
+) -> tuple[sandbox_exec.SandboxResult, bool]:
+    """
+    Execute `argv` with `sandbox_exec`'s rlimits/env/stream-draining model while monitoring
+    multi-worker libFuzzer progress:
+      - Watches parent stderr for `Job N exited with exit code RC`. When `stop_on_crash` is True
+        and a worker exits abnormally after writing a stop-worthy fatal artifact, sends `SIGTERM`
+        to the process group so surviving workers flush stats and `run_campaign_rounds` can skip
+        the crashed case and restart all workers immediately.
+      - When `detector` is provided, polls `scratch/fuzz-*.log` every `poll_interval_s` seconds
+        (marking exited workers inactive) and sends `SIGTERM` when `detector.is_plateaued()` holds.
+    """
+    mode = sandbox_exec.sandbox_mode()
+    eff_limits = limits or Limits()
+    resolved_writable = [Path(w).resolve() for w in writable]
+    for w in resolved_writable:
+        w.mkdir(parents=True, exist_ok=True)
+    eff_cwd = Path(cwd).resolve() if cwd else resolved_writable[0]
+    env = sandbox_exec.build_env(home=resolved_writable[0], extra=extra_env)
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(eff_cwd),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+        popen_kwargs["preexec_fn"] = sandbox_exec._make_preexec(eff_limits)
+
+    started_at = time.monotonic()
+    proc = subprocess.Popen(list(argv), **popen_kwargs)
+    drainer_out = sandbox_exec.BoundedStreamDrainer(proc.stdout)
+    job_watcher = _JobExitStream(proc.stderr, started_at) if proc.stderr is not None else None
+    drainer_err = sandbox_exec.BoundedStreamDrainer(cast(Any, job_watcher) if job_watcher is not None else proc.stderr)
+    t_out = threading.Thread(target=drainer_out.run, daemon=True)
+    t_err = threading.Thread(target=drainer_err.run, daemon=True)
+    t_out.start()
+    t_err.start()
+
+    timed_out = False
+    plateau_stopped = False
+    crash_stopped = False
+    offsets: dict[Path, int] = {}
+    remainders: dict[Path, str] = {}
+    checked_failed_jobs: set[int] = set()
+    marked_exited_jobs: set[int] = set()
+    poll_step = max(0.05, float(poll_interval_s))
+    crash_step = max(0.05, float(crash_poll_interval_s))
+    wait_step = min(poll_step, crash_step) if stop_on_crash else poll_step
+    next_plateau_poll = started_at + poll_step
+    deadline = started_at + max(1.0, float(timeout_s))
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            timed_out = True
+            sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+            _signal_process_group(proc, sigkill)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            break
+        try:
+            proc.wait(timeout=min(wait_step, remaining))
+            break
+        except subprocess.TimeoutExpired:
+            if job_watcher is not None:
+                exits = job_watcher.snapshot()
+                for job_id, (rc, _elapsed_s) in sorted(exits.items()):
+                    if job_id not in marked_exited_jobs:
+                        marked_exited_jobs.add(job_id)
+                        if detector is not None:
+                            detector.mark_worker_exited(f"fuzz-{job_id}.log")
+                    if stop_on_crash and rc != 0 and job_id not in checked_failed_jobs:
+                        checked_failed_jobs.add(job_id)
+                        if _worker_crash_triggers_stop(
+                            job_id=job_id,
+                            scratch=scratch,
+                            artifacts_dir=artifacts_dir,
+                            before_meta=before_meta,
+                            dispatch_cases=dispatch_cases,
+                            dispatch_selector=dispatch_selector,
+                        ):
+                            crash_stopped = True
+                            _stop_process_group_gracefully(proc, sigterm_grace_s)
+                            break
+                if crash_stopped:
+                    break
+            if detector is not None and (poll_step <= wait_step or time.monotonic() >= next_plateau_poll):
+                _poll_worker_logs(scratch, detector, offsets, remainders)
+                next_plateau_poll = time.monotonic() + poll_step
+                if detector.is_plateaued():
+                    plateau_stopped = True
+                    _stop_process_group_gracefully(proc, sigterm_grace_s)
+                    break
+
+    t_out.join(timeout=5.0)
+    t_err.join(timeout=5.0)
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            if stream is not None:
+                stream.close()
+        except OSError:
+            pass
+
+    if monitor_stats is not None:
+        final_exits = job_watcher.snapshot() if job_watcher is not None else {}
+        monitor_stats["crash_stopped"] = crash_stopped
+        monitor_stats["job_exits"] = {
+            str(jid): {"rc": rc, "elapsed_s": round(el, 3)} for jid, (rc, el) in sorted(final_exits.items())
+        }
+
+    out_bytes = drainer_out.get_bytes()
+    err_bytes = drainer_err.get_bytes()
+    result = sandbox_exec.SandboxResult(
+        returncode=proc.returncode if proc.returncode is not None else -1,
+        stdout=out_bytes.decode("utf-8", errors="replace"),
+        stderr=err_bytes.decode("utf-8", errors="replace"),
+        timed_out=timed_out,
+        sandbox=mode,
+        command=list(argv),
+    )
+    return result, plateau_stopped
+
+
 FLOOR_PASS_BY_PROFILE: dict[str, tuple[int, int]] = {
     "quick": (5000, 15),
     "standard": (25000, 120),
@@ -755,6 +1407,8 @@ class CaseBlindingTracker:
                 "blinded": False,
                 "blinded_fingerprint": None,
                 "blinded_crashes": 0,
+                "blinded_reason": None,
+                "setup_function": None,
             },
         )
 
@@ -785,11 +1439,25 @@ class CaseBlindingTracker:
             return True
         return False
 
-    def mark_blinded(self, case: int, fingerprint: str | None, crashes: int | None = None) -> None:
+    def mark_blinded(
+        self,
+        case: int,
+        fingerprint: str | None,
+        crashes: int | None = None,
+        *,
+        reason: str | None = None,
+        setup_function: str | None = None,
+    ) -> None:
         st = self._entry(case)
         st["blinded"] = True
         st["blinded_fingerprint"] = fingerprint
-        st["blinded_crashes"] = max(self.threshold, int(crashes or self.threshold))
+        if reason is not None:
+            st["blinded_crashes"] = max(1, int(crashes or 1))
+            st["blinded_reason"] = reason
+        else:
+            st["blinded_crashes"] = max(self.threshold, int(crashes or self.threshold))
+        if setup_function:
+            st["setup_function"] = setup_function
 
     def is_blinded(self, case: int) -> bool:
         return bool(self._state.get(int(case), {}).get("blinded"))
@@ -804,14 +1472,17 @@ class CaseBlindingTracker:
         out: list[dict[str, Any]] = []
         for c in self.blinded_case_ids():
             st = self._state[c]
-            out.append(
-                {
-                    "case": c,
-                    "fingerprint": st.get("blinded_fingerprint"),
-                    "crashes": int(st.get("blinded_crashes") or self.threshold),
-                    "remedies": list(BLINDING_REMEDIES),
-                }
-            )
+            row: dict[str, Any] = {
+                "case": c,
+                "fingerprint": st.get("blinded_fingerprint"),
+                "crashes": int(st.get("blinded_crashes") or self.threshold),
+                "remedies": list(BLINDING_REMEDIES),
+            }
+            if st.get("blinded_reason"):
+                row["reason"] = str(st["blinded_reason"])
+            if st.get("setup_function"):
+                row["setup_function"] = str(st["setup_function"])
+            out.append(row)
         return out
 
 
@@ -1296,6 +1967,7 @@ def run_campaign_rounds(
     collected: list[dict] = []
     telemetries: list[dict[str, Any]] = []
     spent = 0.0
+    wall_fuzz_spent = 0.0
     total_replay_s = 0.0
     total_rebuild_s = 0.0
     last: dict = {}
@@ -1318,6 +1990,8 @@ def run_campaign_rounds(
                     tracker.record_pass(int(c_key))
         for rec in crash_records:
             if not isinstance(rec, dict) or rec.get("pre_existing"):
+                continue
+            if rec.get("reproducible") is False:
                 continue
             if rec.get("kind") not in ("crash", "leak", "timeout", "oom"):
                 continue
@@ -1366,6 +2040,8 @@ def run_campaign_rounds(
                 out_empty["blinded_remedies"] = list(BLINDING_REMEDIES)
         return out_empty
 
+    consecutive_non_reproducing = 0
+    max_non_reproducing_rounds = 3
     while True:
         # A round never runs longer than the wall time the campaign has left. The first round always runs.
         budget = max(1, int(max_time - spent)) if not rounds else int(max_time - spent)
@@ -1377,8 +2053,14 @@ def run_campaign_rounds(
             last = campaign(binary, budget, False)
         wall_elapsed = max(0.0, time.monotonic() - started)
         # P1c: charge ONLY libFuzzer execution time (`fuzz_s`) when reported, never replay/attribution time.
+        # When workers exited early in `-jobs=N -workers=N` mode, `effective_fuzz_s` accounts for the
+        # actual worker-seconds consumed so lost worker time returns to the next round.
         round_fuzz_s = float(last["fuzz_s"]) if isinstance(last.get("fuzz_s"), (int, float)) else wall_elapsed
-        spent += max(0.0, round_fuzz_s)
+        round_budget_s = (
+            float(last["effective_fuzz_s"]) if isinstance(last.get("effective_fuzz_s"), (int, float)) else round_fuzz_s
+        )
+        spent += max(0.0, round_budget_s)
+        wall_fuzz_spent += max(0.0, round_fuzz_s)
         total_replay_s += max(0.0, float(last.get("replay_s") or 0.0))
         if isinstance(last.get("telemetry"), dict):
             telemetries.append(last["telemetry"])
@@ -1400,9 +2082,22 @@ def run_campaign_rounds(
             {
                 c
                 for a in arts
-                if a.get("kind") in ("crash", "leak", "timeout", "oom") and not a.get("pre_existing")
+                if a.get("kind") in ("crash", "leak", "timeout", "oom")
+                and not a.get("pre_existing")
+                and a.get("reproducible") is not False
                 for c in [artifact_dispatch_case(a, n_cases, selector)]
                 if c is not None
+            }
+        )
+        non_reproducing_cases = sorted(
+            {
+                c
+                for a in arts
+                if a.get("kind") in ("crash", "leak", "timeout", "oom")
+                and not a.get("pre_existing")
+                and a.get("reproducible") is False
+                for c in [artifact_dispatch_case(a, n_cases, selector)]
+                if c is not None and c not in crashed
             }
         )
         rnd: dict[str, Any] = {
@@ -1413,6 +2108,12 @@ def run_campaign_rounds(
             "artifacts": len(arts),
             "crashed_cases": crashed,
         }
+        if non_reproducing_cases:
+            rnd["non_reproducing_cases"] = non_reproducing_cases
+        if last.get("crash_stopped"):
+            rnd["crash_stopped"] = True
+        if round_budget_s < round_fuzz_s - 0.5:
+            rnd["effective_fuzz_s"] = round(round_budget_s, 3)
         if newly_blinded:
             rnd["blinded_cases"] = newly_blinded
         rounds.append(rnd)
@@ -1435,8 +2136,19 @@ def run_campaign_rounds(
             rnd["stopped"] = "insufficient_memory"
             break
         if not fresh:
-            rnd["stopped"] = "no_new_case"
+            if non_reproducing_cases:
+                if (max_time - spent) * max(1, workers) < MIN_ROUND_CPU_S or int(max_time - spent) < 1:
+                    rnd["stopped"] = "time_budget_spent"
+                    break
+                consecutive_non_reproducing += 1
+                if consecutive_non_reproducing < max_non_reproducing_rounds:
+                    rnd["retried_non_reproducing"] = True
+                    continue
+                rnd["stopped"] = "non_reproducing_crashes"
+                break
+            rnd["stopped"] = "plateau" if last.get("stopped_reason") == "plateau" else "no_new_case"
             break
+        consecutive_non_reproducing = 0
         # The next round needs the CPU floor and at least one whole second of wall time left.
         if (max_time - spent) * max(1, workers) < MIN_ROUND_CPU_S or int(max_time - spent) < 1:
             rnd["stopped"] = "time_budget_spent"
@@ -1475,6 +2187,7 @@ def run_campaign_rounds(
         wall_elapsed = max(0.0, time.monotonic() - started)
         fb_fuzz_s = float(last["fuzz_s"]) if isinstance(last.get("fuzz_s"), (int, float)) else wall_elapsed
         spent += max(0.0, fb_fuzz_s)
+        wall_fuzz_spent += max(0.0, fb_fuzz_s)
         total_replay_s += max(0.0, float(last.get("replay_s") or 0.0))
         if isinstance(last.get("telemetry"), dict):
             telemetries.append(last["telemetry"])
@@ -1507,16 +2220,33 @@ def run_campaign_rounds(
     out.pop("_case_passes", None)
     out["artifacts"] = merged
     if last.get("status") != "insufficient_memory":
-        out["status"] = classify_campaign(last.get("returncode") or 0, bool(last.get("timed_out")), merged)
+        eff_rc = (
+            0
+            if (last.get("stopped_reason") == "plateau" and not merged and not last.get("timed_out"))
+            else (last.get("returncode") or 0)
+        )
+        out["status"] = classify_campaign(eff_rc, bool(last.get("timed_out")), merged)
+    if last.get("stopped_reason") == "plateau":
+        out["stopped_reason"] = "plateau"
+        out["cpu_saved_s"] = round(max(0.0, float(max_time) - spent) * max(1, workers), 3)
+    elif last.get("stopped_reason") in ("crash", "budget"):
+        out["stopped_reason"] = str(last["stopped_reason"])
+        out["cpu_saved_s"] = 0.0
+    elif rounds and rounds[-1].get("stopped") in ("crash_in_skipped_case", "every_case_skipped"):
+        out["stopped_reason"] = "crash"
+        out["cpu_saved_s"] = 0.0
+    else:
+        out["stopped_reason"] = "budget"
+        out["cpu_saved_s"] = 0.0
     if dropped:
         omitted = dict(out.get("artifacts_omitted") or {})
         omitted["duplicates"] = omitted.get("duplicates", 0) + dropped
         out["artifacts_omitted"] = omitted
     merged_tel = merge_telemetry(telemetries, build_s=build_s + total_rebuild_s)
-    merged_tel["fuzz_s"] = round(spent, 3)
+    merged_tel["fuzz_s"] = round(wall_fuzz_spent, 3)
     merged_tel["replay_s"] = round(total_replay_s, 3)
     out["telemetry"] = merged_tel
-    out["fuzz_s"] = round(spent, 3)
+    out["fuzz_s"] = round(wall_fuzz_spent, 3)
     out["replay_s"] = round(total_replay_s, 3)
     out["keep_going"] = {
         "mode": "dispatch_rounds",
@@ -1600,6 +2330,15 @@ def merge_engine_campaigns(runs: dict[str, dict]) -> dict:
         "engines": engines,
         "log_tail": "\n".join(f"--- {e}\n{(r.get('log_tail') or '')[-2000:]}" for e, r in runs.items()),
     }
+    if any(r.get("stopped_reason") == "plateau" for r in runs.values()):
+        merged["stopped_reason"] = "plateau"
+        merged["cpu_saved_s"] = round(sum(float(r.get("cpu_saved_s") or 0.0) for r in runs.values()), 3)
+    elif any(r.get("stopped_reason") == "crash" for r in runs.values()):
+        merged["stopped_reason"] = "crash"
+        merged["cpu_saved_s"] = 0.0
+    elif any("stopped_reason" in r for r in runs.values()):
+        merged["stopped_reason"] = "budget"
+        merged["cpu_saved_s"] = 0.0
     tels = [r.get("telemetry") for r in runs.values() if isinstance(r.get("telemetry"), dict)]
     if tels:
         merged["telemetry"] = merge_telemetry(tels)
@@ -1618,6 +2357,16 @@ def merge_engine_campaigns(runs: dict[str, dict]) -> dict:
     }:
         merged["engine_errors"] = engine_errors
     return merged
+
+
+def _is_harness_self_fault(
+    failure: dict[str, Any] | None,
+    frames: Sequence[dict[str, Any] | re.Match[str]] | None,
+) -> bool:
+    """True when `failure` + `frames` indicate a pure-harness fault with zero target stack frames."""
+    if not isinstance(failure, dict):
+        return False
+    return bool(failure.get("harness_self_fault") is True or is_pure_harness_crash(failure, frames))
 
 
 def classify_campaign(returncode: int, timed_out: bool, artifacts: list[dict]) -> str:
@@ -1652,6 +2401,10 @@ def run_fuzz_campaign(
     single_process_reason: str | None = None,
     runs: int | None = None,
     seed: int | None = None,
+    profile: str = "standard",
+    dispatch_cases: int | None = None,
+    dispatch_selector: str | None = None,
+    stop_on_crash: bool | None = None,
 ) -> dict:
     """
     `corpus_dir` receives new units (writable); `extra_corpus` directories are read-only
@@ -1689,6 +2442,10 @@ def run_fuzz_campaign(
         "extra_env": extra_env,
         "runs": runs,
         "seed": seed,
+        "profile": profile,
+        "dispatch_cases": dispatch_cases,
+        "dispatch_selector": dispatch_selector,
+        "stop_on_crash": stop_on_crash,
     }
     multi = fork or max(1, int(workers or 1)) > 1 or max(1, int(jobs or 1)) > 1
     reason = single_process_reason if multi else None
@@ -1753,6 +2510,13 @@ def _run_fuzz_campaign_once(
     print_funcs: bool = True,
     runs: int | None = None,
     seed: int | None = None,
+    profile: str = "standard",
+    plateau_poll_interval_s: float = PLATEAU_POLL_INTERVAL_S,
+    plateau_enabled: bool | None = None,
+    dispatch_cases: int | None = None,
+    dispatch_selector: str | None = None,
+    stop_on_crash: bool | None = None,
+    crash_poll_interval_s: float = CRASH_POLL_INTERVAL_S,
 ) -> dict:
     """One libFuzzer campaign as run_fuzz_campaign describes; `_executed_inputs` says whether any input ran."""
     req_mem = fuzz_required_memory_mb(workers)
@@ -1830,15 +2594,55 @@ def _run_fuzz_campaign_once(
         wall_timeout = max_time * waves + 180
         cpu_mult = max(2, eff_workers + 1)
         oom_before = resources.read_cgroup_oom_kills() if resources.fuzz_explore_judge_enabled() else None
-        fuzz_started = time.monotonic()
-        res = sandbox_exec.run_sandboxed(
-            cmd,
-            writable=[scratch, corpus_dir, artifacts_dir],
-            timeout_s=wall_timeout,
-            limits=Limits(cpu_seconds=wall_timeout * cpu_mult, ignore_sigpipe=True),
-            extra_env=run_env,
+        eff_plateau = fuzz_plateau_stop_enabled() if plateau_enabled is None else bool(plateau_enabled)
+        eff_crash_stop = fuzz_crash_stop_enabled() if stop_on_crash is None else bool(stop_on_crash)
+        use_monitor = (
+            (eff_plateau or eff_crash_stop)
+            and not fork
+            and runs is None
+            and eff_workers > 1
+            and sandbox_exec.run_sandboxed is _ORIG_RUN_SANDBOXED
         )
+        plateau_stopped = False
+        monitor_stats: dict[str, Any] = {}
+        fuzz_started = time.monotonic()
+        if use_monitor:
+            plateau_detector = (
+                ExecutionPlateauDetector.from_profile(profile, expected_workers=eff_workers) if eff_plateau else None
+            )
+            res, plateau_stopped = _run_sandboxed_with_plateau_monitor(
+                cmd,
+                writable=[scratch, corpus_dir, artifacts_dir],
+                timeout_s=wall_timeout,
+                scratch=scratch,
+                detector=plateau_detector,
+                poll_interval_s=plateau_poll_interval_s,
+                limits=Limits(cpu_seconds=wall_timeout * cpu_mult, ignore_sigpipe=True),
+                extra_env=run_env,
+                stop_on_crash=eff_crash_stop,
+                crash_poll_interval_s=crash_poll_interval_s,
+                artifacts_dir=artifacts_dir,
+                before_meta=before_meta,
+                dispatch_cases=dispatch_cases,
+                dispatch_selector=dispatch_selector,
+                monitor_stats=monitor_stats,
+            )
+        else:
+            res = sandbox_exec.run_sandboxed(
+                cmd,
+                writable=[scratch, corpus_dir, artifacts_dir],
+                timeout_s=wall_timeout,
+                limits=Limits(cpu_seconds=wall_timeout * cpu_mult, ignore_sigpipe=True),
+                extra_env=run_env,
+            )
         fuzz_s = max(0.0, time.monotonic() - fuzz_started)
+        crash_stopped = bool(monitor_stats.get("crash_stopped"))
+        job_exits = monitor_stats.get("job_exits") if isinstance(monitor_stats.get("job_exits"), dict) else None
+        eff_fuzz_s = (
+            effective_worker_fuzz_s(fuzz_s, eff_workers, job_exits)
+            if (not fork and waves == 1 and eff_workers > 1 and job_exits)
+            else fuzz_s
+        )
         oom_after = resources.read_cgroup_oom_kills() if oom_before is not None else None
         oom_delta = max(0, oom_after - oom_before) if (oom_before is not None and oom_after is not None) else None
         MAX_WORKER_LOG_BYTES = 1024 * 1024
@@ -1941,7 +2745,8 @@ def _run_fuzz_campaign_once(
                 )
                 entry["reproducible"] = replay["reproduced"]
                 entry["replay_log_tail"] = replay["log_tail"]
-                entry["frames"] = replay.get("frames") or []
+                eff_frames: list[dict[str, Any]] = list(replay.get("frames") or [])
+                entry["frames"] = eff_frames
                 entry["failure_source"] = "primary" if failure else None
                 if not stub_abort and needs_attribution(failure):
                     san_bin = _attribution_binary()
@@ -1962,6 +2767,7 @@ def _run_fuzz_campaign_once(
                         elif san_replay["failure"] and not needs_attribution(san_replay["failure"]):
                             failure = san_replay["failure"]
                             entry["failure_source"] = "sanitizer_replay"
+                            eff_frames = list(san_replay.get("frames") or eff_frames)
                 entry["failure"] = failure
                 if stub_abort is not None:
                     entry["link_stub_abort"] = stub_abort
@@ -1989,6 +2795,8 @@ def _run_fuzz_campaign_once(
                         failure["alarm_kind"] or failure["kind"],
                         failure["predicate"],
                     )
+                    if _is_harness_self_fault(failure, eff_frames):
+                        entry["harness_self_fault"] = True
             artifacts.append(entry)
         replay_s = max(0.0, time.monotonic() - replay_started)
 
@@ -1998,6 +2806,7 @@ def _run_fuzz_campaign_once(
                 "kind": a.get("kind"),
                 "fingerprint": a.get("fingerprint"),
                 "pre_existing": bool(a.get("pre_existing")),
+                "reproducible": a.get("reproducible"),
             }
             for a in artifacts
         ]
@@ -2014,9 +2823,20 @@ def _run_fuzz_campaign_once(
             artifacts = kept_after_oom
 
         artifacts, omitted = _collapse_duplicate_artifacts(artifacts)
-        status = classify_campaign(res.returncode, res.timed_out, artifacts)
+        eff_rc = 0 if (plateau_stopped and not artifacts and not res.timed_out) else res.returncode
+        status = classify_campaign(eff_rc, res.timed_out, artifacts)
         if oom_delta and oom_delta > 0 and container_oom_dropped > 0 and status in ("fuzzer_error", "clean"):
             status = "container_oom"
+
+        if plateau_stopped and not artifacts:
+            stopped_reason = "plateau"
+            cpu_saved_s = round(max(0.0, float(max_time) - fuzz_s) * eff_workers, 3)
+        elif artifacts or status in ("crash_found", "timeout_found", "oom_found"):
+            stopped_reason = "crash"
+            cpu_saved_s = 0.0
+        else:
+            stopped_reason = "budget"
+            cpu_saved_s = 0.0
 
         telemetry_streams = [f"{res.stdout}\n{res.stderr}", *worker_logs]
         telemetry = parse_libfuzzer_telemetry(
@@ -2034,6 +2854,8 @@ def _run_fuzz_campaign_once(
             "artifacts": artifacts,
             "fuzz_s": round(fuzz_s, 3),
             "replay_s": round(replay_s, 3),
+            "stopped_reason": stopped_reason,
+            "cpu_saved_s": cpu_saved_s,
             "telemetry": telemetry,
             "log_tail": combined_out[-4000:],
             "_executed_inputs": libfuzzer_executed_inputs(combined_out),
@@ -2041,6 +2863,10 @@ def _run_fuzz_campaign_once(
         }
         if fork:
             out["fork"] = eff_workers
+        if crash_stopped:
+            out["crash_stopped"] = True
+        if eff_fuzz_s < fuzz_s:
+            out["effective_fuzz_s"] = round(eff_fuzz_s, 3)
         if omitted or unreplayed:
             out["artifacts_omitted"] = {"duplicates": omitted, "not_replayed": unreplayed}
         return out
@@ -2154,8 +2980,8 @@ def classify_guardrail(returncode: int, timed_out: bool, output: str) -> dict:
 
 
 # Part of the verdict cache key: raise it when the fields a guardrail verdict carries change, so that a
-# verdict stored without them is not returned. (2: the dynamic_oracle_fields.)
-GUARDRAIL_VERDICT_FIELDS = 2
+# verdict stored without them is not returned. (2: the dynamic_oracle_fields. 3: `excluded_root_causes`.)
+GUARDRAIL_VERDICT_FIELDS = 3
 MAX_HINTED_UNCHECKED_CLAUSES = 5
 _UNCHECKED_HINT_STATUSES = ("passed_dynamic_oracle", "rejected_overconstrained", "compile_error", "guardrail_error")
 
@@ -2338,10 +3164,18 @@ def derive_eacsl_diagnostic_hints(res: dict) -> list[str]:
             )
         dropped = [e for e in res.get("excluded_inputs") or [] if e.get("failure")]
         if dropped:
+            n_causes = len({exclusion_root_cause(e) for e in dropped})
             passed_hints.append(
                 f"{len(dropped)} replayed input(s) were dropped because a check failed outside the checked "
-                f"functions (the first: {dropped[0].get('crash')}). That is a defect candidate or an alarm in "
+                f"functions ({n_causes} root cause(s); the first: {dropped[0].get('crash')}). "
+                "That is a defect candidate or an alarm in "
                 "other code, not evidence about this contract; `excluded_inputs` lists each one."
+            )
+        if res.get("excluded_inputs") and res.get("corpus_replayed") == 0 and not res.get("corpus_empty"):
+            passed_hints.append(
+                "Every replayed corpus input was dropped into `excluded_inputs`: this pass replayed no real input "
+                "(passed on no real input: all inputs excluded). It is not evidence that the contract holds on real "
+                "inputs."
             )
         if res.get("mutations_skipped"):
             passed_hints.append(
@@ -2579,15 +3413,40 @@ def derive_eacsl_diagnostic_hints(res: dict) -> list[str]:
     return hints
 
 
-def corpus_manifest(corpus_dir: Path) -> list[list[str | int]]:
-    """Sorted `[name, sha256, size]` manifest of regular non-hidden files in `corpus_dir`."""
-    if not Path(corpus_dir).is_dir():
+def _list_corpus_names(corpus_dir: Path) -> list[str]:
+    """Sorted names of regular non-hidden files in `corpus_dir` (lightweight scandir, no file reads)."""
+    names: list[str] = []
+    try:
+        with os.scandir(corpus_dir) as it:
+            for entry in it:
+                if entry.name.startswith("."):
+                    continue
+                with contextlib.suppress(OSError):
+                    if entry.is_file(follow_symlinks=False):
+                        names.append(entry.name)
+    except OSError:
         return []
+    names.sort()
+    return names
+
+
+def corpus_manifest(corpus_dir: Path, names: Iterable[str] | None = None) -> list[list[str | int]]:
+    """Sorted `[name, sha256, size]` manifest of regular non-hidden files in `corpus_dir`.
+
+    When `names` is given, only those filenames are inspected and hashed instead of the whole directory.
+    """
+    corpus_path = Path(corpus_dir)
+    if not corpus_path.is_dir():
+        return []
+    candidate_names = _list_corpus_names(corpus_path) if names is None else sorted(set(names))
     entries: list[list[str | int]] = []
-    for p in sorted(Path(corpus_dir).iterdir()):
-        if not p.is_file() or p.is_symlink() or p.name.startswith("."):
+    for name in candidate_names:
+        if name.startswith("."):
             continue
+        p = corpus_path / name
         with contextlib.suppress(OSError):
+            if not p.is_file() or p.is_symlink():
+                continue
             st = p.stat()
             entries.append([p.name, cache.file_digest(p) or sha256_file(p), st.st_size])
     return entries
@@ -2635,8 +3494,34 @@ _SANITIZER_SUMMARY_RE = re.compile(r"^SUMMARY:\s*(?P<summary>\S.*)$", re.MULTILI
 # line, so it skips a frame in `gram.y`, in `tables.inc`, or with no line information; deciding that a crash
 # is outside the checked functions must see those frames too.
 _STACK_FRAME_FN_RE = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s+in\s+(?P<function>[A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
-# How many replayed inputs a guardrail drops for crashing outside the checked functions before it gives up.
+# How many root causes (exclusion_root_cause) of replayed inputs that crash or hang outside the checked functions a
+# guardrail drops before it gives up. Inputs that share one root cause count once.
 GUARDRAIL_MAX_EXCLUDED_INPUTS = 8
+# The `<kind>::<hash10>` tail of a fingerprint (fingerprint.make_fingerprint): the hash is of the normalized
+# predicate, so one defect reported in several callers (QCBOR `\initialized(&uOffset)`) has one tail.
+_FINGERPRINT_ROOT_CAUSE_RE = re.compile(r"#[A-Za-z0-9_]+::(?P<kind>[a-z0-9_]+)::(?P<digest>[0-9a-f]{10})$")
+
+
+def exclusion_root_cause(entry: dict) -> str:
+    """
+    The root cause an `excluded_inputs` entry counts against GUARDRAIL_MAX_EXCLUDED_INPUTS.
+
+    An E-ACSL failure with a fingerprint is `<kind>::<predicate hash>`, whatever its file and function: the same
+    failed predicate reached by many inputs, or reported in many callers of one helper, is one root cause. Any
+    other entry (a sanitizer crash, a hang, an annotation failure: no fingerprint) is `input::<name>`, a root
+    cause of its own.
+    """
+    m = _FINGERPRINT_ROOT_CAUSE_RE.search(str(entry.get("fingerprint") or ""))
+    if m is not None:
+        return f"{m.group('kind')}::{m.group('digest')}"
+    return f"input::{entry.get('input')}"
+
+
+def _add_excluded(causes: dict[str, dict], entry: dict) -> None:
+    """Record a dropped input under its root cause (`excluded_root_causes`)."""
+    key = exclusion_root_cause(entry)
+    cause = causes.setdefault(key, {"root_cause": key, "inputs": [], "crash": entry.get("crash")})
+    cause["inputs"].append(entry.get("input"))
 
 
 def crash_outside_checked_functions(output: str, functions: list[str] | None) -> str | None:
@@ -2892,11 +3777,17 @@ def run_guardrail_check(
     corpus_dir.mkdir(parents=True, exist_ok=True)
     seed = derive_seed(binary, module) if seed is None else seed
 
-    corpus_entries = corpus_manifest(corpus_dir)
-    chosen_names, sampled = select_replay_inputs([str(e[0]) for e in corpus_entries], max_corpus_inputs)
-    chosen_set = set(chosen_names)
-    replay_manifest = [e for e in corpus_entries if e[0] in chosen_set]
-    selection = corpus_selection_fields(len(corpus_entries), len(replay_manifest), sampled)
+    corpus_names = _list_corpus_names(corpus_dir)
+    chosen_names, sampled = select_replay_inputs(corpus_names, max_corpus_inputs)
+    replay_manifest: list[list[str | int]] | None = None
+
+    def get_replay_manifest() -> list[list[str | int]]:
+        nonlocal replay_manifest
+        if replay_manifest is None:
+            replay_manifest = corpus_manifest(corpus_dir, names=chosen_names)
+        return replay_manifest
+
+    selection = corpus_selection_fields(len(corpus_names), len(chosen_names), sampled)
 
     g_key: str | None = None
     g_material: dict | None = None
@@ -2904,10 +3795,11 @@ def run_guardrail_check(
     if use_cache and use_verdict_cache and cache.enabled() and not _in_agent_scratch(binary):
         bin_sha = cache.file_digest(binary)
         if bin_sha is not None:
+            manifest = get_replay_manifest()
             g_material = {
                 "kind": "guardrail",
                 "binary_sha256": bin_sha,
-                "corpus": replay_manifest,
+                "corpus": manifest,
                 "scratch_corpus": corpus_manifest(scratch_corpus),
                 "extra_runs": int(runs),
                 "per_input_timeout": int(per_input_timeout),
@@ -2922,7 +3814,7 @@ def run_guardrail_check(
                 cached = dict(entry.data.get("verdict") or {})
                 if cached.get("status") == "passed_dynamic_oracle":
                     cached.update(selection)
-                    cached["corpus_replayed"] = max(0, len(replay_manifest) - len(cached.get("excluded_inputs") or []))
+                    cached["corpus_replayed"] = max(0, len(manifest) - len(cached.get("excluded_inputs") or []))
                     cached["corpus_dir"] = str(corpus_dir)
                     cached["crash_input"] = None
                     cached["cache"] = {"hit": True, "key": g_key}
@@ -2931,11 +3823,25 @@ def run_guardrail_check(
                     return cached
 
     # A replay stops at its first crash. An input that crashes outside the checked functions says nothing about
-    # the contract: drop it and replay the rest (crash_outside_checked_functions), at most a few times. So does an
-    # input that hangs (replay_hang). Each replay starts over, so that `reach` comes from one complete run of the
-    # inputs left, and `timeout_s` is the budget of all of them: a hang costs a whole per-input timeout.
+    # the contract: drop it and replay the rest (crash_outside_checked_functions), for at most a few root causes
+    # (exclusion_root_cause). So does an input that hangs (replay_hang). Each replay starts over, so that `reach`
+    # comes from one complete run of the inputs left, and `timeout_s` is the budget of all of them: a hang costs a
+    # whole per-input timeout. The scratch copy of the inputs left is made once; a dropped input is removed from it.
     replay_names = list(chosen_names)
     excluded: list[dict] = []
+    causes: dict[str, dict] = {}
+    staged: Path | None = None
+
+    def drop(names: Iterable[str]) -> None:
+        nonlocal staged
+        for dropped_name in names:
+            replay_names.remove(dropped_name)
+            if staged is not None:
+                try:
+                    (staged / dropped_name).unlink(missing_ok=True)
+                except OSError:
+                    staged = None  # copy the inputs left again before the next replay
+
     mutation_runs = runs
     mutations_skipped: dict | None = None
     hang_stop: str | None = None
@@ -2944,7 +3850,9 @@ def run_guardrail_check(
     while True:
         replay_dir = corpus_dir
         if sampled or excluded:
-            replay_dir = _stage_replay_corpus(scratch_dir, corpus_dir, replay_names)
+            if staged is None:
+                staged = _stage_replay_corpus(scratch_dir, corpus_dir, replay_names)
+            replay_dir = staged
         cmd = [
             str(binary.resolve()),
             f"-runs={mutation_runs}",
@@ -2976,7 +3884,7 @@ def run_guardrail_check(
         hang = replay_hang(combined_out, crash_input)
         if hang is not None:
             still = set(replay_names)
-            hung = _replayed_inputs_of(crash_input, [e for e in replay_manifest if e[0] in still])
+            hung = _replayed_inputs_of(crash_input, [e for e in get_replay_manifest() if e[0] in still])
             if not hung and mutation_runs > 0:
                 # A mutation of the burst: the seed is fixed, so the burst would hang there every time.
                 mutations_skipped = {"crash_input": crash_input, "kind": "timeout", "crash": hang}
@@ -2984,14 +3892,18 @@ def run_guardrail_check(
             elif not hung:
                 hang_stop = f"An input that is not a replayed corpus file hung ({hang})"
                 break
-            elif len(excluded) >= GUARDRAIL_MAX_EXCLUDED_INPUTS:
+            elif len(causes) >= GUARDRAIL_MAX_EXCLUDED_INPUTS:
                 hang_stop = (
-                    f"More than {GUARDRAIL_MAX_EXCLUDED_INPUTS} replayed inputs hang or crash elsewhere ({hang})"
+                    f"More than {GUARDRAIL_MAX_EXCLUDED_INPUTS} root causes hang or crash replayed inputs "
+                    f"elsewhere ({hang})"
                 )
                 break
             else:
-                excluded.extend(_hang_entry(name, hang, crash_input, combined_out, functions) for name in hung)
-                replay_names = [name for name in replay_names if name not in hung]
+                for hung_name in hung:
+                    hang_entry = _hang_entry(hung_name, hang, crash_input, combined_out, functions)
+                    excluded.append(hang_entry)
+                    _add_excluded(causes, hang_entry)
+                drop(hung)
                 if not replay_names:
                     hang_stop = f"every replayed input hung or was dropped ({hang})"
                     break
@@ -3027,7 +3939,7 @@ def run_guardrail_check(
                 "failure": None,
             }
         still = set(replay_names)
-        name = _replayed_input_of(crash_input, [e for e in replay_manifest if e[0] in still])
+        name = _replayed_input_of(crash_input, [e for e in get_replay_manifest() if e[0] in still])
         if name is None:
             if crash_input is None or mutation_runs <= 0:
                 break
@@ -3041,14 +3953,19 @@ def run_guardrail_check(
             if wall_left < 1:
                 break
             continue
-        if len(excluded) >= GUARDRAIL_MAX_EXCLUDED_INPUTS:
+        # This input failed outside the checked functions on its own stack and scope (`why`), so it may be dropped.
+        # It counts against the limit only when its root cause is new: one defect reached by many inputs, or
+        # reported in many callers of one helper, is one exclusion (QCBOR run-2: nine inputs, one `uOffset`).
+        dropped_entry = {"input": name, **outside}
+        if exclusion_root_cause(dropped_entry) not in causes and len(causes) >= GUARDRAIL_MAX_EXCLUDED_INPUTS:
             verdict["reason"] = (
-                f"More than {GUARDRAIL_MAX_EXCLUDED_INPUTS} replayed inputs crash outside the checked functions "
-                f"(the last: {why}); the contract was not tested on the rest."
+                f"More than {GUARDRAIL_MAX_EXCLUDED_INPUTS} root causes make replayed inputs crash outside the "
+                f"checked functions (the last: {why}); the contract was not tested on the rest."
             )
             break
-        excluded.append({"input": name, **outside})
-        replay_names.remove(name)
+        excluded.append(dropped_entry)
+        _add_excluded(causes, dropped_entry)
+        drop([name])
         wall_left = math.ceil(deadline - time.monotonic())
         if wall_left < 1:
             break
@@ -3068,10 +3985,11 @@ def run_guardrail_check(
             ),
             replay_hang={"crash": "wall limit", "crash_input": crash_input},
         )
-    selection = corpus_selection_fields(len(corpus_entries), len(replay_names), sampled)
+    selection = corpus_selection_fields(len(corpus_names), len(replay_names), sampled)
     verdict.update(
         {
             "excluded_inputs": excluded,
+            "excluded_root_causes": list(causes.values()),
             "crash_input": crash_input,
             "reach": reach,
             "returncode": res.returncode,
@@ -3590,6 +4508,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_judge.add_argument("--per-input-timeout", type=int, default=DEFAULT_PER_INPUT_TIMEOUT_S)
     p_judge.add_argument("--batch-size", type=int, default=JUDGE_BATCH_SIZE)
+    p_judge.add_argument(
+        "--merge-timeout",
+        type=int,
+        default=None,
+        help="Override wall-clock seconds for -merge=1 frontier discovery (default: scaled with corpus size)",
+    )
     p_judge.add_argument("--scratch-dir", type=Path, default=None)
     p_judge.add_argument(
         "--sources", nargs="*", default=None, help="Optional harness/module sources (defaults to build-json)"
@@ -4476,6 +5400,557 @@ def _judge_input_running_at_exit(output: str, batch: Sequence[Path]) -> int | No
     return matches[0] if len(matches) == 1 else None
 
 
+def _count_grown_corpus_files(corpus_dir: Path) -> int:
+    """Count non-hidden, non-targeted grown corpus files in `corpus_dir` without reading contents."""
+    cdir = Path(corpus_dir)
+    if not cdir.is_dir():
+        return 0
+    count = 0
+    with os.scandir(cdir) as it:
+        for entry in it:
+            name = entry.name
+            if name.startswith(".") or name.startswith(TARGETED_CORPUS_PREFIXES):
+                continue
+            if not entry.is_symlink() and entry.is_file(follow_symlinks=False):
+                count += 1
+    return count
+
+
+@dataclass(frozen=True)
+class FrontierMergeResult:
+    """Outcome and telemetry of `libFuzzer -merge=1` coverage-frontier discovery."""
+
+    frontier_names: set[str] | None
+    status: str
+    returncode: int | None = None
+    timed_out: bool = False
+    timeout_s: int = 0
+    elapsed_s: float = 0.0
+    stage_s: float = 0.0
+    staged_locally: bool = False
+    corpus_files: int = 0
+    merged_files: int = 0
+    matched_files: int = 0
+    stderr_tail: str = ""
+    reason: str | None = None
+
+    def to_report_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "status": self.status,
+            "returncode": self.returncode,
+            "timed_out": self.timed_out,
+            "timeout_s": max(0, int(self.timeout_s)),
+            "elapsed_s": round(max(0.0, float(self.elapsed_s)), 3),
+            "stage_s": round(max(0.0, float(self.stage_s)), 3),
+            "staged_locally": bool(self.staged_locally),
+            "corpus_files": max(0, int(self.corpus_files)),
+            "merged_files": max(0, int(self.merged_files)),
+            "matched_files": max(0, int(self.matched_files)),
+            "stderr_tail": self.stderr_tail,
+        }
+        if self.reason is not None:
+            out["reason"] = self.reason
+        return out
+
+
+def compute_judge_merge_timeout(
+    corpus_files: int,
+    *,
+    base_timeout_s: int = JUDGE_MERGE_TIMEOUT_S,
+    max_time_s: int | None = None,
+    max_timeout_s: int = JUDGE_MERGE_MAX_TIMEOUT_S,
+) -> int:
+    """
+    Compute the wall-clock limit for `libFuzzer -merge=1` frontier discovery.
+
+    Scales linearly with `corpus_files` above the `base_timeout_s` floor (at
+    `JUDGE_MERGE_FILES_PER_S` files/s), capped at `max_timeout_s` and, when a judge
+    `max_time_s` budget is given, at a `1 / JUDGE_MERGE_BUDGET_FRACTION` share of
+    `max_time_s` so frontier discovery cannot starve E-ACSL batch replay.
+    """
+    base = max(1, int(base_timeout_s))
+    n = max(0, int(corpus_files))
+    scaled = max(base, (n + JUDGE_MERGE_FILES_PER_S - 1) // JUDGE_MERGE_FILES_PER_S)
+    cap = max(base, int(max_timeout_s))
+    if max_time_s is not None:
+        budget_share = max(1, int(max_time_s) // JUDGE_MERGE_BUDGET_FRACTION)
+        cap = min(cap, budget_share)
+        if cap < base:
+            return cap
+    return min(cap, scaled)
+
+
+def _unescape_mount_path(raw: str) -> str:
+    """Decode octal escapes (e.g. ``\\040`` for space) used in Linux `/proc/self/mountinfo`."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _filesystem_type_for_path(
+    path: Path,
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
+) -> str | None:
+    """Return the Linux filesystem type hosting `path` from `/proc/self/mountinfo`, or None."""
+    try:
+        target = os.path.realpath(str(path))
+        text = mountinfo_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    best_len = -1
+    best_fstype: str | None = None
+    for line in text.splitlines():
+        sep = " - "
+        idx = line.find(sep)
+        if idx < 0:
+            continue
+        left = line[:idx].split()
+        right = line[idx + len(sep) :].split()
+        if len(left) < 5 or not right:
+            continue
+        mp = _unescape_mount_path(left[4])
+        if not mp:
+            continue
+        if mp == "/":
+            matched = target.startswith("/")
+        else:
+            mp_norm = mp.rstrip("/")
+            matched = target == mp_norm or target.startswith(mp_norm + "/")
+        if matched and len(mp) > best_len:
+            best_len = len(mp)
+            best_fstype = right[0].strip().lower()
+    return best_fstype
+
+
+def _is_slow_mount(
+    path: Path,
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
+) -> bool:
+    """True when `path` resides on a remote/host-bridged mount (9p, fuse.*, cifs, nfs, virtiofs)."""
+    fstype = _filesystem_type_for_path(path, mountinfo_path=mountinfo_path)
+    if not fstype:
+        return False
+    return fstype in _SLOW_MOUNT_FSTYPES or fstype.startswith("fuse.")
+
+
+def _stage_corpus_for_merge(
+    dest_dir: Path,
+    entries: Sequence[tuple[str, str]],
+    *,
+    max_bytes: int = JUDGE_MERGE_STAGE_MAX_BYTES,
+    min_free_bytes: int = JUDGE_MERGE_STAGE_MIN_FREE_BYTES,
+    max_workers: int = JUDGE_MERGE_STAGE_WORKERS,
+) -> tuple[bool, float, dict[tuple[int, str], list[str]], str | None]:
+    """
+    Copy corpus files into container-local `dest_dir` in parallel so `libFuzzer -merge=1`
+    reads local storage instead of a slow host mount (e.g. 9p `/framac-run`).
+
+    While copying, computes `(size, sha256) -> sorted original filenames` in memory so
+    matching libFuzzer's SHA-1 output files back to non-SHA1 corpus names (like `floor_*`)
+    needs zero extra reads on the slow mount.
+    """
+    t0 = time.monotonic()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        free_bytes = shutil.disk_usage(dest_dir).free
+    except OSError:
+        free_bytes = max_bytes + min_free_bytes
+    eff_max_bytes = min(int(max_bytes), max(0, int(free_bytes) - int(min_free_bytes)))
+    if eff_max_bytes <= 0:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        return False, max(0.0, time.monotonic() - t0), {}, "local staging skipped: insufficient free space on scratch"
+
+    lock = threading.Lock()
+    state: dict[str, Any] = {"bytes": 0, "abort": None}
+    by_size_sha256: dict[tuple[int, str], list[str]] = {}
+    dest_str = str(dest_dir)
+
+    def _copy_one(item: tuple[str, str]) -> tuple[str, int, str] | None:
+        if state["abort"] is not None:
+            return None
+        name, src_path = item
+        try:
+            with open(src_path, "rb") as rf:
+                data = rf.read()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            with lock:
+                if state["abort"] is None:
+                    state["abort"] = f"local staging read failed: {exc}"
+            return None
+        sz = len(data)
+        with lock:
+            if state["abort"] is not None:
+                return None
+            if state["bytes"] + sz > eff_max_bytes:
+                state["abort"] = f"local staging skipped: corpus exceeds {eff_max_bytes // (1024 * 1024)} MiB cap"
+                return None
+            state["bytes"] += sz
+        try:
+            with open(os.path.join(dest_str, name), "wb") as wf:
+                wf.write(data)
+        except OSError as exc:
+            with lock:
+                if state["abort"] is None:
+                    state["abort"] = f"local staging write failed: {exc}"
+            return None
+        return (name, sz, hashlib.sha256(data).hexdigest())
+
+    workers = max(1, min(int(max_workers), len(entries))) if entries else 1
+    if workers == 1:
+        results = [_copy_one(item) for item in entries]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(_copy_one, entries))
+
+    stage_s = max(0.0, time.monotonic() - t0)
+    if state["abort"] is not None:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        return False, stage_s, {}, str(state["abort"])
+
+    for rec in results:
+        if rec is None:
+            continue
+        name, sz, digest = rec
+        by_size_sha256.setdefault((sz, digest), []).append(name)
+    for names in by_size_sha256.values():
+        names.sort()
+    return True, stage_s, by_size_sha256, None
+
+
+def discover_judge_frontier_detailed(
+    san_binary: Path,
+    corpus_dir: Path,
+    *,
+    per_input_timeout: int = DEFAULT_PER_INPUT_TIMEOUT_S,
+    merge_timeout_s: int | None = None,
+    max_time_s: int | None = None,
+    smoke_skipped: Sequence[int] = (),
+    scratch_dir: Path | None = None,
+    stage_locally: bool | None = None,
+) -> FrontierMergeResult:
+    """
+    Run a read-only `libFuzzer -merge=1` pass using the `.san` binary into a temporary
+    scratch directory to identify the filenames in `corpus_dir` forming the minimized coverage
+    frontier. `corpus_dir` is never modified (all grown corpus files stay on disk).
+
+    - When `merge_timeout_s` is `None`, scales the wall limit with the corpus file count via
+      `compute_judge_merge_timeout` (capped by `max_time_s // 3` and `JUDGE_MERGE_MAX_TIMEOUT_S`).
+    - When `stage_locally` is `None` (default), copies `corpus_dir` in parallel to container-local
+      scratch whenever `corpus_dir` resides on a slow mount (such as 9p `/framac-run`) and scratch
+      is local, keeping mount RPC latency out of `-merge=1` and filename matching.
+    - Returns a `FrontierMergeResult` recording `status` (`ok`, `timed_out`, `rc=<N>`, `no_files`,
+      `sandbox_unavailable`), timing, staging metadata, and the stderr tail.
+    """
+    cdir = Path(corpus_dir)
+    if not cdir.is_dir():
+        return FrontierMergeResult(
+            frontier_names=None,
+            status="no_files",
+            reason=f"corpus directory missing: {cdir}",
+        )
+
+    entries: list[tuple[str, str]] = []
+    with os.scandir(cdir) as it:
+        for entry in it:
+            name = entry.name
+            if name.startswith(".") or entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                continue
+            entries.append((name, entry.path))
+    entries.sort(key=lambda item: item[0])
+    corpus_files = len(entries)
+    if corpus_files == 0:
+        return FrontierMergeResult(
+            frontier_names=None,
+            status="no_files",
+            corpus_files=0,
+            reason="corpus directory is empty",
+        )
+
+    wall = (
+        max(1, int(merge_timeout_s))
+        if merge_timeout_s is not None
+        else compute_judge_merge_timeout(corpus_files, max_time_s=max_time_s)
+    )
+
+    own_scratch = scratch_dir is None
+    merge_scratch = (
+        Path(scratch_dir) if scratch_dir is not None else Path(tempfile.mkdtemp(prefix="judge_frontier_merge_"))
+    )
+    merge_dst = merge_scratch / "merged"
+    merge_dst.mkdir(parents=True, exist_ok=True)
+    try:
+        should_stage = (
+            bool(stage_locally)
+            if stage_locally is not None
+            else (_is_slow_mount(cdir) and not _is_slow_mount(merge_scratch))
+        )
+        staged_locally = False
+        stage_s = 0.0
+        staged_by_size_sha256: dict[tuple[int, str], list[str]] = {}
+        stage_note: str | None = None
+        merge_src = cdir
+        if should_stage:
+            staged_src = merge_scratch / "src_corpus"
+            staged_locally, stage_s, staged_by_size_sha256, stage_note = _stage_corpus_for_merge(staged_src, entries)
+            if staged_locally:
+                merge_src = staged_src
+
+        merge_env = dict(SANITIZER_RUNTIME_ENV)
+        merge_env["TMPDIR"] = str(merge_scratch.resolve())
+        if smoke_skipped:
+            merge_env[DISPATCH_SKIP_MACRO] = format_skip_cases_env(smoke_skipped)
+        cmd = [
+            str(Path(san_binary).resolve()),
+            "-merge=1",
+            f"-timeout={per_input_timeout}",
+            f"-rss_limit_mb={FUZZ_RSS_LIMIT_MB}",
+            str(merge_dst.resolve()),
+            str(merge_src.resolve()),
+        ]
+        t_merge = time.monotonic()
+        try:
+            res = sandbox_exec.run_sandboxed(
+                cmd,
+                writable=[merge_scratch],
+                timeout_s=wall,
+                limits=Limits(cpu_seconds=wall * 2, ignore_sigpipe=True),
+                extra_env=merge_env,
+            )
+        except SandboxUnavailable as exc:
+            return FrontierMergeResult(
+                frontier_names=None,
+                status="sandbox_unavailable",
+                timeout_s=wall,
+                stage_s=stage_s,
+                staged_locally=staged_locally,
+                corpus_files=corpus_files,
+                reason=str(exc),
+            )
+        elapsed_s = max(0.0, time.monotonic() - t_merge)
+        raw_err = res.stderr if res.stderr else res.stdout
+        stderr_tail = raw_err[-JUDGE_MERGE_STDERR_TAIL_BYTES:] if raw_err else ""
+
+        if res.timed_out:
+            return FrontierMergeResult(
+                frontier_names=None,
+                status="timed_out",
+                returncode=res.returncode,
+                timed_out=True,
+                timeout_s=wall,
+                elapsed_s=elapsed_s,
+                stage_s=stage_s,
+                staged_locally=staged_locally,
+                corpus_files=corpus_files,
+                stderr_tail=stderr_tail,
+                reason=f"libFuzzer -merge=1 timed out after {wall}s",
+            )
+        if res.returncode != 0:
+            return FrontierMergeResult(
+                frontier_names=None,
+                status=f"rc={res.returncode}",
+                returncode=res.returncode,
+                timed_out=False,
+                timeout_s=wall,
+                elapsed_s=elapsed_s,
+                stage_s=stage_s,
+                staged_locally=staged_locally,
+                corpus_files=corpus_files,
+                stderr_tail=stderr_tail,
+                reason=f"libFuzzer -merge=1 exited with code {res.returncode}",
+            )
+
+        merged_files = [p for p in sorted(merge_dst.iterdir()) if p.is_file() and not p.is_symlink()]
+        if not merged_files:
+            return FrontierMergeResult(
+                frontier_names=None,
+                status="no_files",
+                returncode=res.returncode,
+                timed_out=False,
+                timeout_s=wall,
+                elapsed_s=elapsed_s,
+                stage_s=stage_s,
+                staged_locally=staged_locally,
+                corpus_files=corpus_files,
+                merged_files=0,
+                matched_files=0,
+                stderr_tail=stderr_tail,
+                reason="libFuzzer -merge=1 produced 0 frontier files",
+            )
+
+        corpus_by_name = {name: Path(path_str) for name, path_str in entries}
+        frontier_names: set[str] = set()
+        unmatched_by_size: dict[int, set[str]] = {}
+        for mf in merged_files:
+            if mf.name in corpus_by_name:
+                frontier_names.add(mf.name)
+            else:
+                try:
+                    sz = mf.stat().st_size
+                    digest = sha256_file(mf)
+                except OSError:
+                    continue
+                if staged_locally:
+                    candidates = staged_by_size_sha256.get((sz, digest))
+                    if candidates:
+                        for cand in candidates:
+                            if cand not in frontier_names:
+                                frontier_names.add(cand)
+                                break
+                else:
+                    unmatched_by_size.setdefault(sz, set()).add(digest)
+
+        # Resolve non-SHA1-named corpus files (e.g. `floor_c<k>_...`) by size + content SHA-256
+        # when we did not stage locally.
+        if unmatched_by_size:
+            for name in sorted(corpus_by_name):
+                if name in frontier_names:
+                    continue
+                cf = corpus_by_name[name]
+                try:
+                    sz = cf.stat().st_size
+                except OSError:
+                    continue
+                wanted = unmatched_by_size.get(sz)
+                if not wanted:
+                    continue
+                try:
+                    digest = sha256_file(cf)
+                except OSError:
+                    continue
+                if digest in wanted:
+                    frontier_names.add(name)
+                    wanted.discard(digest)
+                    if not wanted:
+                        unmatched_by_size.pop(sz, None)
+                        if not unmatched_by_size:
+                            break
+
+        if not frontier_names:
+            return FrontierMergeResult(
+                frontier_names=None,
+                status="no_files",
+                returncode=res.returncode,
+                timed_out=False,
+                timeout_s=wall,
+                elapsed_s=elapsed_s,
+                stage_s=stage_s,
+                staged_locally=staged_locally,
+                corpus_files=corpus_files,
+                merged_files=len(merged_files),
+                matched_files=0,
+                stderr_tail=stderr_tail,
+                reason=f"0 of {len(merged_files)} merged files matched corpus_dir",
+            )
+
+        return FrontierMergeResult(
+            frontier_names=frontier_names,
+            status="ok",
+            returncode=res.returncode,
+            timed_out=False,
+            timeout_s=wall,
+            elapsed_s=elapsed_s,
+            stage_s=stage_s,
+            staged_locally=staged_locally,
+            corpus_files=corpus_files,
+            merged_files=len(merged_files),
+            matched_files=len(frontier_names),
+            stderr_tail=stderr_tail,
+            reason=stage_note,
+        )
+    finally:
+        if own_scratch:
+            shutil.rmtree(merge_scratch, ignore_errors=True)
+
+
+def discover_judge_frontier(
+    san_binary: Path,
+    corpus_dir: Path,
+    *,
+    per_input_timeout: int = DEFAULT_PER_INPUT_TIMEOUT_S,
+    merge_timeout_s: int | None = None,
+    max_time_s: int | None = None,
+    smoke_skipped: Sequence[int] = (),
+    scratch_dir: Path | None = None,
+    stage_locally: bool | None = None,
+) -> set[str] | None:
+    """
+    Run a read-only `libFuzzer -merge=1` pass using the `.san` binary into a temporary
+    scratch directory to identify the filenames in `corpus_dir` forming the minimized coverage
+    frontier. `corpus_dir` is never modified (all grown corpus files stay on disk).
+
+    Returns the set of matched filenames in `corpus_dir`, or `None` if the merge fails, times
+    out, cannot run, or produces no frontier files. Use `discover_judge_frontier_detailed` for
+    structured diagnostics (`FrontierMergeResult`).
+    """
+    return discover_judge_frontier_detailed(
+        san_binary,
+        corpus_dir,
+        per_input_timeout=per_input_timeout,
+        merge_timeout_s=merge_timeout_s,
+        max_time_s=max_time_s,
+        smoke_skipped=smoke_skipped,
+        scratch_dir=scratch_dir,
+        stage_locally=stage_locally,
+    ).frontier_names
+
+
+def compute_tier2_expansion(
+    *,
+    already_selected_total: int,
+    already_selected_grown: int,
+    mandatory_count: int,
+    available_overflow: int,
+    inputs_per_s: float,
+    target_replay_s: float,
+    hard_cap: int = JUDGE_TIER2_HARD_CAP,
+) -> int:
+    """
+    Compute how many additional Tier 2 value-diverse overflow inputs to pull after measuring
+    replay throughput (`inputs_per_s`) on the first batch, up to `target_replay_s` wall seconds
+    and hard-capped at `hard_cap` grown inputs (so fast modules like QCBOR do not stop early).
+    """
+    if available_overflow <= 0 or inputs_per_s <= 0.0 or target_replay_s <= 0.0:
+        return 0
+    target_total = int(inputs_per_s * target_replay_s)
+    if target_total <= already_selected_total:
+        return 0
+    desired_grown = max(already_selected_grown, target_total - max(0, mandatory_count))
+    capped_grown = min(max(already_selected_grown, int(hard_cap)), desired_grown)
+    extra = max(0, capped_grown - already_selected_grown)
+    return min(int(available_overflow), extra)
+
+
+def _interleave_by_case(items: Sequence[tuple[Path, int | None]], n_cases: int | None) -> list[Path]:
+    """Interleave `(path, case)` pairs round-robin across dispatch cases."""
+    if not (n_cases and n_cases > 0 and items):
+        return [p for p, _ in items]
+    inter_buckets: dict[int, deque[Path]] = {}
+    for p, c in items:
+        bk = c if c is not None else -1
+        inter_buckets.setdefault(bk, deque()).append(p)
+    ordered: list[Path] = []
+    active = sorted(inter_buckets.keys())
+    while active:
+        nxt: list[int] = []
+        for bk in active:
+            iq = inter_buckets[bk]
+            if iq:
+                ordered.append(iq.popleft())
+            if iq:
+                nxt.append(bk)
+        active = nxt
+    return ordered
+
+
+def _format_not_judged_by_case(counts: Mapping[str, int]) -> dict[str, int]:
+    """Return a deterministically ordered dict of positive per-case unjudged counts."""
+    return {
+        k: int(v)
+        for k, v in sorted(counts.items(), key=lambda kv: (int(kv[0]) if kv[0].isdigit() else 10**9, kv[0]))
+        if int(v) > 0
+    }
+
+
 def select_judge_inputs(
     corpus_dir: Path,
     extra_corpus: Sequence[Path] = (),
@@ -4485,16 +5960,24 @@ def select_judge_inputs(
     n_cases: int | None = None,
     selector: str = DISPATCH_SELECTOR_MODULO,
     smoke_skipped: Sequence[int] = (),
+    frontier_names: Iterable[str] | None = None,
+    frontier_cap: int | None = None,
 ) -> dict[str, Any]:
     """
-    P2d deterministic case-stratified SHA-256 input selection for E-ACSL judging:
+    P2d + W1-D deterministic two-tier case-stratified SHA-256 input selection for E-ACSL judging:
     - Mandatory inputs (always kept): all files from `extra_corpus` (seeds + imported inputs),
       all targeted files in `corpus_dir` (`TARGETED_CORPUS_PREFIXES`), and all explorer crash
       artifacts listed in `explore_report`.
-    - Grown corpus inputs (up to `cap`): grouped by dispatch case when `n_cases` is known,
-      deterministically ordered by SHA-256 of filename within each case, and selected round-robin
-      across cases so no high-volume case starves low-volume cases.
-    - Selected inputs are interleaved across dispatch cases for prompt per-case blinding.
+    - When `frontier_names` is provided (`FRAMAC_JUDGE_FRONTIER=on`):
+      - Tier 1 (frontier): select all frontier grown files up to `frontier_cap` ahead of
+        unmerged intermediate mutations.
+      - Tier 2 (value-diverse overflow): fill remaining capacity up to `cap` with case-stratified
+        SHA-256 samples from non-frontier grown files, preserving remaining non-frontier files in
+        case-stratified order (`tier2_pool`) for speed-aware expansion in `run_judge`.
+    - When `frontier_names` is `None` (`FRAMAC_JUDGE_FRONTIER=off` or fallback):
+      - Single-tier case-stratified SHA-256 selection across all grown files up to `cap`.
+    - Selected inputs are interleaved across dispatch cases (Tier 1 before Tier 2 when tiered)
+      for prompt per-case blinding and frontier priority.
     """
     smoke_set = {int(c) for c in smoke_skipped if int(c) >= 0}
     seen_paths: set[str] = set()
@@ -4528,19 +6011,32 @@ def select_judge_inputs(
     # 3. Corpus directory: targeted files are mandatory, rest are grown corpus
     cdir = Path(corpus_dir)
     if cdir.is_dir():
-        for f in sorted(cdir.iterdir()):
-            if f.name.startswith(TARGETED_CORPUS_PREFIXES):
-                _add_unique(f, mandatory_raw)
+        cdir_resolved = cdir.resolve()
+        with os.scandir(cdir) as it:
+            dir_entries = sorted(it, key=lambda e: e.name)
+        for entry in dir_entries:
+            name = entry.name
+            if name.startswith(".") or entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                continue
+            key = str(cdir_resolved / name)
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            fp = cdir / name
+            if name.startswith(TARGETED_CORPUS_PREFIXES):
+                mandatory_raw.append(fp)
             else:
-                _add_unique(f, grown_raw)
+                grown_raw.append(fp)
 
     # Filter out inputs belonging to smoke-quarantined dispatch cases before cap selection
     smoke_skipped_count = 0
+    nj_by_case: Counter[str] = Counter()
     mandatory: list[tuple[Path, int | None]] = []
     for p in mandatory_raw:
         c = _file_dispatch_case(p, n_cases, selector)
         if c is not None and c in smoke_set:
             smoke_skipped_count += 1
+            nj_by_case[str(c)] += 1
             continue
         mandatory.append((p, c))
 
@@ -4549,6 +6045,7 @@ def select_judge_inputs(
         c = _file_dispatch_case(p, n_cases, selector)
         if c is not None and c in smoke_set:
             smoke_skipped_count += 1
+            nj_by_case[str(c)] += 1
             continue
         grown.append((p, c))
 
@@ -4557,56 +6054,74 @@ def select_judge_inputs(
         digest = hashlib.sha256(p.name.encode("utf-8", errors="surrogateescape")).hexdigest()
         return (digest, p.as_posix())
 
-    eff_cap = max(0, int(cap))
-    grown_selected: list[tuple[Path, int | None]] = []
-    if len(grown) <= eff_cap:
-        grown_selected = sorted(grown, key=_sha_key)
-    elif n_cases and n_cases > 0:
-        # Case-stratified round-robin SHA-256 selection
+    def _case_stratified_order(items: list[tuple[Path, int | None]]) -> list[tuple[Path, int | None]]:
+        if not items:
+            return []
+        if not (n_cases and n_cases > 0):
+            return sorted(items, key=_sha_key)
         buckets: dict[int, deque[tuple[Path, int | None]]] = {}
-        for item in grown:
+        for item in items:
             bucket_key = item[1] if item[1] is not None else -1
             buckets.setdefault(bucket_key, deque()).append(item)
         for bk in buckets:
             buckets[bk] = deque(sorted(buckets[bk], key=_sha_key))
+        ordered_items: list[tuple[Path, int | None]] = []
         active_keys = sorted(buckets.keys())
-        while len(grown_selected) < eff_cap and active_keys:
+        while active_keys:
             next_keys: list[int] = []
             for bk in active_keys:
-                if len(grown_selected) >= eff_cap:
-                    break
                 q = buckets[bk]
                 if q:
-                    grown_selected.append(q.popleft())
+                    ordered_items.append(q.popleft())
                 if q:
                     next_keys.append(bk)
             active_keys = next_keys
+        return ordered_items
+
+    def _case_stratified_sample(
+        items: list[tuple[Path, int | None]], limit: int
+    ) -> tuple[list[tuple[Path, int | None]], list[tuple[Path, int | None]]]:
+        lim = max(0, int(limit))
+        if len(items) <= lim:
+            return sorted(items, key=_sha_key), []
+        rr = _case_stratified_order(items)
+        return rr[:lim], rr[lim:]
+
+    eff_cap = max(0, int(cap))
+    frontier_total = 0
+    frontier_selected_items: list[tuple[Path, int | None]] = []
+    tier2_pool: list[tuple[Path, int | None]] = []
+    unchosen: list[tuple[Path, int | None]] = []
+
+    if frontier_names is not None:
+        frontier_set = {str(n) for n in frontier_names}
+        frontier_grown = [item for item in grown if item[0].name in frontier_set]
+        overflow_grown = [item for item in grown if item[0].name not in frontier_set]
+        frontier_total = len(frontier_grown)
+        eff_frontier_cap = (
+            max(0, int(frontier_cap))
+            if frontier_cap is not None
+            else max(eff_cap, JUDGE_FRONTIER_CAP_BY_PROFILE["standard"])
+        )
+        frontier_selected_items, tier1_unchosen = _case_stratified_sample(frontier_grown, eff_frontier_cap)
+        tier2_initial_cap = max(0, eff_cap - len(frontier_selected_items))
+        tier2_selected, tier2_pool = _case_stratified_sample(overflow_grown, tier2_initial_cap)
+        grown_selected = [*frontier_selected_items, *tier2_selected]
+        unchosen = [*tier1_unchosen, *tier2_pool]
+        ordered = [
+            *_interleave_by_case([*mandatory, *frontier_selected_items], n_cases),
+            *_interleave_by_case(tier2_selected, n_cases),
+        ]
     else:
-        grown_selected = sorted(grown, key=_sha_key)[:eff_cap]
+        grown_selected, unchosen = _case_stratified_sample(grown, eff_cap)
+        ordered = _interleave_by_case([*mandatory, *grown_selected], n_cases)
+
+    for _p, c in unchosen:
+        if c is not None:
+            nj_by_case[str(c)] += 1
 
     not_judged_cap = max(0, len(grown) - len(grown_selected))
-
-    # Interleave selected inputs across dispatch cases so broken cases blind early without starving healthy cases.
-    combined = [*mandatory, *grown_selected]
-    if n_cases and n_cases > 0 and combined:
-        inter_buckets: dict[int, deque[Path]] = {}
-        for p, c in combined:
-            bk = c if c is not None else -1
-            inter_buckets.setdefault(bk, deque()).append(p)
-        ordered: list[Path] = []
-        active = sorted(inter_buckets.keys())
-        while active:
-            nxt: list[int] = []
-            for bk in active:
-                iq = inter_buckets[bk]
-                if iq:
-                    ordered.append(iq.popleft())
-                if iq:
-                    nxt.append(bk)
-            active = nxt
-    else:
-        ordered = [p for p, _ in combined]
-
+    frontier_paths = {str(p.resolve()) for p, _ in frontier_selected_items}
     total_inputs = len(mandatory_raw) + len(grown_raw)
     return {
         "selected": ordered,
@@ -4616,6 +6131,11 @@ def select_judge_inputs(
         "grown_selected": len(grown_selected),
         "not_judged_cap": not_judged_cap,
         "not_judged_smoke": smoke_skipped_count,
+        "frontier_total": frontier_total,
+        "frontier_selected": len(frontier_selected_items),
+        "frontier_paths": frontier_paths,
+        "tier2_pool": tier2_pool,
+        "not_judged_by_case": _format_not_judged_by_case(nj_by_case),
     }
 
 
@@ -4762,6 +6282,127 @@ def _judge_error_report(
     }
 
 
+def _load_dispatch_case_setup_info(sources: Sequence[str | Path]) -> dict[int, dict[str, Any]]:
+    """
+    Per dispatch case selector, extract deterministic setup metadata from the harness sidecar's
+    `api_cases` (if present):
+      - `setup_calls`: deterministic 0-fuzz-slot global setup calls executed before the target entry
+        in a sequence case (from explicit `setup_calls` or legacy `"global setup call:"` notes).
+      - `target_calls`: calls after `setup_calls` in a sequence case.
+      - `zero_input_setup`: True for a 0-fuzz-byte single setup case (`slots == []`, `rest is None`,
+        and either a global setup reset note or calling a function that appears in `setup_calls`).
+      - `entry_fn`: first call name of the case (if any).
+    """
+    sidecar: dict[str, Any] | None = None
+    for src in sources or ():
+        sc_path = _dispatch_sidecar_path(src)
+        doc = _load_json_dict_optional(sc_path)
+        if isinstance(doc, dict) and isinstance(doc.get("api_cases"), list):
+            sidecar = doc
+            break
+    if sidecar is None:
+        return {}
+    raw_cases = sidecar.get("api_cases") or []
+    all_setup_fns: set[str] = set()
+    parsed: dict[int, dict[str, Any]] = {}
+    for lay in raw_cases:
+        if not isinstance(lay, dict):
+            continue
+        sel = lay.get("selector")
+        if not isinstance(sel, int) or isinstance(sel, bool) or sel < 0:
+            continue
+        calls = [str(c) for c in (lay.get("calls") or []) if isinstance(c, str) and c]
+        notes = [str(n) for n in (lay.get("notes") or []) if isinstance(n, str)]
+        slots = lay.get("slots") or []
+        rest = lay.get("rest")
+        kind = str(lay.get("kind") or "")
+        setup_calls: list[str] = []
+        target_calls: list[str] = []
+        if kind == "sequence" and calls:
+            raw_setup = lay.get("setup_calls")
+            if isinstance(raw_setup, list) and raw_setup:
+                setup_calls = [str(c) for c in raw_setup if isinstance(c, str) and c]
+                target_calls = calls[len(setup_calls) :]
+            else:
+                fuzz_call_indices: list[int] = []
+                for sl in slots:
+                    if isinstance(sl, dict) and isinstance(sl.get("call"), int):
+                        fuzz_call_indices.append(sl["call"])
+                if isinstance(rest, dict) and isinstance(rest.get("call"), int):
+                    fuzz_call_indices.append(rest["call"])
+                first_fuzz = min(fuzz_call_indices) if fuzz_call_indices else 0
+                if first_fuzz > 0 and any("global setup call:" in n for n in notes):
+                    setup_calls = calls[:first_fuzz]
+                    target_calls = calls[first_fuzz:]
+            all_setup_fns.update(setup_calls)
+        has_global_reset = any("global state reset after setup" in n for n in notes)
+        parsed[sel] = {
+            "kind": kind,
+            "setup_calls": setup_calls,
+            "target_calls": target_calls,
+            "zero_input": kind in ("single", "sequence") and not slots and rest is None,
+            "has_global_reset": has_global_reset,
+            "entry_fn": calls[0] if calls else None,
+        }
+    for info in parsed.values():
+        entry_fn = info.get("entry_fn")
+        info["zero_input_setup"] = bool(
+            info["zero_input"]
+            and info["kind"] == "single"
+            and (info["has_global_reset"] or (entry_fn and entry_fn in all_setup_fns))
+        )
+    return parsed
+
+
+def _deterministic_setup_blinding(
+    case_idx: int | None,
+    failure: dict[str, Any] | None,
+    frames: Sequence[dict[str, Any]] | None,
+    case_setup_info: Mapping[int, dict[str, Any]],
+) -> tuple[str, str | None] | None:
+    """
+    When a confirmed standalone failure on `case_idx` occurred inside a deterministic 0-fuzz-slot
+    setup prefix (before reaching the case's target entry call) or inside a 0-fuzz-byte global
+    setup case, return `(reason, setup_function)` so `run_judge` marks the case blinded on the
+    first abort instead of repeating identical setup aborts across the rest of the case's inputs.
+    """
+    if case_idx is None:
+        return None
+    info = case_setup_info.get(case_idx)
+    if not info:
+        return None
+    setup_calls = info.get("setup_calls") or []
+    target_calls = info.get("target_calls") or []
+    if setup_calls:
+        setup_set = set(setup_calls)
+        target_set = set(target_calls)
+        cleaned_frames: list[str] = []
+        for fr in frames or ():
+            fn = str(fr.get("function") or "") if isinstance(fr, dict) else ""
+            if fn:
+                cleaned_frames.append(fn.removeprefix(_EACSL_GEN_PREFIX))
+        harness_pos = next((i for i, fn in enumerate(cleaned_frames) if is_harness_fuzz_function(fn)), None)
+        if harness_pos is not None:
+            for fn in reversed(cleaned_frames[:harness_pos]):
+                if fn in target_set and fn not in setup_set:
+                    return None
+                if fn in setup_set:
+                    return "deterministic_setup_abort", fn
+        else:
+            if cleaned_frames:
+                if any(fn in target_set and fn not in setup_set for fn in cleaned_frames):
+                    return None
+                for fn in reversed(cleaned_frames):
+                    if fn in setup_set:
+                        return "deterministic_setup_abort", fn
+            fail_fn = str((failure or {}).get("function") or "").removeprefix(_EACSL_GEN_PREFIX)
+            if fail_fn and fail_fn in setup_set and fail_fn not in target_set:
+                return "deterministic_setup_abort", fail_fn
+    if info.get("zero_input_setup"):
+        return "deterministic_setup_abort", info.get("entry_fn")
+    return None
+
+
 def run_judge(
     module: str,
     build_json: dict[str, Any] | Path | str,
@@ -4778,21 +6419,44 @@ def run_judge(
     scratch_dir: Path | None = None,
     sources: Sequence[str] | None = None,
     blinding_threshold: int = BLINDING_CASE_THRESHOLD,
+    frontier_enabled: bool | None = None,
+    frontier_names: Iterable[str] | None = None,
+    frontier_cap: int | None = None,
+    target_replay_s: int | None = None,
+    tier2_hard_cap: int = JUDGE_TIER2_HARD_CAP,
+    merge_timeout_s: int | None = None,
+    stage_locally: bool | None = None,
 ) -> dict[str, Any]:
     """
-    P2d standalone E-ACSL judge:
+    P2d + W1-D standalone E-ACSL judge:
     - Resolves the pre-built `.e-acsl` binary from `build_json` via `resolve_prebuilt_binary`.
-    - Selects all mandatory inputs (seeds, imported inputs, explorer crashes) + up to `N`
-      case-stratified SHA-256 grown corpus inputs (`512` quick / `2048` standard / `4096` deep).
+    - When `FRAMAC_JUDGE_FRONTIER` is enabled (default `on`) and grown corpus exceeds `cap`,
+      runs a fast read-only `libFuzzer -merge=1` pass on the `.san` binary into a temporary
+      scratch directory to discover the minimized coverage frontier (`frontier_names`) while
+      keeping all grown corpus files on disk.
+    - Selects all mandatory inputs + Tier 1 coverage frontier (up to `frontier_cap`) + Tier 2
+      case-stratified SHA-256 overflow, expanding Tier 2 after the first batch measures
+      `inputs_per_s` up to `target_replay_s` (hard-capped at `tier2_hard_cap`).
     - Runs inputs in `O(N)` batches, advancing strictly with `batch[culprit + 1 :]` on failure
       (handling `culprit == last` cleanly with zero infinite loops) and treating `returncode == 0`
       mid-batch exits (`P8a`) as passes before continuing with `batch[idx + 1 :]`.
     - Confirms every new fingerprint in a fresh standalone process (`crash_replay.replay_artifact`),
       separating `batch_state_only` failures from confirmed standalone candidate witnesses.
-    - Tracks per-case blinding (`K_case = 16`), D1b cross-engine linking, and `not_judged` accounting.
+    - Tracks per-case blinding (`K_case = 16`), D1b cross-engine linking, `frontier_total` /
+      `frontier_judged`, and per-case `not_judged_by_case` accounting.
     """
     prof = (profile or "standard").strip().lower()
     cap = int(max_corpus_inputs) if max_corpus_inputs is not None else JUDGE_CORPUS_CAP_BY_PROFILE.get(prof, 2048)
+    eff_frontier_enabled = judge_frontier_enabled() if frontier_enabled is None else bool(frontier_enabled)
+    eff_frontier_cap = (
+        max(0, int(frontier_cap)) if frontier_cap is not None else JUDGE_FRONTIER_CAP_BY_PROFILE.get(prof, 8192)
+    )
+    eff_target_replay_s = (
+        max(0, int(target_replay_s)) if target_replay_s is not None else JUDGE_TARGET_REPLAY_S_BY_PROFILE.get(prof, 120)
+    )
+    can_expand_tier2 = (
+        eff_frontier_enabled and eff_target_replay_s > 0 and (max_corpus_inputs is None or target_replay_s is not None)
+    )
 
     build_doc: dict[str, Any] | None = (
         build_json if isinstance(build_json, dict) else _load_json_dict_optional(Path(build_json))
@@ -4820,6 +6484,92 @@ def run_judge(
         else (campaign_harness_identity(module, eff_sources).get("harness_digest") if eff_sources else None)
     )
 
+    eacsl_binary: Path | None = None
+    eacsl_missing_reason: str | None = None
+    try:
+        eacsl_binary = fuzz_build.resolve_prebuilt_binary(build_json, "eacsl")
+    except (PrebuiltBinaryError, ValueError, TypeError) as exc:
+        eacsl_missing_reason = str(exc)
+
+    resolved_frontier: set[str] | None = None
+    frontier_status = "disabled"
+    frontier_merge_info: dict[str, Any] | None = None
+    diagnostic_hints: list[str] = []
+
+    if eacsl_binary is None:
+        frontier_status = "skipped"
+    elif not eff_frontier_enabled:
+        frontier_status = "disabled"
+    elif frontier_names is not None:
+        resolved_frontier = {str(n) for n in frontier_names}
+        frontier_status = "provided"
+    else:
+        grown_count = _count_grown_corpus_files(corpus_dir)
+        if grown_count <= cap:
+            frontier_status = "below_cap"
+        else:
+            san_missing_reason: str | None = None
+            try:
+                san_binary = fuzz_build.resolve_prebuilt_binary(build_json, "sanitizers")
+            except (PrebuiltBinaryError, ValueError, TypeError) as exc:
+                san_binary = None
+                san_missing_reason = str(exc)
+            if san_binary is None:
+                frontier_status = "no_san_binary"
+                reason_text = san_missing_reason or "sanitizer binary unavailable"
+                frontier_merge_info = {
+                    "status": "no_san_binary",
+                    "returncode": None,
+                    "timed_out": False,
+                    "timeout_s": 0,
+                    "elapsed_s": 0.0,
+                    "stage_s": 0.0,
+                    "staged_locally": False,
+                    "corpus_files": grown_count,
+                    "merged_files": 0,
+                    "matched_files": 0,
+                    "stderr_tail": "",
+                    "reason": reason_text,
+                }
+                hint = (
+                    f"frontier merge skipped: sanitizer binary unavailable ({reason_text}); "
+                    f"fell back to uniform cap selection (cap={cap})"
+                )
+                diagnostic_hints.append(hint)
+                print(f"[judge] {module}: {hint}", file=sys.stderr)
+            else:
+                merge_res = discover_judge_frontier_detailed(
+                    san_binary,
+                    corpus_dir,
+                    per_input_timeout=per_input_timeout,
+                    merge_timeout_s=merge_timeout_s,
+                    max_time_s=max_time,
+                    smoke_skipped=smoke_skipped,
+                    stage_locally=stage_locally,
+                )
+                resolved_frontier = merge_res.frontier_names
+                frontier_status = merge_res.status
+                frontier_merge_info = merge_res.to_report_dict()
+                if merge_res.status == "ok":
+                    print(
+                        f"[judge] {module}: frontier merge status=ok matched={merge_res.matched_files}/"
+                        f"{merge_res.corpus_files} timeout={merge_res.timeout_s}s "
+                        f"elapsed={merge_res.elapsed_s:.2f}s stage={merge_res.stage_s:.2f}s "
+                        f"staged_locally={merge_res.staged_locally}",
+                        file=sys.stderr,
+                    )
+                else:
+                    hint = (
+                        f"frontier merge fell back to uniform cap (status={merge_res.status}, "
+                        f"corpus_files={merge_res.corpus_files}, timeout_s={merge_res.timeout_s}, "
+                        f"elapsed_s={merge_res.elapsed_s:.2f}, stage_s={merge_res.stage_s:.2f}, "
+                        f"staged_locally={merge_res.staged_locally}"
+                        + (f", reason={merge_res.reason}" if merge_res.reason else "")
+                        + ")"
+                    )
+                    diagnostic_hints.append(hint)
+                    print(f"[judge] {module}: {hint}", file=sys.stderr)
+
     selection = select_judge_inputs(
         corpus_dir,
         extra_corpus,
@@ -4828,8 +6578,17 @@ def run_judge(
         n_cases=n_cases,
         selector=selector,
         smoke_skipped=smoke_skipped,
+        frontier_names=resolved_frontier,
+        frontier_cap=eff_frontier_cap,
     )
     selected: list[Path] = list(selection["selected"])
+    grown_selected_count = int(selection["grown_selected"])
+    selected_count = len(selected)
+    not_judged_cap = int(selection["not_judged_cap"])
+    frontier_total = int(selection["frontier_total"])
+    frontier_paths: set[str] = set(selection["frontier_paths"])
+    tier2_pool: deque[tuple[Path, int | None]] = deque(selection["tier2_pool"])
+    not_judged_by_case: Counter[str] = Counter(selection["not_judged_by_case"])
 
     def _base_report(
         *,
@@ -4840,6 +6599,7 @@ def run_judge(
         not_judged_timeout: int = 0,
         not_judged_blinded: int = 0,
         not_judged_error: int = 0,
+        frontier_judged_count: int = 0,
         artifacts: list[dict[str, Any]] | None = None,
         batch_state_only: list[dict[str, Any]] | None = None,
         cross_links: list[dict[str, Any]] | None = None,
@@ -4854,12 +6614,26 @@ def run_judge(
         reason: str | None = None,
         startup_error: str | None = None,
         omitted_dups: int = 0,
+        cwd_side_effects_list: list[str] | None = None,
+        cwd_isolated_count: int = 0,
     ) -> dict[str, Any]:
         judged = passed + failed
-        nj_cap = int(selection["not_judged_cap"])
+        nj_cap = int(not_judged_cap)
         nj_smoke = int(selection["not_judged_smoke"])
         nj_total = nj_cap + nj_smoke + not_judged_timeout + not_judged_blinded + not_judged_error
+        nj_by_case = _format_not_judged_by_case(not_judged_by_case)
         ips = round(judged / judge_s, 2) if judge_s > 0.0 and judged > 0 else 0.0
+        tel_block: dict[str, Any] = {
+            "judge_s": round(max(0.0, judge_s), 3),
+            "batch_s": round(max(0.0, batch_s), 3),
+            "confirm_s": round(max(0.0, confirm_s), 3),
+            "inputs_per_s": ips,
+            "batches_run": batches_run,
+            "fresh_confirmations": fresh_confirmations,
+        }
+        if cwd_side_effects_list:
+            tel_block["cwd_side_effects"] = list(cwd_side_effects_list)
+            tel_block["cwd_isolated_inputs"] = int(cwd_isolated_count)
         report: dict[str, Any] = {
             "schema_version": JUDGE_SCHEMA_VERSION,
             "mode": "judge",
@@ -4875,8 +6649,8 @@ def run_judge(
                 "total": int(selection["total"]),
                 "mandatory": int(selection["mandatory"]),
                 "grown_total": int(selection["grown_total"]),
-                "grown_selected": int(selection["grown_selected"]),
-                "selected": len(selected),
+                "grown_selected": grown_selected_count,
+                "selected": selected_count,
                 "judged": judged,
                 "passed": passed,
                 "failed": failed,
@@ -4888,22 +6662,22 @@ def run_judge(
                     "smoke_skipped": nj_smoke,
                     "error": not_judged_error,
                 },
+                "frontier_total": frontier_total,
+                "frontier_judged": int(frontier_judged_count),
+                "not_judged_by_case": nj_by_case,
             },
             "not_judged": nj_total,
+            "frontier_total": frontier_total,
+            "frontier_judged": int(frontier_judged_count),
+            "frontier_status": frontier_status,
+            "not_judged_by_case": nj_by_case,
             "artifacts": list(artifacts or []),
             "batch_state_only": list(batch_state_only or []),
             "cross_engine_links": list(cross_links or []),
             "smoke_skipped_cases": list(smoke_skipped),
             "blinded_cases": list(blinded_cases or []),
             "partial_blinded": bool(partial_blinded),
-            "telemetry": {
-                "judge_s": round(max(0.0, judge_s), 3),
-                "batch_s": round(max(0.0, batch_s), 3),
-                "confirm_s": round(max(0.0, confirm_s), 3),
-                "inputs_per_s": ips,
-                "batches_run": batches_run,
-                "fresh_confirmations": fresh_confirmations,
-            },
+            "telemetry": tel_block,
             "harness_digest": harness_digest,
             "dispatch_case_count": n_cases,
             "dispatch_selector": selector if n_cases is not None else None,
@@ -4918,21 +6692,34 @@ def run_judge(
             report["reason"] = reason
         if startup_error is not None:
             report["startup_error"] = startup_error
+        if frontier_merge_info is not None:
+            report["frontier_merge"] = frontier_merge_info
+        if diagnostic_hints:
+            report["diagnostic_hints"] = list(diagnostic_hints)
         return report
 
-    try:
-        eacsl_binary = fuzz_build.resolve_prebuilt_binary(build_json, "eacsl")
-    except (PrebuiltBinaryError, ValueError, TypeError) as exc:
+    def _case_of(p: Path) -> int | None:
+        return _file_dispatch_case(p, n_cases, selector)
+
+    def _note_not_judged(items: Sequence[Path]) -> None:
+        for item in items:
+            c = _case_of(item)
+            if c is not None:
+                not_judged_by_case[str(c)] += 1
+
+    if eacsl_binary is None:
+        _note_not_judged(selected)
         return _base_report(
             status="skipped",
             binary_str=None,
             passed=0,
             failed=0,
             not_judged_error=len(selected),
-            reason=str(exc),
+            reason=eacsl_missing_reason or "eacsl binary unavailable",
         )
 
     seed = derive_seed(eacsl_binary, module)
+    case_setup_info = _load_dispatch_case_setup_info(eff_sources) if (n_cases and n_cases > 0) else {}
     eff_batch = max(1, int(batch_size or JUDGE_BATCH_SIZE))
     pending: deque[list[Path]] = deque(selected[i : i + eff_batch] for i in range(0, len(selected), eff_batch))
     skipped_cases: set[int] = set(smoke_skipped)
@@ -4942,9 +6729,14 @@ def run_judge(
     batch_state_only: list[dict[str, Any]] = []
     cross_links: list[dict[str, Any]] = []
     cross_link_keys: set[tuple[str | None, str | None, str, str | None]] = set()
+    cwd_side_effects: set[str] = set()
+    cwd_isolated_inputs = 0
+    isolate_per_input = False
+    cwd_hint_recorded = False
 
     passed = 0
     failed = 0
+    frontier_judged = 0
     not_judged_timeout = 0
     not_judged_blinded = 0
     not_judged_error = 0
@@ -4956,6 +6748,7 @@ def run_judge(
     sandbox_err: str | None = None
     module_blinded_non_dispatch = False
     non_dispatch_blind_fp: str | None = None
+    tier2_expanded = False
 
     own_scratch = scratch_dir is None
     scratch = Path(scratch_dir) if scratch_dir is not None else Path(tempfile.mkdtemp(prefix=f"judge_{module}_"))
@@ -4964,13 +6757,16 @@ def run_judge(
     deadline = judge_started + max(1, int(max_time))
     min_wall = 2 * int(per_input_timeout) + 10
 
-    def _case_of(p: Path) -> int | None:
-        return _file_dispatch_case(p, n_cases, selector)
+    def _note_judged_path(item: Path) -> None:
+        nonlocal frontier_judged
+        if frontier_paths and str(item.resolve()) in frontier_paths:
+            frontier_judged += 1
 
     def _record_passes(items: Sequence[Path]) -> None:
         nonlocal passed
         for item in items:
             passed += 1
+            _note_judged_path(item)
             if n_cases and n_cases > 0:
                 c = _case_of(item)
                 if c is not None:
@@ -4978,9 +6774,46 @@ def run_judge(
             else:
                 tracker.record_pass(0)
 
+    def _maybe_expand_tier2() -> None:
+        nonlocal tier2_expanded, grown_selected_count, selected_count, not_judged_cap
+        if tier2_expanded or not can_expand_tier2 or not tier2_pool:
+            return
+        judged_now = passed + failed
+        if judged_now <= 0 or batch_s <= 0.0:
+            return
+        tier2_expanded = True
+        measured_ips = judged_now / batch_s
+        extra_n = compute_tier2_expansion(
+            already_selected_total=selected_count,
+            already_selected_grown=grown_selected_count,
+            mandatory_count=int(selection["mandatory"]),
+            available_overflow=len(tier2_pool),
+            inputs_per_s=measured_ips,
+            target_replay_s=eff_target_replay_s,
+            hard_cap=tier2_hard_cap,
+        )
+        if extra_n <= 0:
+            return
+        pulled: list[Path] = []
+        for _ in range(extra_n):
+            p_extra, c_extra = tier2_pool.popleft()
+            pulled.append(p_extra)
+            if c_extra is not None:
+                ck = str(c_extra)
+                if not_judged_by_case[ck] > 1:
+                    not_judged_by_case[ck] -= 1
+                else:
+                    not_judged_by_case.pop(ck, None)
+        grown_selected_count += len(pulled)
+        selected_count += len(pulled)
+        not_judged_cap = max(0, not_judged_cap - len(pulled))
+        for i in range(0, len(pulled), eff_batch):
+            pending.append(pulled[i : i + eff_batch])
+
     def _handle_failure(culprit_path: Path, batch_output: str, batch_rc: int | None, batch_to: bool) -> None:
         nonlocal failed, confirm_s, fresh_confirmations, module_blinded_non_dispatch, non_dispatch_blind_fp
         failed += 1
+        _note_judged_path(culprit_path)
         c_idx = _case_of(culprit_path)
         sha = sha256_file(culprit_path)
         size = culprit_path.stat().st_size if culprit_path.is_file() else 0
@@ -5056,6 +6889,7 @@ def run_judge(
                 cross_link_keys.add(lkey)
                 cross_links.append(lk)
 
+        art_frames = (standalone_rep.get("frames") if standalone_rep else None) or stack_frames(batch_output)
         art_entry: dict[str, Any] = {
             "artifact": culprit_path.as_posix(),
             "kind": _artifact_kind(culprit_path.name) or ("timeout" if batch_to else "crash"),
@@ -5071,13 +6905,15 @@ def run_judge(
             "failure": eff_failure,
             "failure_source": "primary" if eff_failure else None,
             "fingerprint": eff_fp,
-            "frames": (standalone_rep.get("frames") if standalone_rep else None) or stack_frames(batch_output),
+            "frames": art_frames,
             "replay_log_tail": (standalone_rep.get("log_tail") if standalone_rep else batch_output[-3000:]),
             "cross_engine_links": links,
             "harness_digest": harness_digest,
             "dispatch_case_count": n_cases,
             "dispatch_selector": selector if n_cases is not None else None,
         }
+        if _is_harness_self_fault(eff_failure, art_frames):
+            art_entry["harness_self_fault"] = True
         if eff_stub is not None:
             art_entry["link_stub_abort"] = eff_stub
         elif not eff_failure:
@@ -5090,22 +6926,38 @@ def run_judge(
 
         # Update per-case (or single-entry) blinding tracker.
         if n_cases and n_cases > 0:
-            if c_idx is not None and tracker.record_crash(c_idx, eff_fp):
-                skipped_cases.add(c_idx)
+            if c_idx is not None:
+                det_blind = (
+                    _deterministic_setup_blinding(c_idx, eff_failure, art_frames, case_setup_info)
+                    if tracker.passes_of(c_idx) == 0
+                    else None
+                )
+                if det_blind is not None:
+                    b_reason, setup_fn = det_blind
+                    tracker.mark_blinded(c_idx, eff_fp, crashes=1, reason=b_reason, setup_function=setup_fn)
+                    skipped_cases.add(c_idx)
+                elif tracker.record_crash(c_idx, eff_fp):
+                    skipped_cases.add(c_idx)
         else:
             if tracker.record_crash(0, eff_fp):
                 module_blinded_non_dispatch = True
                 non_dispatch_blind_fp = eff_fp
 
+    art_dir = replay_artifact_dir(scratch)
+    current_batch: list[Path] = []
     try:
         while pending:
             if module_blinded_non_dispatch:
-                not_judged_blinded += sum(len(b) for b in pending)
+                for rem_b in pending:
+                    not_judged_blinded += len(rem_b)
+                    _note_not_judged(rem_b)
                 pending.clear()
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                not_judged_timeout += sum(len(b) for b in pending)
+                for rem_b in pending:
+                    not_judged_timeout += len(rem_b)
+                    _note_not_judged(rem_b)
                 pending.clear()
                 break
 
@@ -5116,6 +6968,7 @@ def run_judge(
                     c = _case_of(item)
                     if c is not None and c in skipped_cases:
                         not_judged_blinded += 1
+                        not_judged_by_case[str(c)] += 1
                     else:
                         batch.append(item)
                 if not batch:
@@ -5123,30 +6976,68 @@ def run_judge(
             else:
                 batch = raw_batch
 
+            if isolate_per_input and len(batch) > 1:
+                for extra_item in reversed(batch[1:]):
+                    pending.appendleft([extra_item])
+                batch = [batch[0]]
+
             batches_run += 1
             wall = min(int(per_input_timeout) * len(batch) + 30, max(int(remaining), min_wall))
             run_env = dict(SANITIZER_RUNTIME_ENV)
             if skipped_cases:
                 run_env[DISPATCH_SKIP_MACRO] = format_skip_cases_env(skipped_cases)
+            current_batch = batch
             bt0 = time.monotonic()
-            res = sandbox_exec.run_sandboxed(
-                [
-                    str(eacsl_binary.resolve()),
-                    f"-timeout={per_input_timeout}",
-                    f"-rss_limit_mb={FUZZ_RSS_LIMIT_MB}",
-                    f"-seed={seed}",
-                    f"-artifact_prefix={replay_artifact_dir(scratch)}/",
-                    *[str(Path(f).resolve()) for f in batch],
-                ],
-                writable=[scratch],
-                timeout_s=wall,
-                limits=Limits(cpu_seconds=wall * 2, ignore_sigpipe=True),
-                extra_env=run_env,
-            )
+            batch_cwd = Path(tempfile.mkdtemp(prefix=f"judge_cwd_{batches_run}_", dir=scratch))
+            created_in_cwd: list[str] = []
+            try:
+                res = sandbox_exec.run_sandboxed(
+                    [
+                        str(eacsl_binary.resolve()),
+                        f"-timeout={per_input_timeout}",
+                        f"-rss_limit_mb={FUZZ_RSS_LIMIT_MB}",
+                        f"-seed={seed}",
+                        f"-artifact_prefix={art_dir}/",
+                        *[str(Path(f).resolve()) for f in batch],
+                    ],
+                    writable=[batch_cwd, art_dir],
+                    cwd=batch_cwd,
+                    timeout_s=wall,
+                    limits=Limits(cpu_seconds=wall * 2, ignore_sigpipe=True),
+                    extra_env=run_env,
+                )
+                with contextlib.suppress(OSError):
+                    created_in_cwd = sorted(p.name for p in batch_cwd.iterdir())
+            finally:
+                shutil.rmtree(batch_cwd, ignore_errors=True)
+            current_batch = []
             batch_s += max(0.0, time.monotonic() - bt0)
             out_text = f"{res.stdout}\n{res.stderr}"
 
+            if created_in_cwd:
+                cwd_side_effects.update(created_in_cwd)
+                if not isolate_per_input:
+                    isolate_per_input = True
+                if not cwd_hint_recorded:
+                    cwd_hint_recorded = True
+                    names_s = ", ".join(sorted(cwd_side_effects)[:5])
+                    diagnostic_hints.append(
+                        f"target wrote working-directory file(s) ({names_s}); switched to per-input "
+                        f"isolated working directories so judge results do not depend on input order"
+                    )
+            if isolate_per_input and len(batch) == 1:
+                cwd_isolated_inputs += 1
+
+            dirty_multi = bool(created_in_cwd) and len(batch) > 1
+
             if res.returncode == 0 and not res.timed_out:
+                if dirty_multi:
+                    # Only batch[0] ran in a clean empty directory; re-run batch[1:] one per directory.
+                    _record_passes([batch[0]])
+                    for extra_item in reversed(batch[1:]):
+                        pending.appendleft([extra_item])
+                    _maybe_expand_tier2()
+                    continue
                 # P8a: handle clean _Exit(0) mid-batch as a pass for batch[:idx+1], then continue with batch[idx+1:].
                 exited_idx = _judge_input_running_at_exit(out_text, batch)
                 if exited_idx is not None:
@@ -5156,6 +7047,7 @@ def run_judge(
                         pending.appendleft(rest)
                 else:
                     _record_passes(batch)
+                _maybe_expand_tier2()
                 continue
 
             # Non-zero exit or timeout: check for startup failure before LLVMFuzzerTestOneInput.
@@ -5164,15 +7056,26 @@ def run_judge(
             if is_start and _judge_input_running_at_exit(out_text, batch) is None:
                 startup_err = start_reason or "startup failure before LLVMFuzzerTestOneInput"
                 not_judged_error += len(batch) + sum(len(b) for b in pending)
+                _note_not_judged(batch)
+                for rem_b in pending:
+                    _note_not_judged(rem_b)
                 pending.clear()
                 break
 
             if len(batch) == 1:
                 _handle_failure(batch[0], out_text, res.returncode, res.timed_out)
+                _maybe_expand_tier2()
                 continue
 
             culprit = _judge_input_running_at_exit(out_text, batch)
             if culprit is not None:
+                if dirty_multi and culprit > 0:
+                    # batch[0] ran clean; batch[1:] may have seen files written into cwd by an earlier input.
+                    _record_passes([batch[0]])
+                    for extra_item in reversed(batch[1:]):
+                        pending.appendleft([extra_item])
+                    _maybe_expand_tier2()
+                    continue
                 if culprit > 0:
                     _record_passes(batch[:culprit])
                 _handle_failure(batch[culprit], out_text, res.returncode, res.timed_out)
@@ -5180,7 +7083,12 @@ def run_judge(
                 # `rest` is empty so we never re-enqueue or loop.
                 rest = batch[culprit + 1 :]
                 if rest:
-                    pending.appendleft(rest)
+                    if isolate_per_input:
+                        for extra_item in reversed(rest):
+                            pending.appendleft([extra_item])
+                    else:
+                        pending.appendleft(rest)
+                _maybe_expand_tier2()
                 continue
 
             # Output did not identify the running input: bisect deterministically.
@@ -5190,7 +7098,11 @@ def run_judge(
     except SandboxUnavailable as exc:
         sandbox_err = f"sandbox_unavailable: {exc}"
         accounted = passed + failed + not_judged_timeout + not_judged_blinded + not_judged_error
-        not_judged_error += max(0, len(selected) - accounted)
+        not_judged_error += max(0, selected_count - accounted)
+        if current_batch:
+            _note_not_judged(current_batch)
+        for rem_b in pending:
+            _note_not_judged(rem_b)
         pending.clear()
     finally:
         if own_scratch:
@@ -5228,6 +7140,7 @@ def run_judge(
         not_judged_timeout=not_judged_timeout,
         not_judged_blinded=not_judged_blinded,
         not_judged_error=not_judged_error,
+        frontier_judged_count=frontier_judged,
         artifacts=collapsed_arts,
         batch_state_only=batch_state_only,
         cross_links=cross_links,
@@ -5242,6 +7155,8 @@ def run_judge(
         reason=sandbox_err,
         startup_error=startup_err,
         omitted_dups=omitted_dups,
+        cwd_side_effects_list=sorted(cwd_side_effects) if cwd_side_effects else None,
+        cwd_isolated_count=cwd_isolated_inputs,
     )
 
 
@@ -5260,6 +7175,7 @@ def _run_judge_mode(args) -> dict:
         batch_size=args.batch_size,
         scratch_dir=args.scratch_dir,
         sources=args.sources,
+        merge_timeout_s=getattr(args, "merge_timeout", None),
     )
 
 
@@ -5405,6 +7321,9 @@ def _run_eacsl_fuzz_mode(args) -> dict:
             fork=fork,
             extra_env=extra_env,
             single_process_reason=single_process.get("reason"),
+            profile=prof,
+            dispatch_cases=n_cases,
+            dispatch_selector=selector,
         )
         if run.get("single_process_reason") and "reason" not in single_process:
             single_process["reason"] = str(run["single_process_reason"])
@@ -5588,6 +7507,9 @@ def _run_campaign_mode(args) -> dict:
                     fork=fork,
                     extra_env=extra_env,
                     single_process_reason=single_process.get("reason"),
+                    profile=profile,
+                    dispatch_cases=n_cases,
+                    dispatch_selector=selector,
                 )
                 if run.get("single_process_reason") and "reason" not in single_process:
                     single_process["reason"] = str(run["single_process_reason"])
@@ -5902,6 +7824,9 @@ def _run_explore_campaign_mode(
             fork=fork,
             extra_env=extra_env,
             single_process_reason=single_process.get("reason"),
+            profile=profile,
+            dispatch_cases=n_cases,
+            dispatch_selector=selector,
         )
         if run.get("single_process_reason") and "reason" not in single_process:
             single_process["reason"] = str(run["single_process_reason"])

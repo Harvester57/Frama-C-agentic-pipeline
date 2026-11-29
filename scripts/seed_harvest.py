@@ -73,11 +73,14 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
+import tempfile
 import time
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -110,8 +113,10 @@ MAX_FILES = 64  # secondary seeds: data files the tests open
 MAX_FILE_BYTES = 1024 * 1024
 MAX_SEEDS_PER_MODULE = 2000
 WRAP_LIMIT = 4000  # functions one recorder can wrap
-MAX_TRACE_CALLS = 256  # calls kept, in order, of one process's trace
-MAX_TRACES = 512  # distinct traces kept (one per process)
+MAX_TRACE_CALLS = 256  # calls kept, in order, of one trace segment
+MAX_TRACES = 512  # distinct trace segments kept across all processes
+MAX_ACTIVE_CONTEXTS = 4096  # open per-address context segments tracked simultaneously per process
+NON_CONTEXT_WINDOW_CALLS = 64  # bounded sliding window for non-context / unlinked calls
 EXECUTABLE_TIMEOUT_S = 60  # one run of a non-test executable, when the recipe has no test command
 SEED_PREFIX = "seed-"
 
@@ -168,6 +173,13 @@ _ATTR_START_RE = re.compile(r"\b__attribute(?:__)?\s*\(")
 _SHARED_OBJECT_RE = re.compile(r"\.so(?:\.\d+)*$")
 _TAG_RE = re.compile(r"^(struct|union|enum)\s+([A-Za-z_]\w*)$")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
+# Lifecycle boundaries for per-context trace segmentation (matching api_harness._INIT_NAME_RE).
+_INIT_NAME_RE = re.compile(r"(?:^|(?<=[a-z0-9_]))Init(?=[A-Z0-9_]|$)|(?:^|_)(?:init|new|create)(?:$|_)")
+_DTOR_NAME_RE = re.compile(
+    r"(?:^|_)(?:release|free|destroy|delete|cleanup|deinit|fini|unref)(?:$|_)|"
+    r"(?:^|(?<=[a-z0-9_]))(?:Free|Destroy|Release|Delete|Cleanup|Deinit|Fini|Unref)(?=[A-Z0-9_]|$)|"
+    r"(?:^|_)(?:close|finish)$|(?:^|_)Close$|(?:^|_)Finish$"
+)
 
 
 class SeedError(RuntimeError):
@@ -299,6 +311,29 @@ def is_length(p: dict[str, Any], name: str | None = None) -> bool:
     return ctype in _LEN_SCALARS and (name is None or bool(_LEN_NAME_RE.search(name)))
 
 
+_OUT_BUF_WORDS = frozenset({"out", "output", "dst", "dest", "destination", "result", "reply", "resp", "response"})
+_WORD_SPLIT_RE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+
+
+def _looks_output_name(name: str | None) -> bool:
+    if not name:
+        return False
+    return bool({w.lower() for w in _WORD_SPLIT_RE.findall(name)} & _OUT_BUF_WORDS)
+
+
+def is_length_ptr(p: dict[str, Any], name: str | None = None) -> bool:
+    """
+    Whether a classified parameter is a pointer to a length integer for the byte pointer before it
+    (e.g. `Crypto_TC_ProcessSecurity(uint8_t *ingest, int *len_ingest, ...)`). Requires a length-like
+    formal name (`_LEN_NAME_RE`) so ordinary `int *` out-parameters are not treated as buffer lengths.
+    """
+    if p.get("kind") != "ptr" or p.get("enum"):
+        return False
+    if p.get("pointee") not in _LEN_SCALARS:
+        return False
+    return name is not None and bool(_LEN_NAME_RE.search(name))
+
+
 def plan_function(
     name: str, signature: str, sizes: dict | None = None, names: list[str | None] | None = None
 ) -> dict[str, Any]:
@@ -332,6 +367,15 @@ def plan_function(
         nxt_name = names[i + 1] if names is not None and i + 1 < len(names) else None
         if pointee in _CHAR_POINTEES and nxt is not None and is_length(nxt, nxt_name):
             p["record"] = "b"  # (buffer, length) pair: the next argument is its length
+        elif (
+            pointee in _CHAR_POINTEES
+            and nxt is not None
+            and is_length_ptr(nxt, nxt_name)
+            and not _looks_output_name(names[i] if names is not None and i < len(names) else None)
+            and not _looks_output_name(nxt_name)
+        ):
+            p["record"] = "bp"  # (buffer, length *) pair: dereference next argument safely on entry
+            p["len_pointee"] = nxt["pointee"]
         elif pointee in ("char", "signed char"):
             p["record"] = "s"
         elif pointee in _SCALARS and pointee != "_Bool":
@@ -497,6 +541,32 @@ void fc_mem(int idx, char kind, const void *p, size_t n) {
     free(tmp);
 }
 
+/* Buffer whose length is passed through a pointer (`uint8_t *buf, int *len`): read `*len` safely. */
+void fc_mem_lenptr(int idx, const void *p, const void *lenp, size_t len_size, int len_signed) {
+    if (lenp == NULL || len_size == 0 || len_size > sizeof(long long)) return;
+    unsigned char buf[sizeof(long long)];
+    if (fc_copy(buf, lenp, len_size) != len_size) return;
+    size_t n = 0;
+    if (len_signed) {
+        long long sv = 0;
+        if (len_size == sizeof(short)) { short v; memcpy(&v, buf, sizeof v); sv = v; }
+        else if (len_size == sizeof(int)) { int v; memcpy(&v, buf, sizeof v); sv = v; }
+        else if (len_size == sizeof(long)) { long v; memcpy(&v, buf, sizeof v); sv = v; }
+        else if (len_size == sizeof(long long)) { long long v; memcpy(&v, buf, sizeof v); sv = v; }
+        if (sv <= 0) return;
+        n = (size_t)sv;
+    } else {
+        unsigned long long uv = 0;
+        if (len_size == sizeof(unsigned short)) { unsigned short v; memcpy(&v, buf, sizeof v); uv = v; }
+        else if (len_size == sizeof(unsigned int)) { unsigned int v; memcpy(&v, buf, sizeof v); uv = v; }
+        else if (len_size == sizeof(unsigned long)) { unsigned long v; memcpy(&v, buf, sizeof v); uv = v; }
+        else if (len_size == sizeof(unsigned long long)) { unsigned long long v; memcpy(&v, buf, sizeof v); uv = v; }
+        if (uv == 0) return;
+        n = (size_t)uv;
+    }
+    fc_mem(idx, 'b', p, n);
+}
+
 /* A pointer argument's address: calls passing the same address share that buffer (call traces). */
 void fc_addr(int idx, const void *p) {
     char tok[48];
@@ -578,6 +648,10 @@ def _record_stmt(i: int, p: dict[str, Any], params: list[dict[str, Any]]) -> str
         return f"fc_str({i}, {a});"
     if kind == "b":
         return f"fc_mem({i}, 'b', {a}, (size_t)a{i + 1});"
+    if kind == "bp":
+        lpt = str(p.get("len_pointee") or "int")
+        is_signed = 0 if lpt.startswith("unsigned ") else 1
+        return f"fc_mem_lenptr({i}, {a}, a{i + 1}, sizeof({lpt}), {is_signed});"
     if kind == "p":
         return f"fc_mem({i}, 'p', {a}, sizeof({p['pointee']}));"
     if kind == "a":
@@ -596,6 +670,7 @@ def wrapper_source(plans: list[dict[str, Any]], headers: list[str]) -> str:
         "void fc_begin(const char *name);",
         "void fc_raw(int idx, char kind, const void *p, size_t n);",
         "void fc_mem(int idx, char kind, const void *p, size_t n);",
+        "void fc_mem_lenptr(int idx, const void *p, const void *lenp, size_t len_size, int len_signed);",
         "void fc_str(int idx, const void *p);",
         "void fc_addr(int idx, const void *p);",
         "void fc_struct(int idx, const void *p, size_t n);",
@@ -746,15 +821,16 @@ def link_commands(events: Path, tree: Path) -> dict[str, dict]:
     import build_capture as bc
 
     out: dict[str, dict] = {}
+    tree_str = tree.as_posix()
     for ex in bc.read_executions(events):
         args = ex["args"]
         if not args or not bc._COMPILER_RE.match(Path(args[0]).name):
             continue
-        cwd = ex["cwd"] or str(tree)
+        cwd = ex["cwd"] or tree_str
         d = bc.parse_driver(bc.expand_response_files(args, cwd))
         if d["mode"] != "link":
             continue
-        output = bc.norm_in_tree(d["output"] or "a.out", cwd, str(tree))
+        output = bc.norm_in_tree(d["output"] or "a.out", cwd, tree_str)
         out[output] = {"args": args, "cwd": cwd}
     return out
 
@@ -860,6 +936,53 @@ def _load_recipe() -> dict | None:
     return recipe if isinstance(recipe, dict) else None
 
 
+def _safe_tree_path(tree: Path, rel: str) -> Path | None:
+    """Resolve an in-tree relative path `rel` under `tree`, or None if absolute or escaping `tree`."""
+    if not isinstance(rel, str) or not rel or posixpath.isabs(rel) or Path(rel).is_absolute():
+        return None
+    if ".." in Path(rel).parts:
+        return None
+    cand = tree / rel
+    try:
+        if not cand.resolve().is_relative_to(tree.resolve()):
+            return None
+    except OSError:
+        return None
+    return cand
+
+
+def _installed_from_events(events: Path, tree: Path) -> dict[str, list[str]]:
+    """Fallback for captures predating `units[].installed_as`: follow post-build copies/moves in events."""
+    if not events.is_file():
+        return {}
+    import build_capture as bc
+
+    cap = bc.classify_executions(bc.read_executions(events), tree.as_posix())
+    return {
+        name: list(art["installed_as"]) for name, art in (cap.get("artifacts") or {}).items() if art.get("installed_as")
+    }
+
+
+def _copy_relinked_binary(src: Path, dst: Path) -> None:
+    """Atomically copy a relinked binary `src` to `dst`, preserving mode and skipping same-file links."""
+    if dst.exists():
+        try:
+            if os.path.samefile(src, dst):
+                return
+        except OSError:
+            pass
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def record(args: argparse.Namespace) -> tuple[dict, int]:
     started = time.monotonic()
     report: dict[str, Any] = {
@@ -915,25 +1038,39 @@ def record(args: argparse.Namespace) -> tuple[dict, int]:
 
     plans, skipped = plan_recorder(model)
     links = link_commands(EVENTS_JSONL, tree)
+    events_installed: dict[str, list[str]] | None = None
     work = scratch / "seed_harvest"
     shutil.rmtree(work, ignore_errors=True)
     out_dir = work / "calls"
     out_dir.mkdir(parents=True)
-    os.chmod(out_dir, 0o1777)
+    os.chmod(out_dir, 0o700)
     headers = _header_index(tree)
     report["functions"] = {"planned": len(plans), "skipped": skipped}
     relinked: dict[str, Any] = {}
     for unit_name, unit in sorted(tests.items()):
         info: dict[str, Any] = {}
         relinked[unit_name] = info
-        exe = tree / unit_name
+        link_out = tree / unit_name
+        orig_exists = link_out.is_file()
+        if "installed_as" in unit:
+            raw_installed = list(unit.get("installed_as") or [])
+        else:
+            if events_installed is None:
+                events_installed = _installed_from_events(EVENTS_JSONL, tree)
+            raw_installed = list(events_installed.get(unit_name) or [])
+        existing_installed: list[tuple[str, Path]] = []
+        for rel in raw_installed:
+            cand = _safe_tree_path(tree, rel)
+            if cand is not None and cand.is_file():
+                existing_installed.append((rel, cand))
+        probe_exe = link_out if orig_exists else (existing_installed[0][1] if existing_installed else None)
         link = links.get(unit_name)
-        if not exe.is_file() or link is None:
-            info["status"] = "not_built" if not exe.is_file() else "no_link_command"
+        if probe_exe is None or link is None:
+            info["status"] = "not_built" if probe_exe is None else "no_link_command"
             continue
         # The API it defines (library sources or a static archive linked in) and the API it calls
         # from a shared library (undefined references): `--wrap` covers both.
-        linked = defined_functions(exe) | undefined_functions(exe)
+        linked = defined_functions(probe_exe) | undefined_functions(probe_exe)
         mine = [p for p in plans if p["name"] in linked][:WRAP_LIMIT]
         if not mine:
             info["status"] = "no_api_function"
@@ -963,11 +1100,34 @@ def record(args: argparse.Namespace) -> tuple[dict, int]:
         if not compiled:
             info.update(status="recorder_compile_failed", log=log[-2000:])
             continue
+        link_out.parent.mkdir(parents=True, exist_ok=True)
         argv = [link["args"][0], str(rt_o), str(wr_o), *link["args"][1:]] + [f"-Wl,--wrap={p['name']}" for p in mine]
         res = _sandboxed(argv, Path(link["cwd"]), scratch, 600, {})
         if res.returncode != 0:
             info.update(status="relink_failed", log=((res.stdout or "") + (res.stderr or ""))[-2000:])
             continue
+        if existing_installed:
+            if not link_out.is_file():
+                info.update(
+                    status="relink_failed",
+                    log=f"relinked output {unit_name} not found to copy to {', '.join(r for r, _ in existing_installed)}",
+                )
+                continue
+            copied: list[str] = []
+            copy_err: str | None = None
+            for rel, dest in existing_installed:
+                try:
+                    _copy_relinked_binary(link_out, dest)
+                except OSError as exc:
+                    copy_err = f"copying relinked {unit_name} to {rel}: {exc}"
+                    break
+                copied.append(rel)
+            if copy_err is not None:
+                info.update(status="relink_failed", log=copy_err)
+                continue
+            if not orig_exists:
+                link_out.unlink(missing_ok=True)
+            info["installed_as"] = copied
         info["status"] = "relinked"
     report["relink"] = relinked
     if not any(i.get("status") == "relinked" for i in relinked.values()):
@@ -1035,9 +1195,19 @@ def shared_library_dirs(capture: dict, tree: Path) -> list[str]:
     dirs: list[str] = []
     for name, unit in sorted((capture.get("units") or {}).items()):
         if isinstance(unit, dict) and unit.get("kind") == "shared_lib":
-            d = (tree / name).parent
-            if d.is_dir() and str(d) not in dirs:
-                dirs.append(str(d))
+            installed = unit.get("installed_as") or []
+            added_any = False
+            for rel in (name, *installed):
+                cand = _safe_tree_path(tree, rel)
+                if cand is not None and cand.is_file():
+                    added_any = True
+                    d = cand.parent
+                    if str(d) not in dirs:
+                        dirs.append(str(d))
+            if not added_any:
+                d = (tree / name).parent
+                if d.is_dir() and str(d) not in dirs:
+                    dirs.append(str(d))
     if dirs:
         return dirs
     skip = {".git", "CMakeFiles"}
@@ -1066,7 +1236,14 @@ def _run_executables(
         if info.get("status") != "relinked":
             continue
         t0 = time.monotonic()
-        res = _sandboxed([str(tree / name)], cwd, scratch, cap, env)
+        exe = tree / name
+        if not exe.is_file():
+            for rel in info.get("installed_as") or []:
+                cand = _safe_tree_path(tree, rel)
+                if cand is not None and cand.is_file():
+                    exe = cand
+                    break
+        res = _sandboxed([str(exe)], cwd, scratch, cap, env)
         runs[name] = {
             "returncode": res.returncode,
             "timed_out": res.timed_out,
@@ -1109,48 +1286,216 @@ def _sandboxed(argv: list[str], cwd: Path, scratch: Path, timeout: int, env: dic
     return run_sandboxed(argv, [scratch], timeout, cwd=cwd, limits=limits, extra_env=env)
 
 
+def _valid_ptr_addr(addr: Any) -> str | None:
+    if isinstance(addr, str) and addr and addr not in ("0", "-"):
+        return addr
+    return None
+
+
+def _segment_richness(calls: Sequence[dict[str, Any]]) -> tuple[int, int]:
+    """Score a segment for tie-breaking identical function-name signatures: recorded args, then total bytes."""
+    arg_count = 0
+    byte_count = 0
+    for call in calls:
+        for vals in (call.get("args") or {}).values():
+            for _kind, _off, hexv in vals:
+                arg_count += 1
+                byte_count += len(hexv) // 2
+    return (arg_count, byte_count)
+
+
+def _emit_sliding_windows(
+    items: list[tuple[int, dict[str, Any]]],
+    win_cap: int,
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield bounded sliding windows (2..win_cap calls) over chronologically ordered fallback calls."""
+    step = max(1, win_cap // 2)
+    buf: list[dict[str, Any]] = []
+    has_new = False
+    for _seq, call in items:
+        buf.append(call)
+        has_new = True
+        if len(buf) >= win_cap:
+            yield list(buf)
+            buf = buf[step:]
+            has_new = False
+    if has_new and len(buf) >= 2:
+        yield buf
+
+
+def iter_trace_segments(
+    calls: Iterable[dict[str, Any]],
+    max_calls: int | None = None,
+    non_context_window: int | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    """
+    Stream a single process's recorded trace calls into bounded per-context segments (`2..max_calls`).
+
+    Calls carrying a first pointer argument address (`addrs["0"]`) are grouped per context address; a
+    new segment starts whenever an initializer-like function (`_INIT_NAME_RE`) or the first
+    non-destructor call after a destructor-like function (`_DTOR_NAME_RE`) reuses that address. Calls
+    whose `addrs["0"]` is new but another pointer argument references an open non-destroyed context
+    attach to that context (preserving producer-consumer chains such as `keypair -> box`). Calls
+    without a context address (and single-call orphan segments) flow through a bounded sliding window.
+    """
+    cap = max(2, MAX_TRACE_CALLS if max_calls is None else max_calls)
+    win_cap = max(2, min(NON_CONTEXT_WINDOW_CALLS if non_context_window is None else non_context_window, cap))
+    step = max(1, win_cap // 2)
+
+    active: OrderedDict[str, list[tuple[int, dict[str, Any]]]] = OrderedDict()
+    dtor_seen: dict[str, bool] = {}
+    fallback_buf: list[tuple[int, dict[str, Any]]] = []
+    fallback_dirty = False
+    orphans: list[tuple[int, dict[str, Any]]] = []
+
+    def _push_fallback(entry: tuple[int, dict[str, Any]]) -> list[dict[str, Any]] | None:
+        nonlocal fallback_buf, fallback_dirty
+        fallback_buf.append(entry)
+        fallback_dirty = True
+        if len(fallback_buf) >= win_cap:
+            emitted = [c for _, c in fallback_buf]
+            fallback_buf = fallback_buf[step:]
+            fallback_dirty = False
+            return emitted
+        return None
+
+    def _flush_orphans_if_large() -> Iterator[list[dict[str, Any]]]:
+        nonlocal orphans
+        if len(orphans) < MAX_ACTIVE_CONTEXTS:
+            return
+        orphans.sort(key=lambda pair: pair[0])
+        cut = len(orphans) // 2
+        yield from _emit_sliding_windows(orphans[:cut], win_cap)
+        orphans = orphans[cut:]
+
+    for seq, call in enumerate(calls):
+        fn = str(call.get("fn") or "")
+        addrs = call.get("addrs") or {}
+        addr0 = _valid_ptr_addr(addrs.get("0"))
+        is_init = bool(_INIT_NAME_RE.search(fn))
+        is_dtor = bool(_DTOR_NAME_RE.search(fn))
+
+        if addr0 is not None:
+            if addr0 in active:
+                if is_init or (dtor_seen.get(addr0, False) and not is_dtor):
+                    old = active.pop(addr0)
+                    dtor_seen.pop(addr0, None)
+                    if len(old) >= 2:
+                        yield [c for _, c in old]
+                    elif old:
+                        orphans.append(old[0])
+                        yield from _flush_orphans_if_large()
+                    active[addr0] = [(seq, call)]
+                    dtor_seen[addr0] = is_dtor
+                else:
+                    seg = active[addr0]
+                    if len(seg) < cap:
+                        seg.append((seq, call))
+                    active.move_to_end(addr0)
+                    if is_dtor:
+                        dtor_seen[addr0] = True
+                continue
+
+            linked_addr: str | None = None
+            if not is_init:
+                for idx in sorted(addrs):
+                    if idx == "0":
+                        continue
+                    other = _valid_ptr_addr(addrs[idx])
+                    if other is not None and other in active and not dtor_seen.get(other, False):
+                        linked_addr = other
+                        break
+            if linked_addr is not None:
+                seg = active[linked_addr]
+                if len(seg) < cap:
+                    seg.append((seq, call))
+                active.move_to_end(linked_addr)
+                continue
+
+            active[addr0] = [(seq, call)]
+            dtor_seen[addr0] = is_dtor
+            if len(active) > MAX_ACTIVE_CONTEXTS:
+                old_addr, old = active.popitem(last=False)
+                dtor_seen.pop(old_addr, None)
+                if len(old) >= 2:
+                    yield [c for _, c in old]
+                elif old:
+                    orphans.append(old[0])
+                    yield from _flush_orphans_if_large()
+        else:
+            emitted = _push_fallback((seq, call))
+            if emitted is not None:
+                yield emitted
+
+    for seg in active.values():
+        if len(seg) >= 2:
+            yield [c for _, c in seg]
+        elif seg:
+            orphans.append(seg[0])
+
+    if orphans:
+        combined = sorted([*fallback_buf, *orphans], key=lambda pair: pair[0])
+        yield from _emit_sliding_windows(combined, win_cap)
+    elif fallback_dirty and len(fallback_buf) >= 2:
+        yield [c for _, c in fallback_buf]
+
+
 def _collect(report: dict, out_dir: Path, opened: list[str], tree: Path, started: float) -> None:
     """Deduplicate the recorded calls into workspace/seed_records, copy the data files, finish the report."""
     if RECORDS_DIR.exists():
         shutil.rmtree(RECORDS_DIR)
     (RECORDS_DIR / "files").mkdir(parents=True)
     seen: set[str] = set()
-    seen_traces: set[str] = set()
+    # Ordered function-name tuple -> (pid, calls, richness); preserves first-seen order while allowing
+    # a richer instance of the same signature to upgrade its slot without consuming extra capacity.
+    kept_traces: dict[tuple[str, ...], tuple[str, list[dict[str, Any]], tuple[int, int]]] = {}
     per_fn: dict[str, int] = {}
     total = unique = bad = 0
-    with (
-        (RECORDS_DIR / "calls.jsonl").open("w", encoding="utf-8", newline="\n") as out,
-        (RECORDS_DIR / "traces.jsonl").open("w", encoding="utf-8", newline="\n") as tr_out,
-    ):
-        # One file per process, its calls in order: the trace of that process.
+    max_traces = max(0, MAX_TRACES)
+
+    def _record_segment(pid: str, seg: list[dict[str, Any]]) -> None:
+        if len(seg) < 2 or max_traces == 0:
+            return
+        sig = tuple(str(c["fn"]) for c in seg)
+        richness = _segment_richness(seg)
+        existing = kept_traces.get(sig)
+        if existing is not None:
+            if richness > existing[2]:
+                kept_traces[sig] = (pid, seg, richness)
+        elif len(kept_traces) < max_traces:
+            kept_traces[sig] = (pid, seg, richness)
+
+    with (RECORDS_DIR / "calls.jsonl").open("w", encoding="utf-8", newline="\n") as out:
+        # One file per process, streamed in full into bounded per-context trace segments.
         for path in sorted(out_dir.glob("calls-*.txt")) if out_dir.is_dir() else []:
-            trace: list[dict] = []
-            for line in path.read_text(encoding="ascii", errors="replace").splitlines():
-                rec = parse_record_line(line)
-                if rec is None:
-                    bad += 1
-                    continue
-                total += 1
-                if len(trace) < MAX_TRACE_CALLS:
-                    trace.append(trace_call(rec))
-                # Addresses differ between runs: the same arguments are the same call.
-                call = {"fn": rec["fn"], "args": rec["args"]}
-                text = json.dumps(call, separators=(",", ":"), sort_keys=True)
-                key = hashlib.sha256(text.encode()).hexdigest()
-                if key in seen or per_fn.get(rec["fn"], 0) >= MAX_UNIQUE_CALLS_PER_FUNCTION:
-                    continue
-                seen.add(key)
-                per_fn[rec["fn"]] = per_fn.get(rec["fn"], 0) + 1
-                unique += 1
-                out.write(json.dumps(call, separators=(",", ":")) + "\n")
-            if len(trace) > 1 and len(seen_traces) < MAX_TRACES:
-                shape = json.dumps([[c["fn"], c["args"]] for c in trace], separators=(",", ":"), sort_keys=True)
-                digest = hashlib.sha256(shape.encode()).hexdigest()
-                if digest not in seen_traces:
-                    seen_traces.add(digest)
-                    tr_out.write(
-                        json.dumps({"pid": path.stem.split("-", 1)[-1], "calls": trace}, separators=(",", ":")) + "\n"
-                    )
+            pid = path.stem.split("-", 1)[-1]
+
+            def _stream_file(p: Path) -> Iterator[dict[str, Any]]:
+                nonlocal total, unique, bad
+                with p.open("r", encoding="ascii", errors="replace") as fh:
+                    for line in fh:
+                        rec = parse_record_line(line)
+                        if rec is None:
+                            bad += 1
+                            continue
+                        total += 1
+                        # Addresses differ between runs: the same arguments are the same call.
+                        call = {"fn": rec["fn"], "args": rec["args"]}
+                        text = json.dumps(call, separators=(",", ":"), sort_keys=True)
+                        key = hashlib.sha256(text.encode()).hexdigest()
+                        if key not in seen and per_fn.get(rec["fn"], 0) < MAX_UNIQUE_CALLS_PER_FUNCTION:
+                            seen.add(key)
+                            per_fn[rec["fn"]] = per_fn.get(rec["fn"], 0) + 1
+                            unique += 1
+                            out.write(json.dumps(call, separators=(",", ":")) + "\n")
+                        yield trace_call(rec)
+
+            for seg in iter_trace_segments(_stream_file(path)):
+                _record_segment(pid, seg)
+
+    with (RECORDS_DIR / "traces.jsonl").open("w", encoding="utf-8", newline="\n") as tr_out:
+        for pid, seg, _richness in kept_traces.values():
+            tr_out.write(json.dumps({"pid": pid, "calls": seg}, separators=(",", ":")) + "\n")
     files: list[dict] = []
     for p in opened:
         path = Path(p)
@@ -1160,7 +1505,7 @@ def _collect(report: dict, out_dir: Path, opened: list[str], tree: Path, started
         digest = hashlib.sha256(data).hexdigest()
         (RECORDS_DIR / "files" / digest[:32]).write_bytes(data)
         files.append({"path": path.relative_to(tree).as_posix(), "bytes": len(data), "sha256": digest})
-    report["traces"] = len(seen_traces)
+    report["traces"] = len(kept_traces)
     report["calls"] = {
         "recorded": total,
         "unique": unique,
@@ -1547,9 +1892,13 @@ def layout_seeds(
                     made.append(seed)
         elif lay.get("kind") == "sequence":
             want = list(lay.get("calls") or [])
+            if not want:
+                continue
+            seen_seq: set[bytes] = set()
             for trace in traces:
                 fns = [c.get("fn") for c in trace]
-                for start in range(len(fns)):
+                start = 0
+                while start < len(fns):
                     picked: list[dict] = []
                     at: list[int] = []
                     k = start
@@ -1561,11 +1910,36 @@ def layout_seeds(
                         picked.append(trace[k].get("args") or {})
                         at.append(k)
                         k += 1
-                    if len(picked) == len(want):
-                        seed = layout_seed(lay, _init_args(lay, picked, trace, at), width)
-                        if seed is not None:
-                            made.append(seed)
+                    if len(picked) != len(want):
                         break
+                    seed = layout_seed(lay, _init_args(lay, picked, trace, at), width)
+                    if seed is not None and seed not in seen_seq:
+                        seen_seq.add(seed)
+                        made.append(seed)
+                    start = at[0] + 1
+            # A sequence whose fuzz slots + rest all belong to a single target call (e.g. a
+            # concrete global-state setup/teardown wrapper around one entry point) can also be
+            # seeded from every recorded call of that target function.
+            if not (lay.get("inits") or []):
+                used_calls = {int(s["call"]) for s in lay.get("slots") or [] if "call" in s}
+                rest = lay.get("rest")
+                if isinstance(rest, dict) and "call" in rest:
+                    used_calls.add(int(rest["call"]))
+                if len(used_calls) == 1:
+                    c_idx = next(iter(used_calls))
+                    if 0 <= c_idx < len(want):
+                        target_fn = want[c_idx]
+                        pool = [
+                            *by_fn.get(target_fn, []),
+                            *(c for tr in traces for c in tr if c.get("fn") == target_fn),
+                        ]
+                        for rec in pool:
+                            call_args: list[dict] = [{} for _ in want]
+                            call_args[c_idx] = rec.get("args") or {}
+                            seed = layout_seed(lay, call_args, width)
+                            if seed is not None and seed not in seen_seq:
+                                seen_seq.add(seed)
+                                made.append(seed)
         else:
             fn = (lay.get("calls") or [""])[0]
             inits = list(lay.get("inits") or [])

@@ -117,7 +117,7 @@ def test_byte_array_of_several_call_site_sizes_is_zero_terminated():
     assert stmt is not None and layout is not None
     fill = stmt.index("memcpy(c0a0,")
     term = stmt.index("c0a0[sizeof(c0a0) - 1] = 0;")
-    call = stmt.index("(void)walk(")
+    call = stmt.index("walk(")
     assert fill < term < call
     # The slot layout (what seeds fill) is unchanged: 6 input bytes.
     assert layout["slots"] == [{"call": 0, "param": 0, "size": 6, "kind": "bytes"}]
@@ -255,6 +255,10 @@ def test_generated_case_with_stub_and_terminator_runs_clean_under_asan(tmp_path)
             "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n"
             '#include "walk.h"\n'
             "#define FRAMAC_FUZZ_COPY(b, o) ((b) + (o))\n"
+            "#define FRAMAC_PROBE_CASE_START(c) ((void)0)\n"
+            "#define FRAMAC_PROBE_INIT_FAIL(c) ((void)0)\n"
+            "#define FRAMAC_PROBE_RET_I64(c, v) ((void)0)\n"
+            "#define FRAMAC_PROBE_RET_PTR(c, p) ((void)0)\n"
             + "\n".join(stubs)
             + "\nstatic void run_case(const uint8_t *fuzz_buf, size_t fuzz_len) { "
             + body

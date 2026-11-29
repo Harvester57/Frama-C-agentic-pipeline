@@ -161,9 +161,11 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -182,6 +184,7 @@ from seed_harvest import (  # noqa: E402
     _norm_type,
     classify_type,
     is_length,
+    is_length_ptr,
     is_variadic,
     split_signature,
 )
@@ -189,6 +192,61 @@ from seed_harvest import (  # noqa: E402
 MODEL_JSON = Path("workspace/reports/phase0_model.json")
 TRACES_JSONL = Path("workspace/seed_records/traces.jsonl")
 MAX_SEQUENCE_CASES = 16  # recorded chains first, then synthesized lifecycle cases (H2)
+GLOBAL_SETUP_MAX_PREFIX = 12  # max global-state setup calls prepended to one recorded sequence case
+_GLOBAL_ADDITIVE_WORDS = frozenset({"add", "register", "append", "insert", "push", "put"})
+_GLOBAL_SETUP_WORDS = frozenset(
+    {
+        "init",
+        "initialize",
+        "initialise",
+        "config",
+        "configure",
+        "setup",
+        "register",
+        "set",
+        "add",
+        "enable",
+        "start",
+        "open",
+        "create",
+        "new",
+    }
+)
+_GLOBAL_INIT_WORDS = frozenset({"init", "initialize", "initialise", "setup"})
+_GLOBAL_TEARDOWN_WORDS = frozenset(
+    {
+        "shutdown",
+        "cleanup",
+        "deinit",
+        "uninit",
+        "fini",
+        "finalize",
+        "finalise",
+        "destroy",
+        "free",
+        "teardown",
+        "reset",
+        "close",
+        "stop",
+        "release",
+    }
+)
+# Words on a non-`const` byte buffer or its paired length parameter that positively indicate an
+# input / in-out buffer (e.g. `p_ingest`, `len_ingest`, `in_buf`, `src`), vs unambiguous output words
+# (`out`, `dst`, `reply`, `result`) that must stay zeroed unless explicitly marked by a threat model.
+_IN_BUF_WORDS = frozenset({"in", "input", "inbuf", "ingest", "src", "source"})
+_OUT_BUF_WORDS = frozenset({"out", "output", "dst", "dest", "destination", "result", "reply", "resp", "response"})
+# Upper bound of positive values for narrow length types when clamping `rest_n` into a length scalar.
+_SCALAR_MAX_POS: dict[str, int] = {
+    "signed char": 127,
+    "unsigned char": 255,
+    "short": 32767,
+    "unsigned short": 65535,
+}
+# Functions that query heap allocation metadata on a caller-supplied buffer (`Crypto_check_buffer_size`
+# calling `malloc_usable_size(pTfBuffer)`): passing a static or stack array triggers ASan
+# `bad-malloc_usable_size` and glibc UB, so writable byte buffers for callers reaching these use `calloc`+`free`.
+_HEAP_SIZE_PROBERS = frozenset({"malloc_usable_size", "malloc_size", "_msize"})
 LIFECYCLE_MAX_CALLS = 8  # calls on the handle per run of a lifecycle case, each picked by one input byte
 MAX_VARIADIC_CASES = 32  # per variadic function: one case per harvested (format, objects)
 # Two selector bytes above 256 cases (generate_harness.DISPATCH_SELECTOR_IDENTITY16, D7).
@@ -212,6 +270,14 @@ ARRAY_STRING_BYTES = 16  # the storage of each element of an array of `const` st
 # input bytes, its last byte 0. Small, since the slot is read whole or not at all; room for a dotted
 # IPv4 address or `/dev/ttyUSB0` and its NUL.
 STRING_SLOT_BYTES = 16
+# Under FRAMAC_API_TRUST_SCHEMA, a trusted NUL-terminated string (`const char *szLabel` the threat
+# model does not list as attacker data; QCBOR run-1's map labels) is bound to a fixed literal, a value
+# the application could pass: the one the target's tests pass most often (recorded seed traces), else
+# this one. Recorded strings longer than TRUSTED_STRING_MAX_BYTES, empty or not printable ASCII are
+# never taken.
+TRUSTED_STRING_DEFAULT = "a"
+TRUSTED_STRING_MAX_BYTES = 64
+MAX_RECORDED_SCALARS = 8  # values a trusted scalar of a sequence case keeps, of those the tests passed
 # The formal name of an element count: `count`, `cnt`, `n`, `nItems`, `num_pts`, `nmemb`, `nelem`,
 # and `nb` as a word (libmodbus's `nb`, `nb_bits`, `write_nb`, `read_nb`).
 _ARRAY_COUNT_RE = re.compile(
@@ -305,7 +371,33 @@ REALLOC_OLD_BYTES = 64
 #    named `*growable*` (`mpack_writer_init_growable`'s `*target_data`), freed after the object's
 #    destructor. A pool or arena slot named `*_alloc` reaches no allocator and is never freed.
 _OWNED_RESULT_WORDS = frozenset({"alloc", "dup", "strdup", "strndup"})
-_OWNED_OUT_WORDS = _OWNED_RESULT_WORDS | {"growable"}
+_OWNED_OUT_WORDS = _OWNED_RESULT_WORDS | {"growable", "copy", "clone"}
+_OWNED_PRODUCER_WORDS = frozenset(
+    {
+        "prepare",
+        "make",
+        "build",
+        "create",
+        "new",
+        "copy",
+        "clone",
+        "encode",
+        "decode",
+        "format",
+        "serialize",
+        "pack",
+        "unpack",
+        "render",
+        "generate",
+        "concat",
+        "join",
+    }
+)
+_BORROWED_OUT_WORDS = frozenset({"get", "peek", "find", "lookup", "search", "query", "view", "slice", "borrow", "ref"})
+_CURSOR_OUT_WORDS = frozenset(
+    {"end", "endptr", "next", "cur", "cursor", "pos", "tail", "rest", "err", "error", "msg", "errmsg"}
+)
+_OWNED_BYTE_RET_TYPES = frozenset({"char *", "unsigned char *", "signed char *", "void *"})
 ALLOCATORS = frozenset({"malloc", "calloc", "realloc", "reallocarray", "strdup", "strndup", "aligned_alloc"})
 # G (sudo run-1, protobuf-c's `liblogsrv_a`). A table of function pointers (`_vtable_layout`: an
 #    allocator `{alloc, free, allocator_data}`, an ops table, a sink `{append}`) is never passed zeroed:
@@ -335,6 +427,7 @@ _OFF_VALUES = frozenset({"off", "0", "false", "no"})
 MAX_SCHEMA_INSTANCES = 4
 NO_ATTACKER_DATA_REASON = "no attacker data per the threat model"
 TRUSTED_PARAM_NO_INSTANCE_FMT = "trusted parameter {name} has no instance"
+CALLER_STORAGE_NOTE = "trusted caller-storage buffer: backed by fixed harness array"
 REFCOUNT_EXEMPT_REASON = "refcount helper requires producer-allocated object"
 STATIC_NOT_CALLABLE_REASON = "static: not callable from the harness"
 _NULLABLE_ALLOCATOR_NAMES = frozenset({"allocator", "alloc", "mem_alloc"})
@@ -359,6 +452,15 @@ def api_trust_schema_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Whether P2A schema/trust-driven `--api` upgrades are enabled (`FRAMAC_API_TRUST_SCHEMA`, default on)."""
     src = os.environ if env is None else env
     return (src.get(API_TRUST_SCHEMA_ENV) or "").strip().lower() not in _OFF_VALUES
+
+
+HARNESS_PROBE_ENV = "FRAMAC_HARNESS_PROBE"
+
+
+def harness_probe_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether fuzz-only per-case probe telemetry is enabled (`FRAMAC_HARNESS_PROBE`, default on; `=off` disables)."""
+    src = os.environ if env is None else env
+    return (src.get(HARNESS_PROBE_ENV) or "").strip().lower() not in _OFF_VALUES
 
 
 def _words(name: str | None) -> list[str]:
@@ -493,6 +595,7 @@ class ApiInfo:
     """
 
     structs: dict[str, dict] = field(default_factory=dict)
+    pointer_free_records: set[str] = field(default_factory=set)
     probed: bool = False
     inits: dict[str, str] = field(default_factory=dict)
     candidates: dict[str, set[str]] = field(default_factory=dict)
@@ -568,15 +671,58 @@ class ApiInfo:
     schema_inits: dict[str, tuple[int, str]] = field(default_factory=dict)
     schema_globals: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     schema_externs: dict[str, str] = field(default_factory=dict)
+    # Per function, per argument index: the string the recorded traces pass most often there
+    # (`recorded_strings`), the literal of a trusted string parameter (`_trusted_string_arg`).
+    trusted_strings: dict[str, dict[int, str]] = field(default_factory=dict)
+    # Per function, per argument index: the integers the recorded traces pass there, (byte width,
+    # unsigned value), most frequent first (`recorded_scalars`): what a trusted scalar takes in a
+    # sequence case.
+    trusted_scalars: dict[str, dict[int, list[tuple[int, int]]]] = field(default_factory=dict)
+    # Per function: argument indices where recorded seed traces observed a non-empty, non-zero byte
+    # buffer (`b` record) on entry (`recorded_input_buffers`), evidencing that a non-`const` byte
+    # pointer pair carries input data (including in-place read/write buffers).
+    recorded_input_buffers: dict[str, set[int]] = field(default_factory=dict)
+    # Functions that transitively call `_HEAP_SIZE_PROBERS` (`malloc_usable_size` etc.): their
+    # writable byte buffers are heap-allocated (`calloc`/`free`) rather than `static` arrays.
+    heap_buffer_fns: set[str] = field(default_factory=set)
+    # Functions that transitively call `free` (used to give `*_free*(byte *)` helpers heap memory).
+    freeing: set[str] = field(default_factory=set)
+    # Per global-state setup function, the trace-observed 0-arg global teardown function (`Crypto_Shutdown`)
+    # that releases its global allocations/state after a single case or teardown-less sequence.
+    global_teardown: dict[str, str] = field(default_factory=dict)
+    # Per function, canonical/raw record pointee types whose non-const pointer parameter may be
+    # stored in a non-const global pointer that its global teardown frees (allocate with calloc)
+    # vs retains without a freeing teardown (allocate static so it never dangles past return).
+    global_freed_ptrs: dict[str, set[str]] = field(default_factory=dict)
+    global_retained_ptrs: dict[str, set[str]] = field(default_factory=dict)
+    # Functions whose global_variables type metadata is known, allowing safe single-case global
+    # teardown even when the function takes non-const record pointer parameters.
+    global_types_known: set[str] = field(default_factory=set)
+    # Fuzz-only per-case probe telemetry (FRAMAC_HARNESS_PROBE, default on; =off disables).
+    probe_telemetry: bool = False
 
 
 class _Case:
     """One dispatch case under construction: its statements, input slots and the rest-of-input binding."""
 
-    def __init__(self, spare: int, api: ApiInfo | None = None, calls: int = 1) -> None:
+    def __init__(
+        self,
+        spare: int,
+        api: ApiInfo | None = None,
+        calls: int = 1,
+        *,
+        probe_telemetry: bool | None = None,
+        probe_selector: str = "harness_selector",
+    ) -> None:
         self.spare = spare
         self.api = api or ApiInfo()
         self.ncalls = calls
+        self.probe_telemetry: bool = (
+            bool(probe_telemetry)
+            if probe_telemetry is not None
+            else (self.api.probe_telemetry or harness_probe_enabled())
+        )
+        self.probe_selector: str = probe_selector
         self.decls: list[str] = []
         self.post: list[str] = []
         self.slots: list[dict[str, Any]] = []
@@ -589,6 +735,9 @@ class _Case:
         self.owned_frees: list[str] = []
         self.schema_instance: str | None = None
         self.builder: str | None = None
+        # A sequence case replays calls the target's tests made: a trusted scalar takes one of the
+        # values they passed there (`ApiInfo.trusted_scalars`) instead of 0.
+        self.recorded_scalars = False
 
     def declare(self, name: str) -> str:
         """
@@ -637,7 +786,8 @@ class _Case:
         return out
 
     def statements(self, calls: list[str]) -> str:
-        body = ["size_t fuzz_off = 0;", *self.decls, *self.post, *calls, "(void)fuzz_off;"]
+        prefix = [f"FRAMAC_PROBE_CASE_START({self.probe_selector});"] if self.probe_telemetry else []
+        body = [*prefix, "size_t fuzz_off = 0;", *self.decls, *self.post, *calls, "(void)fuzz_off;"]
         return " ".join(body)
 
 
@@ -656,6 +806,169 @@ def _is_pair(params: list[dict], i: int, formals: list[dict] | None = None) -> b
     p = params[i]
     nxt = params[i + 1] if i + 1 < len(params) else None
     return p["kind"] == "ptr" and _charlike(p) and nxt is not None and is_length(nxt, _name(formals or [], i + 1))
+
+
+def _is_buf_len_ptr_pair(params: list[dict], i: int, formals: list[dict] | None = None) -> bool:
+    """
+    A byte pointer followed by a pointer to a length-named integer (`uint8_t *ingest, int *len_ingest`):
+    a (buffer, length *) pair where the length is passed by pointer (often in-out).
+    """
+    p = params[i]
+    nxt = params[i + 1] if i + 1 < len(params) else None
+    return p["kind"] == "ptr" and _charlike(p) and nxt is not None and is_length_ptr(nxt, _name(formals or [], i + 1))
+
+
+def _len_cap_expr(ctype: str, buf_expr: str) -> str:
+    """Upper bound expression for `rest_n` so casting to `ctype` never truncates or overflows."""
+    limit = _SCALAR_MAX_POS.get(ctype)
+    if limit is None:
+        return buf_expr
+    return f"({buf_expr} < {limit}U ? {buf_expr} : {limit}U)"
+
+
+def _rest_len_post(ln: str, ctype: str) -> str:
+    """Statement setting `ln` to remaining input bytes, clamped to `ctype`'s positive range if narrow."""
+    limit = _SCALAR_MAX_POS.get(ctype)
+    clamp = f"if (rest_n > {limit}U) {{ rest_n = {limit}U; }} " if limit is not None else ""
+    return f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; {clamp}{ln} = ({ctype})rest_n; }}"
+
+
+def _can_copy_sequence_rest(case: _Case, call: int) -> bool:
+    """Whether an earlier call in this sequence already claimed `case.rest` as bytes."""
+    return (
+        isinstance(case.rest, dict)
+        and case.rest is not _RESERVED_REST
+        and case.rest.get("kind") == "bytes"
+        and case.rest.get("call") != call
+    )
+
+
+def _bind_secondary_rest_buf(
+    case: _Case,
+    call: int,
+    i: int,
+    v: str,
+    ln: str,
+    ltype: str,
+    *,
+    heap_capacity: bool,
+    guards: list[str],
+    after: list[str],
+) -> None:
+    """
+    Bind a subsequent call's unsized input buffer in a multi-call sequence by copying up to `ln`
+    bytes of `case.rest` (before any earlier call can mutate `fuzz_buf`). Uses a spare-sized heap
+    capacity buffer for `heap_buffer_fns`, or an exact-size `malloc` allocation (one-past-end for
+    0 bytes) otherwise so ASan and E-ACSL enforce exact right-hand bounds.
+    """
+    limit = _SCALAR_MAX_POS.get(ltype)
+    case.decls.append(f"{ltype} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
+    case.slot(ln, SCALAR_BYTES.get(ltype), call, i + 1, "int")
+    if heap_capacity:
+        buf = case.spare
+        case.decls.append(f"unsigned char *{case.declare(v)} = (unsigned char *)calloc(1, {buf}U);")
+        guards.append(f"{v} != 0")
+        after.append(f"free({v});")
+        cap = _len_cap_expr(ltype, f"{buf}U")
+        case.post.append(
+            f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; "
+            f"if (rest_n > {cap}) {{ rest_n = {cap}; }} "
+            f"if ((unsigned long long){ln} > (unsigned long long)rest_n) {{ {ln} = ({ltype})rest_n; }} "
+            f"if ({v} != 0 && (size_t){ln} > 0U) {{ memcpy({v}, {FUZZ_COPY}, (size_t){ln}); }} }}"
+        )
+        case.note(call, i, "writable capacity input buffer: copied from the rest of the input for subsequent call")
+    else:
+        alloc = case.declare(f"{v}_alloc")
+        case.decls.append(f"unsigned char *{alloc} = 0; unsigned char *{case.declare(v)} = 0;")
+        guards.append(f"{alloc} != 0")
+        after.append(f"free({alloc});")
+        clamp = f"if (rest_n > {limit}U) {{ rest_n = {limit}U; }} " if limit is not None else ""
+        n_var = f"{v}_n"
+        case.post.append(
+            f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; {clamp}"
+            f"if ((unsigned long long){ln} > (unsigned long long)rest_n) {{ {ln} = ({ltype})rest_n; }} "
+            f"size_t {n_var} = (size_t){ln}; "
+            f"{alloc} = (unsigned char *)malloc({n_var} > 0U ? {n_var} : 1U); "
+            f"if ({alloc} != 0) {{ {v} = ({n_var} > 0U) ? {alloc} : ({alloc} + 1); "
+            f"if ({n_var} > 0U) {{ memcpy({v}, {FUZZ_COPY}, {n_var}); }} }} }}"
+        )
+        case.note(call, i, "exact-size input buffer: copied from the rest of the input for subsequent call")
+
+
+def recorded_input_buffers(traces: list[list[dict]] | None) -> dict[str, set[int]]:
+    """
+    Per function name, the parameter indices where recorded seed traces captured a non-empty,
+    non-zero length-sized byte buffer (`b` record) on entry. Pointee-only `p` records are ignored
+    because they are non-zero for scalar out-parameters too.
+    """
+    out: dict[str, set[int]] = {}
+    for trace in traces or []:
+        for call in trace:
+            fn = call.get("fn")
+            if not isinstance(fn, str):
+                continue
+            for k_s, vals in (call.get("args") or {}).items():
+                if not str(k_s).isdigit() or not isinstance(vals, list):
+                    continue
+                for entry in vals:
+                    if not isinstance(entry, list) or len(entry) < 3 or entry[0] != "b":
+                        continue
+                    hx = entry[2]
+                    if not isinstance(hx, str) or not hx:
+                        continue
+                    try:
+                        raw = bytes.fromhex(hx)
+                    except ValueError:
+                        continue
+                    if raw and any(raw):
+                        out.setdefault(fn, set()).add(int(k_s))
+                        break
+    return out
+
+
+def _is_nonconst_input_buf(
+    name: str,
+    params: list[dict],
+    i: int,
+    formals: list[dict],
+    api: ApiInfo,
+    *,
+    role: str | None = None,
+    entry_trust: _EntryTrust | None = None,
+    is_len_ptr: bool = False,
+) -> bool:
+    """
+    Whether a non-`const` byte buffer at `i` (paired with a length or length-pointer at `i + 1`)
+    carries input data (read-only missing `const`, or read-and-modified in place).
+
+    Never promotes parameters marked `output`, `caller_storage`, or `trusted` by a threat model.
+    Requires positive evidence from at least one of:
+      1. Threat model explicitly naming parameter `i` in `attacker_params`;
+      2. Recorded seed traces passing a non-empty, non-zero `b` byte buffer at entry;
+      3. Parameter or paired-length formal name containing an input word (`_IN_BUF_WORDS`),
+         while neither formal name contains an output word (`_OUT_BUF_WORDS`).
+    For `(byte *, int)` pairs, when the length formal is named, it must match `_LEN_NAME_RE`
+    (so `(char *hostname, uint16_t port)` or `(uint8_t *p, uint16_t byte_idx)` is never promoted).
+    """
+    if role in ("output", "caller_storage", "trusted"):
+        return False
+    if i + 1 >= len(params) or params[i]["kind"] != "ptr" or not _charlike(params[i]):
+        return False
+    if _is_input(formals, i):
+        return False
+    pname = _name(formals, i)
+    lname = _name(formals, i + 1)
+    if not is_len_ptr and lname is not None and not _LEN_NAME_RE.search(lname):
+        return False
+    if entry_trust is not None and entry_trust.attacker_params is not None and pname in entry_trust.attacker_params:
+        return True
+    pwords = set(_words(pname or ""))
+    lwords = set(_words(lname or ""))
+    if (pwords | lwords) & _OUT_BUF_WORDS:
+        return False
+    if i in (api.recorded_input_buffers.get(name) or ()):
+        return True
+    return bool((pwords | lwords) & _IN_BUF_WORDS)
 
 
 def _array_element(p: dict) -> bool:
@@ -773,20 +1086,51 @@ def _array_args(
     return [*args, ln]
 
 
-def _variable_length(params: list[dict], formals: list[dict], rec: dict, shared: dict[int, str]) -> bool:
+def _variable_length(
+    params: list[dict],
+    formals: list[dict],
+    rec: dict,
+    shared: dict[int, str],
+    *,
+    name: str = "",
+    api: ApiInfo | None = None,
+    roles: list[str] | None = None,
+    entry_trust: _EntryTrust | None = None,
+) -> bool:
     """
     Whether the call reads an input pair of no known size, so its length comes from the fuzz input. A
     lone output pointer of such a call (crypto_box's `c`, sized by `mlen`) may receive that many bytes,
     whatever size its call sites showed: it gets a spare buffer.
     """
-    return any(
-        _is_pair(params, i, formals) and i not in shared and _is_input(formals, i) and param_size(rec, i) is None
-        for i in range(len(params))
-    )
+    for i in range(len(params)):
+        if i in shared or param_size(rec, i) is not None:
+            continue
+        role = roles[i] if roles is not None else None
+        if _is_pair(params, i, formals):
+            if _is_input(formals, i) or (
+                api is not None
+                and _is_nonconst_input_buf(name, params, i, formals, api, role=role, entry_trust=entry_trust)
+            ):
+                return True
+        elif _is_buf_len_ptr_pair(params, i, formals):
+            if _is_input(formals, i) or (
+                api is not None
+                and _is_nonconst_input_buf(
+                    name, params, i, formals, api, role=role, entry_trust=entry_trust, is_len_ptr=True
+                )
+            ):
+                return True
+    return False
 
 
 def _lone_output(params: list[dict], formals: list[dict], i: int) -> bool:
-    return params[i]["kind"] == "ptr" and not _is_pair(params, i, formals) and not _is_input(formals, i)
+    return (
+        params[i]["kind"] == "ptr"
+        and not str(params[i].get("pointee") or "").endswith("*")
+        and not _is_pair(params, i, formals)
+        and not _is_buf_len_ptr_pair(params, i, formals)
+        and not _is_input(formals, i)
+    )
 
 
 def _is_record(t: str) -> bool:
@@ -973,6 +1317,217 @@ def _is_nullable_allocator_param(param_name: str | None, p: dict[str, Any]) -> b
     return False
 
 
+def _is_writable_byte_ptr_field(f: dict[str, Any]) -> bool:
+    """Whether a struct field is a non-const byte/void pointer (`void *`, `unsigned char *`, `uint8_t *`, `char *`)."""
+    if f.get("kind") != "ptr" or f.get("const"):
+        return False
+    if f.get("bytes") is True:
+        return True
+    if f.get("bytes") is False:
+        return False
+    pointee = str(f.get("pointee") or "").strip()
+    if pointee:
+        norm = _norm_type(pointee)
+        return norm in _BYTE_POINTEES or norm == "uint8_t"
+    return False
+
+
+def _is_caller_storage_len_field(f: dict[str, Any]) -> bool:
+    """Whether a struct field is a size/length integer field of a caller-storage buffer struct."""
+    if not _len_field(f):
+        return False
+    fname = str(f.get("name") or "")
+    return bool(_LEN_NAME_RE.search(fname) or (set(_words(fname)) & _TRIPLE_SIZE_WORDS))
+
+
+def _writable_buffer_struct_fields(lay: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """
+    S2 caller-storage shape (a): a struct whose fields are exactly one writable byte/void pointer
+    (`void *`, `unsigned char *`, `uint8_t *`, `char *`, non-`const` pointee) and one size/length
+    integer field, in either `{ptr, len}` or `{len, ptr}` field order, with no function-pointer or
+    other pointer fields (e.g. QCBOR's `UsefulBuf { void *ptr; size_t len; }`).
+    Returns `(ptr_field, len_field)` or None.
+    """
+    if not isinstance(lay, dict) or lay.get("what") != "struct":
+        return None
+    fields = list(lay.get("fields") or [])
+    if len(fields) != 2 or not all(isinstance(f, dict) for f in fields):
+        return None
+    f0, f1 = fields[0], fields[1]
+    if _is_writable_byte_ptr_field(f0) and _is_caller_storage_len_field(f1):
+        return f0, f1
+    if _is_caller_storage_len_field(f0) and _is_writable_byte_ptr_field(f1):
+        return f1, f0
+    return None
+
+
+def _is_caller_storage_pair(
+    params: list[dict[str, Any]],
+    i: int,
+    formals: list[dict[str, Any]],
+    rec: dict[str, Any],
+    api: ApiInfo,
+) -> bool:
+    """
+    S2 caller-storage shape (b): a trusted writable `(void */byte *, size_t)` scratch pair whose
+    pointer is non-`const` (`formals[i]["kind"] == "pointer"`), not an opaque handle, followed by
+    a length integer whose name says length/size/capacity (or an unnamed `size_t`/`unsigned long`).
+    """
+    if i + 1 >= len(params) or not _is_pair(params, i, formals):
+        return False
+    if _is_input(formals, i):
+        return False
+    fn_name = str(rec.get("name") or "")
+    if i in (api.handles.get(fn_name) or {}):
+        return False
+    lname = _name(formals, i + 1)
+    if lname:
+        return bool(_LEN_NAME_RE.search(lname) or (set(_words(lname)) & _TRIPLE_SIZE_WORDS))
+    return str(params[i + 1].get("ctype") or "") in ("unsigned long", "unsigned long long")
+
+
+def _is_trusted_cstring(params: list[dict], formals: list[dict], rec: dict, i: int, roles: list[str] | None) -> bool:
+    """
+    Under `FRAMAC_API_TRUST_SCHEMA`, whether trusted parameter `i` is a NUL-terminated string the
+    application chooses (QCBOR's `const char *szLabel`), bound to a literal (`_trusted_string_arg`)
+    instead of exempting the entry point. Only a `char`/`signed char` pointee the model positively
+    marks read-only (`const_pointer`), with no size its call sites give: a byte buffer (`void`,
+    `unsigned char`), a fixed-size object or a pointer the callee may write keeps the
+    `TRUSTED_PARAM_NO_INSTANCE_FMT` exemption. An unsigned scalar beside it that the threat model
+    leaves trusted (`trusted_scalar`: QCBOR's `szLabel, uint32_t uConvertTypes`) is no length of
+    the string, only zeroed; one it gives the attacker would be a length beside a literal: exempt.
+    """
+    if roles is None or i >= len(params) or i >= len(formals) or i >= len(roles) or roles[i] != "trusted":
+        return False
+    p = params[i]
+    if p.get("kind") != "ptr" or str(p.get("pointee") or "") not in ("char", "signed char"):
+        return False
+    if not isinstance(formals[i], dict) or formals[i].get("kind") != "const_pointer":
+        return False
+    if param_size(rec, i) is not None:
+        return False
+    if _is_pair(params, i, formals) and (i + 1 >= len(roles) or roles[i + 1] != "trusted_scalar"):
+        return False
+    return not (i > 0 and _len_ptr_params(params, i - 1, formals, rec) and roles[i - 1] != "trusted_scalar")
+
+
+def recorded_strings(traces: list[list[dict]] | None) -> dict[str, dict[int, str]]:
+    """
+    Per function and argument index, the NUL-terminated string (`s` records of seed_harvest.py
+    traces) the target's tests pass most often there; ties go to the shorter, then the smaller text.
+    Only printable ASCII of 1 to `TRUSTED_STRING_MAX_BYTES` bytes counts, so the literal is stable.
+    """
+    counts: dict[tuple[str, int], dict[str, int]] = {}
+    for trace in traces or []:
+        for call in trace:
+            fn = call.get("fn")
+            args = call.get("args")
+            if not isinstance(fn, str) or not isinstance(args, dict):
+                continue
+            for idx, vals in args.items():
+                if not str(idx).isdigit() or not isinstance(vals, list):
+                    continue
+                for val in vals:
+                    if not (isinstance(val, list) and len(val) == 3 and val[0] == "s" and isinstance(val[2], str)):
+                        continue
+                    try:
+                        data = bytes.fromhex(val[2])
+                    except ValueError:
+                        continue
+                    if not 0 < len(data) <= TRUSTED_STRING_MAX_BYTES or not all(0x20 <= b < 0x7F for b in data):
+                        continue
+                    seen = counts.setdefault((fn, int(idx)), {})
+                    text = data.decode("ascii")
+                    seen[text] = seen.get(text, 0) + 1
+    out: dict[str, dict[int, str]] = {}
+    for (fn, idx), seen in sorted(counts.items()):
+        out.setdefault(fn, {})[idx] = min(seen, key=lambda t: (-seen[t], len(t), t))
+    return out
+
+
+def recorded_scalars(traces: list[list[dict]] | None) -> dict[str, dict[int, list[tuple[int, int]]]]:
+    """
+    Per function and argument index, the integers (`i` records of seed_harvest.py traces, little
+    endian, at most 8 bytes) the target's tests pass there, as (byte width, unsigned value): at most
+    `MAX_RECORDED_SCALARS` distinct ones, the most frequent first, ties by value.
+    `_recorded_scalar_arg` reads them with the parameter's signedness.
+    """
+    counts: dict[tuple[str, int], dict[tuple[int, int], int]] = {}
+    for trace in traces or []:
+        for call in trace:
+            fn = call.get("fn")
+            args = call.get("args")
+            if not isinstance(fn, str) or not isinstance(args, dict):
+                continue
+            for idx, vals in args.items():
+                if not str(idx).isdigit() or not isinstance(vals, list):
+                    continue
+                for val in vals:
+                    if not (isinstance(val, list) and len(val) == 3 and val[0] == "i" and val[1] == 0):
+                        continue
+                    try:
+                        data = bytes.fromhex(str(val[2]))
+                    except ValueError:
+                        continue
+                    if not 0 < len(data) <= 8:
+                        continue
+                    seen = counts.setdefault((fn, int(idx)), {})
+                    key = (len(data), int.from_bytes(data, "little"))
+                    seen[key] = seen.get(key, 0) + 1
+    out: dict[str, dict[int, list[tuple[int, int]]]] = {}
+    for (fn, idx), seen in sorted(counts.items()):
+        out.setdefault(fn, {})[idx] = sorted(seen, key=lambda k: (-seen[k], k[1], k[0]))[:MAX_RECORDED_SCALARS]
+    return out
+
+
+def _recorded_scalar_arg(case: _Case, call: int, i: int, p: dict, v: str, recorded: list[tuple[int, int]]) -> None:
+    """
+    A trusted scalar of a sequence case (`_Case.recorded_scalars`) the traces recorded: read from the
+    input, then kept to the values the target's tests passed there (the application's own choices,
+    as `_trusted_string_arg`'s literal), never zero unless they passed zero.
+    """
+    ctype = str(p["ctype"])
+    signed = not (ctype.startswith(("unsigned", "enum", "_Bool")) or ctype in ("char", "size_t", "uint8_t"))
+    values: list[int] = []
+    for width, value in recorded:
+        if signed and value >= 1 << (8 * width - 1):
+            value -= 1 << (8 * width)
+        if value not in values:
+            values.append(value)
+    lits = [f"{x}LL" if x < 0 else f"{x}ULL" for x in values]
+    case.slot(v, SCALAR_BYTES.get(ctype), call, i, "int")
+    member = " || ".join(f"(long long){v} == (long long){lit}" for lit in lits)
+    case.decls.append(
+        f"if (!({member})) {{ static const long long fc_r[{len(lits)}] = {{ {', '.join(f'(long long){lit}' for lit in lits)} }}; "
+        f"{v} = ({ctype})fc_r[(unsigned long long){v} % {len(lits)}U]; }}"
+    )
+    case.note(
+        call,
+        i,
+        f"trusted scalar parameter per threat model: one of the {len(lits)} values the target's tests pass "
+        "there (recorded seed traces), picked by the input",
+    )
+
+
+def _trusted_string_arg(case: _Case, call: int, i: int, p: dict, name: str) -> str:
+    """The argument of a trusted string parameter (`_is_trusted_cstring`): a string literal, no slot."""
+    recorded = (case.api.trusted_strings.get(name) or {}).get(i)
+    text = recorded if recorded is not None else TRUSTED_STRING_DEFAULT
+    literal = c_string_literal(text.encode("ascii"))
+    why = (
+        "the value the target's tests pass most often (recorded seed traces)"
+        if recorded is not None
+        else "a fixed literal (no value recorded from the target's tests)"
+    )
+    case.note(
+        call,
+        i,
+        f"trusted string parameter per threat model: the literal {literal}, {why}, a value the application "
+        "could pass; not read from the input",
+    )
+    return f"({p['type']}){literal}"
+
+
 def _strip_builder_pair_sizes(params: list[dict], formals: list[dict], rec: dict) -> dict:
     """
     Drop call-site `param_sizes` entries on an S2 builder's read-only `(buf, len)` / `(len, buf)`
@@ -1045,13 +1600,14 @@ def _target_claims_rest(
     shared: dict[int, str],
     roles: list[str] | None,
     schema_bindings: dict[int, tuple[str, bool]],
+    entry_trust: _EntryTrust | None = None,
 ) -> bool:
     """
     Whether any parameter of target function `name` itself (excluding S2 builder-initialized params
     and trusted params) would claim `case.rest`. When False, an S2 stream/buffer builder IS the
     whole-input consumer and feeds its read-only `(buf, len)` pair directly from `rest`.
     """
-    varlen = _variable_length(params, formals, rec, shared)
+    varlen = _variable_length(params, formals, rec, shared, name=name, api=api, roles=roles, entry_trust=entry_trust)
     handles = api.handles.get(name) or {}
     outs = api.outs.get(name) or {}
     i = 0
@@ -1060,7 +1616,7 @@ def _target_claims_rest(
         p = params[i]
         nxt = params[i + 1] if i + 1 < n else None
         role = roles[i] if roles is not None else None
-        if i in schema_bindings or role == "trusted_scalar":
+        if i in schema_bindings or role in ("trusted_scalar", "caller_storage_len"):
             i += 1
             continue
         if (
@@ -1093,7 +1649,7 @@ def _target_claims_rest(
             continue
         if p["kind"] == "ptr":
             pointee = str(p.get("pointee") or "void")
-            is_input = False if role == "output" else _is_input(formals, i)
+            is_input = False if role in ("output", "caller_storage") else _is_input(formals, i)
             size = None if varlen and _lone_output(params, formals, i) else param_size(rec, i)
             own_init = (i == 0 and name in api.candidates.get(pointee, set())) or (
                 api.trust_schema and name in api.candidates.get(pointee, set())
@@ -1103,6 +1659,12 @@ def _target_claims_rest(
                 continue
             if _table_type(api, p) is not None or role == "trusted":
                 i += 1
+                continue
+            if role == "caller_storage":
+                if _is_pair(params, i, formals) and nxt is not None and (i + 1) not in shared:
+                    i += 2
+                else:
+                    i += 1
                 continue
             j = _array_count(params, i, formals)
             if j is not None and not any(
@@ -1117,10 +1679,27 @@ def _target_claims_rest(
                 and (i + 1) not in shared
                 and (roles is None or roles[i + 1] != "trusted_scalar")
             ):
-                if is_input and size is None:
+                nonconst_in = not is_input and _is_nonconst_input_buf(
+                    name, params, i, formals, api, role=role, entry_trust=entry_trust
+                )
+                if (is_input or nonconst_in) and size is None:
                     return True
                 i += 2
                 continue
+            if (
+                _is_buf_len_ptr_pair(params, i, formals)
+                and nxt is not None
+                and (i + 1) not in shared
+                and (roles is None or roles[i + 1] != "trusted_scalar")
+            ):
+                nonconst_in = not is_input and _is_nonconst_input_buf(
+                    name, params, i, formals, api, role=role, entry_trust=entry_trust, is_len_ptr=True
+                )
+                if (is_input or nonconst_in) and size is None:
+                    return True
+                if is_input or nonconst_in:
+                    i += 2
+                    continue
             if _charlike(p):
                 if size is None and is_input and pointee in ("char", "signed char"):
                     return True
@@ -1135,7 +1714,7 @@ def _target_claims_rest(
             if api.trust_schema and ctype in api.inits and name not in api.candidates.get(ctype, set()):
                 i += 1
                 continue
-            if role == "trusted":
+            if role in ("trusted", "caller_storage"):
                 i += 1
                 continue
             if _struct_claims_rest(api, api.structs.get(ctype)):
@@ -1396,6 +1975,20 @@ def _return_type(rec: dict) -> str:
     return " ".join(parts[0].split()) if parts else ""
 
 
+def _probe_ret_kind(rec: dict) -> str:
+    """Return telemetry kind ('ptr', 'i64', or 'void') for a function record's return type."""
+    ret = _return_type(rec)
+    if not ret:
+        return "void"
+    classified = classify_type(ret)
+    kind = classified.get("kind")
+    if kind == "ptr":
+        return "ptr"
+    if kind == "int":
+        return "i64"
+    return "void"
+
+
 def _realloc_like(
     name: str, params: list[dict], formals: list[dict], rec: dict, api: ApiInfo
 ) -> tuple[list[int], list[int]] | None:
@@ -1420,14 +2013,60 @@ def _realloc_like(
     return (used, new) if new else None
 
 
-def _owned_result(name: str, rec: dict, api: ApiInfo) -> bool:
+def _free_byte_ptr_like(name: str, params: list[dict], formals: list[dict], api: ApiInfo) -> bool:
+    """Whether `name` is a single-argument `*_free*(byte */void *)` helper reaching `free` (rule E)."""
+    if len(params) != 1 or name not in api.freeing or not _FREEING_DTOR_RE.search(name):
+        return False
+    p0 = params[0]
+    return p0["kind"] == "ptr" and _charlike(p0) and not _is_input(formals, 0)
+
+
+def _owned_out_param(name: str, params: list[dict], formals: list[dict], i: int, api: ApiInfo) -> bool:
+    """
+    Whether parameter `i` is a writable `byte **` out-parameter through which an allocating
+    function returns a caller-owned heap buffer (rule F): e.g. `mpack_writer_init_growable`,
+    `crypto_deep_copy_string`, or `(uint8_t **out_buf, uint16_t *out_len)` allocating out-pairs
+    such as `Crypto_TC_ApplySecurity` / `ares_dns_write`.
+    """
+    if name not in api.allocating or _is_input(formals, i) or i in (api.qual_ptrs.get(name) or {}):
+        return False
+    pointee = str(params[i].get("pointee") or "")
+    if pointee not in ("char *", "void *", "unsigned char *"):
+        return False
+    if set(_words(_name(formals, i))) & _CURSOR_OUT_WORDS:
+        return False
+    fn_words = set(_words(name))
+    if fn_words & _OWNED_OUT_WORDS:
+        return True
+    if fn_words & _BORROWED_OUT_WORDS:
+        return False
+    return i + 1 < len(params) and is_length_ptr(params[i + 1], _name(formals, i + 1))
+
+
+def _owned_result(name: str, rec: dict, params: list[dict], formals: list[dict], api: ApiInfo) -> bool:
     """Whether the call returns a heap object its caller frees (rule F)."""
-    return (
-        bool(set(_words(name)) & _OWNED_RESULT_WORDS)
-        and name in api.allocating
-        and name not in api.const_returns
-        and _return_type(rec).endswith("*")
-    )
+    ret = _return_type(rec)
+    if name in api.const_returns or not ret.endswith("*"):
+        return False
+    fn_words = set(_words(name))
+    if bool(fn_words & _OWNED_RESULT_WORDS) and name in api.allocating:
+        return True
+    # A producer/builder function returning a non-const byte/void pointer that directly calls an
+    # allocator, writes no globals, and takes no writable pointer parameter (so it cannot alias an
+    # input) returns a freshly allocated buffer the caller owns (e.g. `Crypto_Prepare_TC_AAD`).
+    if ret not in _OWNED_BYTE_RET_TYPES:
+        return False
+    if (rec.get("writes") or {}).get("globals"):
+        return False
+    direct_alloc = any(isinstance(cs, dict) and cs.get("callee") in ALLOCATORS for cs in (rec.get("call_sites") or []))
+    if not direct_alloc:
+        return False
+    ptr_indices = [k for k, p in enumerate(params) if p["kind"] == "ptr"]
+    if not all(_is_input(formals, k) for k in ptr_indices):
+        return False
+    if fn_words & _OWNED_PRODUCER_WORDS:
+        return True
+    return not ptr_indices and not (fn_words & (_BORROWED_OUT_WORDS | {"error", "strerror", "name", "str"}))
 
 
 def _vtable_layout(lay: dict | None) -> bool:
@@ -2098,10 +2737,16 @@ def _param_roles(
     entry_trust: _EntryTrust,
 ) -> list[str]:
     """
-    S1 per-parameter roles when a threat model is active:
+    S1/S2 per-parameter roles when a threat model is active:
       - `attacker`: fuzzed as today (or built via an S2 byte-taking builder);
-      - `trusted`: pointer/struct not in `attacker_params` -> ONLY S3 schema instance or S2 builder,
-        else skipped with `"trusted parameter <name> has no instance"`;
+      - `caller_storage`: trusted caller-owned writable buffer struct (`{ptr, len}` / `{len, ptr}`
+        with a single writable byte/void pointer and length) or writable `(void */byte *, size_t)`
+        scratch pair -> backed by a fixed `_Alignas(16)` harness array;
+      - `caller_storage_len`: trusted length integer paired with a `caller_storage` pointer -> set
+        to `sizeof(<var>_buf)` (zeroed if standalone);
+      - `trusted`: pointer/struct not in `attacker_params` -> ONLY S3 schema instance or S2 builder
+        (a read-only NUL-terminated string: a fixed literal, `_is_trusted_cstring`), else skipped
+        with `"trusted parameter <name> has no instance"`;
       - `output`: non-const writable buffer or scalar out-parameter -> clean zeroed buffer;
       - `trusted_scalar`: scalar not in `attacker_params` -> zeroed without fuzz slot.
     """
@@ -2116,16 +2761,30 @@ def _param_roles(
             is_in = _is_input(formals, i)
             if fname in att:
                 roles.append("attacker")
-            elif i > 0 and _is_pair(params, i - 1, formals) and _name(formals, i - 1) in att:
+            elif (
+                i > 0
+                and (_is_pair(params, i - 1, formals) or _is_buf_len_ptr_pair(params, i - 1, formals))
+                and _name(formals, i - 1) in att
+            ):
                 roles.append("attacker")
             elif i + 1 < n and _len_ptr_params(params, i, formals, rec) and _name(formals, i + 1) in att:
                 roles.append("attacker")
+            elif (
+                i > 0 and roles[i - 1] == "caller_storage" and _is_caller_storage_pair(params, i - 1, formals, rec, api)
+            ):
+                roles.append("caller_storage_len")
             elif p["kind"] == "struct":
-                roles.append("trusted")
+                ctype = str(p.get("ctype") or "")
+                if _writable_buffer_struct_fields(api.structs.get(ctype)) is not None:
+                    roles.append("caller_storage")
+                else:
+                    roles.append("trusted")
             elif p["kind"] == "ptr":
                 pointee = str(p.get("pointee") or "")
                 if (_is_record(pointee) and "*" not in pointee) or is_in:
                     roles.append("trusted")
+                elif _is_caller_storage_pair(params, i, formals, rec, api):
+                    roles.append("caller_storage")
                 else:
                     roles.append("output")
             elif p["kind"] == "fnptr":
@@ -2145,8 +2804,16 @@ def _param_roles(
                 roles.append("attacker")
             elif p["kind"] == "struct" and str(p.get("ctype") or "") in api.inits:
                 roles.append("attacker")
+            elif (
+                p["kind"] == "struct"
+                and _writable_buffer_struct_fields(api.structs.get(str(p.get("ctype") or ""))) is not None
+            ):
+                roles.append("caller_storage")
             elif p["kind"] == "ptr" and not is_in:
-                roles.append("output")
+                if _is_caller_storage_pair(params, i, formals, rec, api):
+                    roles.append("caller_storage")
+                else:
+                    roles.append("output")
             elif p["kind"] == "ptr" and _is_record(str(p.get("pointee") or "")) and is_in:
                 roles.append("trusted")
             else:
@@ -2169,6 +2836,7 @@ def _bind_call(
     schema_bindings: dict[int, tuple[str, bool]] | None = None,
     builder_schema: dict[int, dict[str, Any]] | None = None,
     builder_rest: bool = False,
+    record_ret: bool = False,
 ) -> str:
     """
     The declarations and slots of one call's arguments (added to `case`); returns the call statement,
@@ -2189,9 +2857,9 @@ def _bind_call(
     target_claims_rest = (
         api.trust_schema
         and allow_init
-        and _target_claims_rest(name, params, formals, rec, api, shared, roles, schema_bindings)
+        and _target_claims_rest(name, params, formals, rec, api, shared, roles, schema_bindings, entry_trust)
     )
-    varlen = _variable_length(params, formals, rec, shared)
+    varlen = _variable_length(params, formals, rec, shared, name=name, api=api, roles=roles, entry_trust=entry_trust)
     args: list[str] = []
     before: list[str] = []
     after: list[str] = []
@@ -2203,6 +2871,7 @@ def _bind_call(
     scalars: dict[int, str] = {}
     pairs: list[tuple[int, str, bool]] = []
     owned_outs: list[str] = []
+    global_heap_vars: list[str] = []
     realloc = _realloc_like(name, params, formals, rec, api) if allow_init and 0 not in shared else None
     realloc_old: str | None = None
     # `_index_rules`: the element counts of the buffers the harness made with no length beside them,
@@ -2224,9 +2893,18 @@ def _bind_call(
             args.append(f"&{gname}" if by_ref else gname)
             i += 1
             continue
-        if role == "trusted_scalar":
+        if role in ("trusted_scalar", "caller_storage_len"):
             case.decls.append(f"{p['ctype']} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
-            case.note(call, i, "trusted scalar parameter per threat model: zeroed, not read from the input")
+            recorded = (
+                (api.trusted_scalars.get(name) or {}).get(i)
+                if case.recorded_scalars and p["kind"] == "int" and p.get("ctype") != "_Bool"
+                else None
+            )
+            if recorded:
+                # QCBOR run-1: a zeroed `uType` made `EnterBoundedMapOrArray` enter nothing in a chain.
+                _recorded_scalar_arg(case, call, i, p, v, recorded)
+            else:
+                case.note(call, i, "trusted scalar parameter per threat model: zeroed, not read from the input")
             args.append(v)
             i += 1
             continue
@@ -2239,6 +2917,12 @@ def _bind_call(
         ):
             case.note(call, i, "trusted nullable default allocator parameter: NULL")
             args.append("NULL")
+            i += 1
+            continue
+        if api.trust_schema and i not in shared and _is_trusted_cstring(params, formals, rec, i, roles):
+            # QCBOR run-1: a label the application chooses (`const char *szLabel`) is a literal it
+            # could pass, never fuzz bytes; without it the entry point was exempted unreached.
+            args.append(_trusted_string_arg(case, call, i, p, name))
             i += 1
             continue
         htype = handles.get(i) if i not in shared and p["kind"] == "ptr" else None
@@ -2294,17 +2978,74 @@ def _bind_call(
                 )
             args.append(f"({p['type']}){shared[i]}")
             if nxt is not None and (i + 1) not in shared and _is_pair(params, i, formals):
-                # The length of a shared buffer: from the input, clamped to that buffer.
-                ln = f"c{call}a{i + 1}"
-                case.decls.append(f"{nxt['ctype']} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
-                case.slot(ln, SCALAR_BYTES.get(nxt["ctype"]), call, i + 1, "int")
-                case.decls.append(
-                    f"if ((unsigned long long){ln} > sizeof({shared[i]})) {{ {ln} = ({nxt['ctype']})sizeof({shared[i]}); }}"
+                sh_in = (
+                    role not in ("output", "caller_storage", "trusted")
+                    and param_size(rec, i) is None
+                    and (
+                        _is_input(formals, i)
+                        or _is_nonconst_input_buf(name, params, i, formals, api, role=role, entry_trust=entry_trust)
+                    )
                 )
-                args.append(ln)
-                pairs.append((i, ln, False))
+                ln = f"c{call}a{i + 1}"
+                if sh_in and case.rest is None:
+                    case.decls.append(f"{nxt['ctype']} {case.declare(ln)} = 0;")
+                    case.rest = {"call": call, "param": i, "kind": "bytes"}
+                    cap = _len_cap_expr(nxt["ctype"], f"sizeof({shared[i]})")
+                    case.post.append(
+                        f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; "
+                        f"if (rest_n > {cap}) {{ rest_n = {cap}; }} "
+                        f"if (rest_n > 0) {{ memcpy({shared[i]}, {FUZZ_COPY}, rest_n); }} "
+                        f"{ln} = ({nxt['ctype']})rest_n; }}"
+                    )
+                    case.note(call, i, "shared input buffer: copied from the rest of the input")
+                    args.append(ln)
+                    pairs.append((i, ln, True))
+                else:
+                    # The length of a shared buffer: from the input, clamped to that buffer.
+                    case.decls.append(f"{nxt['ctype']} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
+                    case.slot(ln, SCALAR_BYTES.get(nxt["ctype"]), call, i + 1, "int")
+                    case.decls.append(
+                        f"if ((unsigned long long){ln} > sizeof({shared[i]})) {{ {ln} = ({nxt['ctype']})sizeof({shared[i]}); }}"
+                    )
+                    args.append(ln)
+                    pairs.append((i, ln, False))
                 i += 2
                 continue
+            if nxt is not None and (i + 1) not in shared and _is_buf_len_ptr_pair(params, i, formals):
+                sh_lp_in = role not in ("output", "caller_storage", "trusted") and (
+                    _is_input(formals, i)
+                    or _is_nonconst_input_buf(
+                        name, params, i, formals, api, role=role, entry_trust=entry_trust, is_len_ptr=True
+                    )
+                )
+                if sh_lp_in:
+                    lpt = str(nxt.get("pointee") or "int")
+                    ln = f"c{call}a{i + 1}"
+                    if case.rest is None and param_size(rec, i) is None:
+                        case.decls.append(f"{lpt} {case.declare(ln)} = 0;")
+                        case.rest = {"call": call, "param": i, "kind": "bytes"}
+                        cap = _len_cap_expr(lpt, f"sizeof({shared[i]})")
+                        case.post.append(
+                            f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; "
+                            f"if (rest_n > {cap}) {{ rest_n = {cap}; }} "
+                            f"if (rest_n > 0) {{ memcpy({shared[i]}, {FUZZ_COPY}, rest_n); }} "
+                            f"{ln} = ({lpt})rest_n; }}"
+                        )
+                        case.note(
+                            call, i, "shared input buffer with pointer-to-length: copied from the rest of the input"
+                        )
+                        args.append(f"({nxt['type']})&{ln}")
+                        pairs.append((i, ln, True))
+                    else:
+                        case.decls.append(f"{lpt} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
+                        case.slot(ln, SCALAR_BYTES.get(lpt), call, i + 1, "int")
+                        case.decls.append(
+                            f"if ((unsigned long long){ln} > sizeof({shared[i]})) {{ {ln} = ({lpt})sizeof({shared[i]}); }}"
+                        )
+                        args.append(f"({nxt['type']})&{ln}")
+                        pairs.append((i, ln, False))
+                    i += 2
+                    continue
             i += 1
             continue
         if p["kind"] == "int" and (i + 1) not in shared and _len_ptr_params(params, i, formals, rec):
@@ -2360,9 +3101,22 @@ def _bind_call(
             args.append(f"({p['type']}){v}")
             i += 1
             continue
+        if (
+            p["kind"] == "ptr"
+            and i == 0
+            and allow_init
+            and 0 not in shared
+            and _free_byte_ptr_like(name, params, formals, api)
+        ):
+            # Rule E: a single-argument `*_free*(byte *)` helper frees a heap pointer, never a static array.
+            case.decls.append(f"unsigned char *{case.declare(v)} = (unsigned char *)calloc(1, {REALLOC_OLD_BYTES}U);")
+            case.note(call, i, f"argument of a freeing helper: a {REALLOC_OLD_BYTES}-byte calloc of the harness")
+            args.append(f"({p['type']}){v}")
+            i += 1
+            continue
         if p["kind"] == "ptr":
             pointee = p.get("pointee") or "void"
-            is_input = False if role == "output" else _is_input(formals, i)
+            is_input = False if role in ("output", "caller_storage") else _is_input(formals, i)
             size = None if varlen and _lone_output(params, formals, i) else param_size(rec, i)
             charlike = _charlike(p)
             pair = _is_pair(params, i, formals)
@@ -2463,12 +3217,40 @@ def _bind_call(
                 args += _array_args(case, call, params, formals, rec, i, j)
                 i = j + 1
                 continue
+            if api.trust_schema and role == "caller_storage" and pair and nxt is not None and (i + 1) not in shared:
+                # S2 caller-storage shape (b): trusted writable `(void */byte *, size_t)` scratch pair.
+                buf_var = case.declare(f"{v}_buf")
+                case.decls.append(_byte_buffer("static ", buf_var, case.spare))
+                ln = f"c{call}a{i + 1}"
+                attacker_sized = roles is not None and roles[i + 1] == "attacker"
+                if attacker_sized:
+                    case.decls.append(f"{nxt['ctype']} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
+                    case.slot(ln, SCALAR_BYTES.get(nxt["ctype"]), call, i + 1, "int")
+                    case.decls.append(
+                        f"if ((unsigned long long){ln} > sizeof({buf_var})) {{ {ln} = ({nxt['ctype']})sizeof({buf_var}); }}"
+                    )
+                    case.note(
+                        call,
+                        i,
+                        f"{CALLER_STORAGE_NOTE} (attacker-sized length clamped to 0..sizeof({buf_var}))",
+                    )
+                else:
+                    case.decls.append(f"{nxt['ctype']} {case.declare(ln)} = ({nxt['ctype']})sizeof({buf_var});")
+                    case.note(call, i, CALLER_STORAGE_NOTE)
+                args.append(f"({p['type']}){buf_var}")
+                args.append(ln)
+                pairs.append((i, ln, False))
+                i += 2
+                continue
             if (
                 pair
                 and nxt is not None
                 and (i + 1) not in shared
                 and (roles is None or roles[i + 1] != "trusted_scalar")
             ):
+                nonconst_in = not is_input and _is_nonconst_input_buf(
+                    name, params, i, formals, api, role=role, entry_trust=entry_trust
+                )
                 if is_input and case.rest is None and size is None:
                     case.rest = {"call": call, "param": i, "kind": "bytes"}
                     if builder_rest:
@@ -2481,11 +3263,70 @@ def _bind_call(
                         args.append(f"({p['type']})(fuzz_buf + fuzz_off)")
                         args.append(f"({nxt['type']})(fuzz_len - fuzz_off)")
                         pairs.append((i, "(fuzz_len - fuzz_off)", True))
+                elif nonconst_in and case.rest is None and size is None:
+                    ln = f"c{call}a{i + 1}"
+                    case.decls.append(f"{nxt['ctype']} {case.declare(ln)} = 0;")
+                    case.rest = {"call": call, "param": i, "kind": "bytes"}
+                    if name in api.heap_buffer_fns:
+                        # Callers querying `malloc_usable_size` require a heap-block base pointer
+                        # (not the interior `fuzz_buf + fuzz_off` after the dispatch selector) with
+                        # capacity for the configured maximum frame size.
+                        buf = case.spare
+                        case.decls.append(f"unsigned char *{case.declare(v)} = (unsigned char *)calloc(1, {buf}U);")
+                        guards.append(f"{v} != 0")
+                        after.append(f"free({v});")
+                        cap = _len_cap_expr(nxt["ctype"], f"{buf}U")
+                        case.post.append(
+                            f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; "
+                            f"if (rest_n > {cap}) {{ rest_n = {cap}; }} "
+                            f"if ({v} != 0 && rest_n > 0) {{ memcpy({v}, {FUZZ_COPY}, rest_n); }} "
+                            f"{ln} = ({nxt['ctype']})rest_n; }}"
+                        )
+                        case.note(call, i, "writable heap capacity input buffer: copied from the rest of the input")
+                        args.append(f"({p['type']}){v}")
+                    else:
+                        # `fuzz_buf` in harness_dual.c.template is already a writable exact-size heap
+                        # copy in LLVMFuzzerTestOneInput (and writable input_buf in eva_main), so
+                        # passing `fuzz_buf + fuzz_off` directly preserves exact end bounds for ASan,
+                        # E-ACSL, and Eva without zero-padding past the frame length.
+                        case.post.append(_rest_len_post(ln, nxt["ctype"]))
+                        case.note(call, i, "writable input buffer: the rest of the input (exact bounds)")
+                        args.append(f"({p['type']})(fuzz_buf + fuzz_off)")
+                    args.append(ln)
+                    pairs.append((i, ln, True))
+                elif (is_input or nonconst_in) and size is None and _can_copy_sequence_rest(case, call):
+                    ln = f"c{call}a{i + 1}"
+                    _bind_secondary_rest_buf(
+                        case,
+                        call,
+                        i,
+                        v,
+                        ln,
+                        nxt["ctype"],
+                        heap_capacity=(name in api.heap_buffer_fns and not is_input),
+                        guards=guards,
+                        after=after,
+                    )
+                    args.append(f"({p['type']}){v}")
+                    args.append(ln)
+                    pairs.append((i, ln, True))
                 else:
                     buf = size or case.spare
-                    case.decls.append(_byte_buffer(_storage(size), case.declare(v), buf))
-                    if size and is_input:
-                        case.slot(v, size, call, i, "bytes", addr=False)
+                    heap_buf = name in api.heap_buffer_fns and not is_input
+                    if heap_buf:
+                        case.decls.append(f"unsigned char *{case.declare(v)} = (unsigned char *)calloc(1, {buf}U);")
+                        guards.append(f"{v} != 0")
+                        after.append(f"free({v});")
+                        if size and nonconst_in:
+                            case.decls.append(
+                                f"if ({v} != 0 && fuzz_len >= fuzz_off + {size}U) {{ "
+                                f"memcpy({v}, {FUZZ_COPY}, {size}U); fuzz_off += {size}U; }}"
+                            )
+                            case.slots.append({"call": call, "param": i, "size": size, "kind": "bytes"})
+                    else:
+                        case.decls.append(_byte_buffer(_storage(size), case.declare(v), buf))
+                        if size and (is_input or nonconst_in):
+                            case.slot(v, size, call, i, "bytes", addr=False)
                     ln = f"c{call}a{i + 1}"
                     case.decls.append(f"{nxt['ctype']} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
                     case.slot(ln, SCALAR_BYTES.get(nxt["ctype"]), call, i + 1, "int")
@@ -2495,6 +3336,88 @@ def _bind_call(
                     pairs.append((i, ln, False))
                 i += 2
                 continue
+            if (
+                _is_buf_len_ptr_pair(params, i, formals)
+                and nxt is not None
+                and (i + 1) not in shared
+                and (roles is None or roles[i + 1] != "trusted_scalar")
+            ):
+                nonconst_lp_in = not is_input and _is_nonconst_input_buf(
+                    name, params, i, formals, api, role=role, entry_trust=entry_trust, is_len_ptr=True
+                )
+                if is_input or nonconst_lp_in:
+                    buf = size or case.spare
+                    lpt = str(nxt.get("pointee") or "int")
+                    ln = f"c{call}a{i + 1}"
+                    if size is None and case.rest is None:
+                        case.decls.append(f"{lpt} {case.declare(ln)} = 0;")
+                        case.rest = {"call": call, "param": i, "kind": "bytes"}
+                        if name in api.heap_buffer_fns and not is_input:
+                            case.decls.append(f"unsigned char *{case.declare(v)} = (unsigned char *)calloc(1, {buf}U);")
+                            guards.append(f"{v} != 0")
+                            after.append(f"free({v});")
+                            cap = _len_cap_expr(lpt, f"{buf}U")
+                            case.post.append(
+                                f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; "
+                                f"if (rest_n > {cap}) {{ rest_n = {cap}; }} "
+                                f"if ({v} != 0 && rest_n > 0) {{ memcpy({v}, {FUZZ_COPY}, rest_n); }} "
+                                f"{ln} = ({lpt})rest_n; }}"
+                            )
+                            case.note(
+                                call,
+                                i,
+                                "writable heap capacity input buffer with pointer-to-length: copied from the rest of the input",
+                            )
+                            args.append(f"({p['type']}){v}")
+                        else:
+                            case.post.append(_rest_len_post(ln, lpt))
+                            case.note(
+                                call,
+                                i,
+                                "writable input buffer with pointer-to-length: the rest of the input (exact bounds)",
+                            )
+                            args.append(f"({p['type']})(fuzz_buf + fuzz_off)")
+                        args.append(f"({nxt['type']})&{ln}")
+                        pairs.append((i, ln, True))
+                    elif size is None and _can_copy_sequence_rest(case, call):
+                        _bind_secondary_rest_buf(
+                            case,
+                            call,
+                            i,
+                            v,
+                            ln,
+                            lpt,
+                            heap_capacity=(name in api.heap_buffer_fns and not is_input),
+                            guards=guards,
+                            after=after,
+                        )
+                        args.append(f"({p['type']}){v}")
+                        args.append(f"({nxt['type']})&{ln}")
+                        pairs.append((i, ln, True))
+                    else:
+                        heap_buf = name in api.heap_buffer_fns and not is_input
+                        if heap_buf:
+                            case.decls.append(f"unsigned char *{case.declare(v)} = (unsigned char *)calloc(1, {buf}U);")
+                            guards.append(f"{v} != 0")
+                            after.append(f"free({v});")
+                            if size:
+                                case.decls.append(
+                                    f"if ({v} != 0 && fuzz_len >= fuzz_off + {size}U) {{ "
+                                    f"memcpy({v}, {FUZZ_COPY}, {size}U); fuzz_off += {size}U; }}"
+                                )
+                                case.slots.append({"call": call, "param": i, "size": size, "kind": "bytes"})
+                        else:
+                            case.decls.append(_byte_buffer(_storage(size), case.declare(v), buf))
+                            if size:
+                                case.slot(v, size, call, i, "bytes", addr=False)
+                        case.decls.append(f"{lpt} {case.declare(ln)}; memset(&{ln}, 0, sizeof({ln}));")
+                        case.slot(ln, SCALAR_BYTES.get(lpt), call, i + 1, "int")
+                        case.decls.append(f"if ((unsigned long long){ln} > {buf}ULL) {{ {ln} = ({lpt}){buf}; }}")
+                        args.append(f"({p['type']}){v}")
+                        args.append(f"({nxt['type']})&{ln}")
+                        pairs.append((i, ln, False))
+                    i += 2
+                    continue
             if (
                 charlike
                 and size is None
@@ -2536,8 +3459,9 @@ def _bind_call(
                 elif size is None and is_input and pointee in ("char", "signed char") and case.rest is None:
                     case.rest = {"call": call, "param": i, "kind": "string"}
                     case.post.append(
-                        f"{{ size_t rest_n = fuzz_len - fuzz_off; if (rest_n > sizeof({v}) - 1) "
-                        f"{{ rest_n = sizeof({v}) - 1; }} memcpy({v}, {FUZZ_COPY}, rest_n); {v}[rest_n] = 0; }}"
+                        f"{{ size_t rest_n = (fuzz_len > fuzz_off) ? (fuzz_len - fuzz_off) : 0U; "
+                        f"if (rest_n > sizeof({v}) - 1) {{ rest_n = sizeof({v}) - 1; }} "
+                        f"if (rest_n > 0) {{ memcpy({v}, {FUZZ_COPY}, rest_n); }} {v}[rest_n] = 0; }}"
                     )
                 bare.append(f"(sizeof({v}) / sizeof({v}[0]))")
                 args.append(f"({p['type']}){v}")
@@ -2574,6 +3498,10 @@ def _bind_call(
                     _fill_fields(case, call, i, f"{v}[0]", lay, 0)
                 elif api.trust_schema and not is_input and lay is not None and lay.get("what") == "struct":
                     _init_bsd_queues(case, f"{v}[0]", lay)
+                elif _owned_out_param(name, params, formals, i, api):
+                    # Rule F: a heap object the call hands to its caller through `char **`.
+                    owned_outs.append(f"{v}[0]")
+                    case.note(call, i, "heap output the caller owns: freed after the call and its object's release")
                 if not _is_record(pointee):
                     bare.append(f"(sizeof({v}) / sizeof({v}[0]))")
                 args.append(f"({p['type']}){v}")
@@ -2606,26 +3534,55 @@ def _bind_call(
                 bare.append(f"(sizeof({v}) / sizeof({v}[0]))")
                 args.append(f"({p['type']}){v}")
             else:
-                case.decls.append(f"{elem} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
-                if is_input and pointee == "_Bool":
-                    case.bool_slot(v, call, i, "pointee")
-                elif is_input and raw_ok:
-                    case.slot(v, SCALAR_BYTES.get(pointee) or (lay or {}).get("size"), call, i, "pointee")
-                elif is_input and lay is not None and lay.get("what") == "struct":
-                    _fill_fields(case, call, i, v, lay, 0)
-                elif api.trust_schema and not is_input and lay is not None and lay.get("what") == "struct":
-                    _init_bsd_queues(case, v, lay)
+                pt_keys = (
+                    {_spelled(pointee), _spelled(elem), _spelled(api.anon_tags.get(pointee, ""))} - {""}
+                    if _is_record(pointee) and not is_input
+                    else set()
+                )
+                if allow_init and case.ncalls == 1 and pt_keys and (pt_keys & api.global_freed_ptrs.get(name, set())):
+                    case.decls.append(f"{elem} *{case.declare(v)} = ({elem} *)calloc(1, sizeof({elem}));")
+                    if api.trust_schema and lay is not None and lay.get("what") == "struct":
+                        n_before = len(case.decls)
+                        _init_bsd_queues(case, f"(*{v})", lay)
+                        if len(case.decls) > n_before:
+                            q_inits = case.decls[n_before:]
+                            del case.decls[n_before:]
+                            case.decls.append(f"if ({v} != 0) {{ {' '.join(q_inits)} }}")
+                    guards.append(f"{v} != 0")
+                    global_heap_vars.append(v)
+                    case.note(
+                        call,
+                        i,
+                        f"heap-allocated with calloc: stored in a global pointer released by "
+                        f"{api.global_teardown.get(name, 'teardown')}",
+                    )
+                    args.append(v)
                 elif (
-                    not is_input
-                    and pointee in ("char *", "void *", "unsigned char *")
-                    and i not in (api.qual_ptrs.get(name) or {})
-                    and set(_words(name)) & _OWNED_OUT_WORDS
-                    and name in api.allocating
+                    allow_init
+                    and case.ncalls == 1
+                    and pt_keys
+                    and (pt_keys & api.global_retained_ptrs.get(name, set()))
                 ):
-                    # Rule F: a heap object the call hands to its caller through `char **`.
-                    owned_outs.append(v)
-                    case.note(call, i, "heap output the caller owns: freed after the call and its object's release")
-                args.append(f"&{v}")
+                    case.decls.append(f"static {elem} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
+                    if api.trust_schema and lay is not None and lay.get("what") == "struct":
+                        _init_bsd_queues(case, v, lay)
+                    case.note(call, i, "static storage: pointer may be retained in a global variable")
+                    args.append(f"&{v}")
+                else:
+                    case.decls.append(f"{elem} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
+                    if is_input and pointee == "_Bool":
+                        case.bool_slot(v, call, i, "pointee")
+                    elif is_input and raw_ok:
+                        case.slot(v, SCALAR_BYTES.get(pointee) or (lay or {}).get("size"), call, i, "pointee")
+                    elif is_input and lay is not None and lay.get("what") == "struct":
+                        _fill_fields(case, call, i, v, lay, 0)
+                    elif api.trust_schema and not is_input and lay is not None and lay.get("what") == "struct":
+                        _init_bsd_queues(case, v, lay)
+                    elif _owned_out_param(name, params, formals, i, api):
+                        # Rule F: a heap object the call hands to its caller through `char **`.
+                        owned_outs.append(v)
+                        case.note(call, i, "heap output the caller owns: freed after the call and its object's release")
+                    args.append(f"&{v}")
             i += 1
             continue
         if p["kind"] == "struct":
@@ -2666,6 +3623,23 @@ def _bind_call(
                 args.append(v)
                 i += 1
                 continue
+            if api.trust_schema and role == "caller_storage":
+                # S2 caller-storage shape (a): trusted by-value writable buffer struct (`{ptr, len}` / `{len, ptr}`).
+                buf_fields = _writable_buffer_struct_fields(api.structs.get(ctype))
+                if buf_fields is not None:
+                    pf, lf = buf_fields
+                    buf_var = case.declare(f"{v}_buf")
+                    case.decls.append(_byte_buffer("static ", buf_var, case.spare))
+                    case.decls.append(f"{ctype} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
+                    case.decls.append(
+                        f"{v}.{pf['name']} = (void *){buf_var}; {v}.{lf['name']} = ({lf['ctype']})sizeof({buf_var});"
+                    )
+                    case.note(call, i, CALLER_STORAGE_NOTE)
+                    args.append(v)
+                    i += 1
+                    continue
+                pname = _name(formals, i) or f"param{i}"
+                raise _AutoExempt(TRUSTED_PARAM_NO_INSTANCE_FMT.format(name=pname))
             if role == "trusted":
                 pname = _name(formals, i) or f"param{i}"
                 raise _AutoExempt(TRUSTED_PARAM_NO_INSTANCE_FMT.format(name=pname))
@@ -2698,16 +3672,25 @@ def _bind_call(
     made = case.api.returns.get(name) if allow_init else None
     made_struct = _made_struct(name, rec, params, api) if allow_init else None
     produced = _produced_struct(name, rec, params, api) if allow_init and made_struct is None else None
+    sel = case.probe_selector
+    probe_ret = case.probe_telemetry and record_ret
+    rk = _probe_ret_kind(rec) if probe_ret else "void"
     if made is not None and made in case.api.dtors:
         # The call under test makes a handle: release it, or every run of the case leaks one.
         r = f"c{call}r"
-        own = f"{{ {made} {r} = {name}({', '.join(args)}); {_handle_release(api, made, r)} }}"
+        probe_stmt = (
+            f" FRAMAC_PROBE_RET_PTR({sel}, (const void *)({r}));"
+            if rk == "ptr"
+            else (f" FRAMAC_PROBE_RET_I64({sel}, (int64_t)({r}));" if rk == "i64" else "")
+        )
+        own = f"{{ {made} {r} = {name}({', '.join(args)});{probe_stmt} {_handle_release(api, made, r)} }}"
     elif made_struct is not None:
         # The call under test makes a struct object its caller frees (libmodbus's modbus_mapping_new*).
         r = f"c{call}r"
         freer = api.struct_freers[made_struct]
         made_c = _anon_record_spelling(api, made_struct)
-        own = f"{{ {made_c} * {r} = {name}({', '.join(args)}); if ({r} != 0) {{ (void){freer}({r}); }} }}"
+        probe_stmt = f" FRAMAC_PROBE_RET_PTR({sel}, (const void *)({r}));" if probe_ret else ""
+        own = f"{{ {made_c} * {r} = {name}({', '.join(args)});{probe_stmt} if ({r} != 0) {{ (void){freer}({r}); }} }}"
         case.notes.append(f"call {call} result: a {made_struct} the caller owns, released with {freer}")
     elif produced is not None:
         # Rule G: the object a producer returns is freed by the destructor that takes its tables
@@ -2715,20 +3698,33 @@ def _bind_call(
         r = f"c{call}r"
         made_c = _anon_record_spelling(api, produced)
         release = _owner_release(case, call, produced, r)
-        own = f"{{ {made_c} * {r} = {name}({', '.join(args)}); if ({r} != 0) {{ {release} }} }}"
+        probe_stmt = f" FRAMAC_PROBE_RET_PTR({sel}, (const void *)({r}));" if probe_ret else ""
+        own = f"{{ {made_c} * {r} = {name}({', '.join(args)});{probe_stmt} if ({r} != 0) {{ {release} }} }}"
         case.notes.append(f"call {call} result: a {produced} the caller owns, released with {api.owners[produced]}")
     elif realloc_old is not None:
         # Rule E: the result is freed; on failure (a new size of at least 1) the old pointer still is the caller's.
         r = f"c{call}r"
+        probe_stmt = f" FRAMAC_PROBE_RET_PTR({sel}, (const void *)({r}));" if probe_ret else ""
+        realloc_fail = f" else {{ FRAMAC_PROBE_INIT_FAIL({sel}); }}" if probe_ret else ""
         own = (
-            f"if ({realloc_old} != 0) {{ void *{r} = (void *){name}({', '.join(args)}); "
-            f"if ({r} != 0) {{ free({r}); }} else {{ free({realloc_old}); }} }}"
+            f"if ({realloc_old} != 0) {{ void *{r} = (void *){name}({', '.join(args)});{probe_stmt} "
+            f"if ({r} != 0) {{ free({r}); }} else {{ free({realloc_old}); }} }}{realloc_fail}"
         )
-    elif allow_init and _owned_result(name, rec, api):
+    elif allow_init and _owned_result(name, rec, params, formals, api):
         # Rule F: a heap result the caller owns, freed, or every run of the case leaks it.
         r = f"c{call}r"
-        own = f"{{ void *{r} = (void *){name}({', '.join(args)}); free({r}); }}"
+        probe_stmt = f" FRAMAC_PROBE_RET_PTR({sel}, (const void *)({r}));" if probe_ret else ""
+        own = f"{{ void *{r} = (void *){name}({', '.join(args)});{probe_stmt} free({r}); }}"
         case.notes.append(f"call {call} result: a heap object the caller owns, freed after the call")
+    elif rk == "ptr":
+        r = f"c{call}pr"
+        own = (
+            f"{{ const void *{r} = (const void *)({name}({', '.join(args)})); "
+            f"FRAMAC_PROBE_RET_PTR({sel}, {r}); (void){r}; }}"
+        )
+    elif rk == "i64":
+        r = f"c{call}pr"
+        own = f"{{ int64_t {r} = (int64_t)({name}({', '.join(args)})); FRAMAC_PROBE_RET_I64({sel}, {r}); (void){r}; }}"
     else:
         own = f"(void){name}({', '.join(args)});"
     if allow_init:
@@ -2736,11 +3732,33 @@ def _bind_call(
         # Those of an initializer or a constructor run first wait for the call under test's.
         after += [*(f"free({v});" for v in owned_outs), *case.owned_frees]
         case.owned_frees = []
+        has_nonconst_record_ptr = any(
+            p["kind"] == "ptr" and _is_record(str(p.get("pointee") or "")) and not _is_input(formals, k)
+            for k, p in enumerate(params)
+        )
+        if (
+            case.ncalls == 1
+            and name in api.global_teardown
+            and (not has_nonconst_record_ptr or name in api.global_types_known)
+        ):
+            gtd = api.global_teardown[name]
+            if global_heap_vars:
+                own = f"{own} (void){gtd}();"
+            else:
+                after.append(f"(void){gtd}();")
+            case.notes.append(f"call {call}: global state reset after setup with {gtd}")
     else:
         case.owned_frees += [f"free({v});" for v in owned_outs]
     if guards:
-        # Only on handles an out-parameter constructor built: one that failed wrote nothing.
-        own = f"if ({' && '.join(guards)}) {{ {own} }}"
+        # Only on handles an out-parameter constructor built or calloc'd global-pointer args:
+        # on partial allocation failure, free every heap-allocated global-pointer argument.
+        fail_parts: list[str] = [f"free({v});" for v in global_heap_vars]
+        if probe_ret:
+            fail_parts.append(f"FRAMAC_PROBE_INIT_FAIL({sel});")
+        if fail_parts:
+            own = f"if ({' && '.join(guards)}) {{ {own} }} else {{ {' '.join(fail_parts)} }}"
+        else:
+            own = f"if ({' && '.join(guards)}) {{ {own} }}"
     return " ".join([*before, own, *after])
 
 
@@ -2887,6 +3905,28 @@ def anon_record_tags(model_functions: dict, visible: set[str] | None) -> dict[st
     for tag, names in seen.items():
         if len({anon[n].get("id") for n in names}) == 1:
             out[tag] = min(names)
+    # Fallback for anonymous typedef structs/unions that appear only in undeclared functions (never
+    # in a declared header prototype): CIL names them `struct __anonstruct_<Typedef>_<digits>` /
+    # `union __anonunion_<Typedef>_<digits>`. Accept only when `<Typedef>` is an anonymous record
+    # of the same kind (`struct`/`union`) observed by the layout probe in the included headers.
+    if anon:
+        for rec in model_functions.values():
+            if not isinstance(rec, dict):
+                continue
+            sig = str(rec.get("signature") or "")
+            for m in _ANON_RECORD_RE.finditer(sig):
+                tag = " ".join(m.group(0).split())
+                if tag in out:
+                    continue
+                what = m.group(1)
+                prefix = f"__anon{what}_"
+                raw_name = tag.split()[-1]
+                if not raw_name.startswith(prefix):
+                    continue
+                tail = raw_name[len(prefix) :]
+                head, sep, digits = tail.rpartition("_")
+                if sep and digits.isdigit() and head in anon and anon[head].get("what") == what:
+                    out[tag] = head
     return out
 
 
@@ -2943,12 +3983,13 @@ def single_case(
     entry_trust: _EntryTrust | None = None,
     schema_bindings: dict[int, tuple[str, bool]] | None = None,
     builder_schema: dict[int, dict[str, Any]] | None = None,
+    probe_telemetry: bool | None = None,
 ) -> tuple[str | None, dict | None, str | None]:
     """(statements, layout, why not) of the case that calls one API function."""
     params, why = plan_params(str(model_rec.get("signature") or ""), model_rec.get("formals"))
     if params is None:
         return None, None, why
-    case = _Case(spare, api, calls=1)
+    case = _Case(spare, api, calls=1, probe_telemetry=probe_telemetry)
     try:
         call = _bind_call(
             case,
@@ -2960,6 +4001,7 @@ def single_case(
             entry_trust=entry_trust,
             schema_bindings=schema_bindings,
             builder_schema=builder_schema,
+            record_ret=True,
         )
     except _CaseError as e:
         return None, None, str(e)
@@ -3026,6 +4068,7 @@ def _single_cases_for_entry(
                 and not has_builder
                 and _table_type(api, p) is None
                 and not _is_nullable_allocator_param(pname, p)
+                and not _is_trusted_cstring(params, formals, model_rec, i, roles)
             ):
                 insts = _lookup_schema_instances(api, pointee, decl)
                 if not insts:
@@ -3043,6 +4086,7 @@ def _single_cases_for_entry(
                 builder_schema_opts[i] = (s_pointee, insts)
                 continue
             if role == "trusted" and not has_builder:
+                # Caller-storage buffer structs have role == "caller_storage" (backed by fixed harness array).
                 insts = _lookup_schema_instances(api, ctype, None)
                 if not insts:
                     return [], TRUSTED_PARAM_NO_INSTANCE_FMT.format(name=pname), True, set()
@@ -3051,7 +4095,9 @@ def _single_cases_for_entry(
     if not direct_schema_opts and not builder_schema_opts:
         case = _Case(spare, api, calls=1)
         try:
-            call_stmt = _bind_call(case, 0, name, params_raw, formals, model_rec, entry_trust=entry_trust)
+            call_stmt = _bind_call(
+                case, 0, name, params_raw, formals, model_rec, entry_trust=entry_trust, record_ret=True
+            )
         except _AutoExempt as exc:
             return [], str(exc), True, set()
         except _CaseError as exc:
@@ -3108,6 +4154,7 @@ def _single_cases_for_entry(
                 entry_trust=entry_trust,
                 schema_bindings=sb,
                 builder_schema=bs,
+                record_ret=True,
             )
         except _AutoExempt as exc:
             last_err, last_exempt = str(exc), True
@@ -3222,7 +4269,7 @@ def variadic_case(
         }
         rec = {**model_rec, "param_sizes": sizes}
         literal = c_string_literal(fmt_bytes)
-        call = _bind_call(case, 0, name, params, formals, rec, {fmt_at: literal}, extra_args=extra)
+        call = _bind_call(case, 0, name, params, formals, rec, {fmt_at: literal}, extra_args=extra, record_ret=True)
     except _CaseError as e:
         return None, None, str(e)
     layout = case.layout(VARIADIC_KIND, [name])
@@ -3943,7 +4990,13 @@ def chains(trace: list[dict]) -> list[list[int]]:
     return [g for g in groups.values() if len(g) > 1]
 
 
-def _shared_size(trace: list[dict], chain: list[int], records: dict[str, dict], addr: str) -> int:
+def _shared_size(
+    trace: list[dict],
+    chain: list[int],
+    records: dict[str, dict],
+    addr: str,
+    api: ApiInfo | None = None,
+) -> int:
     """
     The size of a buffer shared by the calls of a chain: the largest the model gives any of its uses,
     0 (a spare buffer) when no use has one or a use is the lone output of a variable-length call. The
@@ -3951,7 +5004,8 @@ def _shared_size(trace: list[dict], chain: list[int], records: dict[str, dict], 
     """
     sizes: list[int] = []
     for j in chain:
-        rec = records.get(trace[j]["fn"]) or {}
+        fn = trace[j]["fn"]
+        rec = records.get(fn) or (api.records.get(fn) if api is not None and api.trust_schema else None) or {}
         params, _ = plan_params(str(rec.get("signature") or ""), rec.get("formals"))
         formals = list(rec.get("formals") or [])
         for i_s, a in (trace[j].get("addrs") or {}).items():
@@ -3969,30 +5023,641 @@ def _shared_size(trace: list[dict], chain: list[int], records: dict[str, dict], 
     return max(sizes, default=0)
 
 
+def _is_global_teardown_name(name: str) -> bool:
+    return bool(set(_words(name)) & _GLOBAL_TEARDOWN_WORDS)
+
+
+def _is_global_setup_name(name: str) -> bool:
+    return not _is_global_teardown_name(name) and bool(set(_words(name)) & _GLOBAL_SETUP_WORDS)
+
+
+def _is_global_init_name(name: str) -> bool:
+    return not _is_global_teardown_name(name) and bool(set(_words(name)) & _GLOBAL_INIT_WORDS)
+
+
+def _is_global_additive_name(name: str) -> bool:
+    """Whether a global setup function appends/registers a table entry rather than overwriting a singleton config."""
+    return not _is_global_teardown_name(name) and bool(set(_words(name)) & _GLOBAL_ADDITIVE_WORDS)
+
+
+def _setup_call_arg_key(call: Mapping[str, Any]) -> tuple[tuple[str, tuple[tuple[str, int, str], ...]], ...]:
+    """Canonical hashable key for a setup call's concrete recorded arguments."""
+    args = call.get("args")
+    if not isinstance(args, Mapping):
+        return ()
+    items: list[tuple[str, tuple[tuple[str, int, str], ...]]] = []
+    for k in sorted(args, key=lambda x: (0, int(x)) if str(x).isdigit() else (1, str(x))):
+        vals = args[k]
+        if not isinstance(vals, list):
+            continue
+        entries = tuple((str(e[0]), int(e[1]), str(e[2])) for e in vals if isinstance(e, list) and len(e) == 3)
+        if entries:
+            items.append((str(k), entries))
+    return tuple(items)
+
+
+def _global_teardowns(
+    callable_recs: Mapping[str, dict[str, Any]],
+    traces: Sequence[Sequence[Mapping[str, Any]]] | None,
+    trans_writes: Mapping[str, set[str]],
+) -> dict[str, str]:
+    """
+    Map each global-state setup function to the best trace-observed 0-arg global teardown function
+    writing overlapping globals (e.g. `Crypto_Config_MariaDB` / `Crypto_Init` -> `Crypto_Shutdown`).
+    Only considers teardowns actually observed in recorded traces and callable in the harness.
+    """
+    if not trans_writes or not traces:
+        return {}
+    td_freq: dict[str, int] = {}
+    for trace in traces:
+        for call in trace:
+            fn = call.get("fn")
+            if not isinstance(fn, str) or fn not in callable_recs:
+                continue
+            if not _is_global_teardown_name(fn) or not trans_writes.get(fn):
+                continue
+            rec = callable_recs[fn]
+            if path_parameter(rec):
+                continue
+            params, _ = plan_params(str(rec.get("signature") or ""), rec.get("formals"))
+            if params == []:
+                td_freq[fn] = td_freq.get(fn, 0) + 1
+    if not td_freq:
+        return {}
+    out: dict[str, str] = {}
+    for fn in sorted(callable_recs):
+        if not _is_global_setup_name(fn):
+            continue
+        sw = trans_writes.get(fn)
+        if not sw:
+            continue
+        cands = [td for td in td_freq if td != fn and (trans_writes.get(td, set()) & sw)]
+        if cands:
+            out[fn] = min(cands, key=lambda td: (-len(trans_writes[td] & sw), -td_freq[td], td))
+    return out
+
+
+def _single_record_pointee(ctype: str) -> str | None:
+    """For a single-level pointer-to-record type (`T *`, not `T **` / array / fn-ptr), return normalized `T`."""
+    s = _spelled(ctype)
+    if not s or "[" in s or "(" in s or s.count("*") != 1 or not s.endswith("*"):
+        return None
+    inner = _spelled(s[:-1])
+    if not inner:
+        return None
+    # Reject primitive/void pointers; accept named `struct`/`union` tags and record typedefs.
+    if inner in SCALAR_BYTES or inner in ("void", "char", "signed char", "unsigned char", "_Bool"):
+        return None
+    return inner
+
+
+def _freeing_global_teardowns(
+    callable_recs: Mapping[str, dict[str, Any]],
+    merged_globals: Mapping[str, dict[str, Any]],
+    trans_writes: Mapping[str, set[str]],
+    freeing: Collection[str],
+) -> dict[str, str]:
+    """
+    Fallback global teardown pairing when traces did not record a teardown: if a non-`const`
+    pointer-to-record global is written by both a setup function `fn` and a 0-arg callable teardown
+    `td` that reaches `free()`, pair `fn -> td` so `fn` heap-allocates the matching pointer argument
+    and releases it through `td()` instead of leaving a dangling stack pointer for `td()` to free.
+    """
+    if not merged_globals or not trans_writes or not freeing:
+        return {}
+    ptr_gnames: set[str] = set()
+    for gid, g in merged_globals.items():
+        if not isinstance(g, dict) or g.get("const") is True:
+            continue
+        gname = str(g.get("name") or gid.split("#")[-1])
+        if gname and any(_single_record_pointee(str(g.get(k) or "")) for k in ("type", "raw_type")):
+            ptr_gnames.add(gname)
+    if not ptr_gnames:
+        return {}
+    freeing_set = set(freeing)
+    zero_arg_tds: list[str] = []
+    for td, rec in sorted(callable_recs.items()):
+        if td not in freeing_set or not _is_global_teardown_name(td):
+            continue
+        if not (trans_writes.get(td, set()) & ptr_gnames) or path_parameter(rec):
+            continue
+        params, _ = plan_params(str(rec.get("signature") or ""), rec.get("formals"))
+        if params == []:
+            zero_arg_tds.append(td)
+    if not zero_arg_tds:
+        return {}
+    out: dict[str, str] = {}
+    for fn in sorted(callable_recs):
+        if _is_global_teardown_name(fn):
+            continue
+        sw = trans_writes.get(fn, set()) & ptr_gnames
+        if not sw:
+            continue
+        cands = [td for td in zero_arg_tds if td != fn and (trans_writes.get(td, set()) & sw)]
+        if cands:
+            out[fn] = min(cands, key=lambda td: (-len(trans_writes[td] & sw), td))
+    return out
+
+
+def _global_pointer_ownership(
+    merged_globals: Mapping[str, dict[str, Any]],
+    trans_writes: Mapping[str, set[str]],
+    global_td: Mapping[str, str],
+    freeing: Collection[str],
+    anon_tags: Mapping[str, str] | None = None,
+) -> tuple[dict[str, set[str]], dict[str, set[str]], set[str]]:
+    """
+    Classify global pointer ownership for functions that write non-`const` global variables:
+      - `freed_ptrs[fn]`: record pointee types of non-`const` pointer globals written by `fn` AND
+        written by its global teardown `gtd = global_td[fn]` where `gtd in freeing`. Single cases
+        allocate matching non-`const` record-pointer arguments with `calloc` so `gtd()` frees valid
+        heap memory rather than a stack object (preventing both bad-free and cross-input
+        stack-use-after-scope).
+      - `retained_ptrs[fn]`: record pointee types of non-`const` pointer globals written by `fn`
+        that are NOT cleared by `gtd` and NOT written by any freeing function; single cases use
+        `static` storage so a stored pointer never dangles past function return.
+      - `types_known`: functions in `global_td` for which `merged_globals` provides global variable
+        type metadata, making single-case global teardown safe even with non-`const` record pointer
+        parameters (because every retained freed pointer has been heap-allocated).
+    """
+    if not merged_globals or not trans_writes:
+        return {}, {}, set()
+    typedef_to_tags: dict[str, list[str]] = {}
+    for tag, tdef in (anon_tags or {}).items():
+        typedef_to_tags.setdefault(_spelled(tdef), []).append(_spelled(tag))
+    all_global_names: set[str] = set()
+    ptr_globals: dict[str, set[str]] = {}
+    for gid, g in merged_globals.items():
+        if not isinstance(g, dict):
+            continue
+        gname = str(g.get("name") or gid.split("#")[-1])
+        if not gname:
+            continue
+        all_global_names.add(gname)
+        if g.get("const") is True:
+            continue
+        keys: set[str] = set()
+        for raw_t in (str(g.get("type") or ""), str(g.get("raw_type") or "")):
+            pt = _single_record_pointee(raw_t)
+            if not pt:
+                continue
+            keys.add(pt)
+            if pt in (anon_tags or {}):
+                keys.add(_spelled((anon_tags or {})[pt]))
+            for tag in typedef_to_tags.get(pt, ()):
+                keys.add(tag)
+        if keys:
+            ptr_globals.setdefault(gname, set()).update(keys)
+    freeing_set = set(freeing)
+    globals_written_by_freer: set[str] = set()
+    for ffn, gset in trans_writes.items():
+        if ffn in freeing_set:
+            globals_written_by_freer.update(gset)
+    freed_ptrs: dict[str, set[str]] = {}
+    retained_ptrs: dict[str, set[str]] = {}
+    types_known: set[str] = set()
+    for fn, written in trans_writes.items():
+        if not written:
+            continue
+        gtd = global_td.get(fn)
+        if gtd is not None and (written & all_global_names):
+            types_known.add(fn)
+        td_writes = trans_writes.get(gtd, set()) if gtd else set()
+        for gname in written:
+            pt_types = ptr_globals.get(gname)
+            if not pt_types:
+                continue
+            if gtd is not None and gname in td_writes and gtd in freeing_set:
+                freed_ptrs.setdefault(fn, set()).update(pt_types)
+            elif gtd is not None and gname in td_writes:
+                # Teardown clears the global before the case returns without calling free(): stack is safe.
+                continue
+            elif gname not in globals_written_by_freer:
+                retained_ptrs.setdefault(fn, set()).update(pt_types)
+    return freed_ptrs, retained_ptrs, types_known
+
+
+def _global_state_flow(model_functions: Mapping[str, Any]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """
+    Per function name in the Phase 0 model, the global variable names it transitively writes
+    (`writes.globals`) and references (`global_refs` union `writes.globals`) across its call graph.
+    Returns `({}, {})` when no function in the model records global writes.
+    """
+    direct_writes: dict[str, set[str]] = {}
+    direct_refs: dict[str, set[str]] = {}
+    has_writes = False
+    for rec in model_functions.values():
+        if not isinstance(rec, dict) or not isinstance(rec.get("name"), str):
+            continue
+        name = rec["name"]
+        writes_obj = rec.get("writes")
+        wg = {
+            str(g)
+            for g in ((writes_obj.get("globals") if isinstance(writes_obj, dict) else None) or [])
+            if isinstance(g, str) and g
+        }
+        if wg:
+            has_writes = True
+        gr = {str(g).split("#")[-1] for g in (rec.get("global_refs") or []) if isinstance(g, str) and g}
+        direct_writes.setdefault(name, set()).update(wg)
+        direct_refs.setdefault(name, set()).update(gr | wg)
+    if not has_writes:
+        return {}, {}
+    callees = _callee_names(dict(model_functions))
+    trans_writes: dict[str, set[str]] = {}
+    trans_refs: dict[str, set[str]] = {}
+    for name in sorted(direct_refs):
+        reached = {name} | _reach(callees, name)
+        tw: set[str] = set()
+        tr: set[str] = set()
+        for fn in reached:
+            tw.update(direct_writes.get(fn, ()))
+            tr.update(direct_refs.get(fn, ()))
+        trans_writes[name] = tw
+        trans_refs[name] = tr
+    return trans_writes, trans_refs
+
+
+def _recorded_arg_bytes(call: Mapping[str, Any], idx: int, kind: str) -> bytes | None:
+    """Recorded bytes of argument `idx` with record kind `kind` at offset 0, or None."""
+    args = call.get("args")
+    if not isinstance(args, dict):
+        return None
+    vals = args.get(str(idx))
+    if not isinstance(vals, list):
+        return None
+    for val in vals:
+        if isinstance(val, list) and len(val) == 3 and val[0] == kind and val[1] == 0:
+            try:
+                return bytes.fromhex(str(val[2]))
+            except ValueError:
+                return None
+    return None
+
+
+def _is_pointer_free_setup_struct(ctype: str, raw: bytes | None, api: ApiInfo | None) -> bool:
+    """
+    Whether a struct/union type `ctype` is proven pointer-free by clang's AST (either via a full
+    layout in `api.structs` matching `len(raw)` or via `api.pointer_free_records` for packed or
+    bit-field records whose exact `sizeof` is checked at C compile time).
+    """
+    if not raw or api is None:
+        return False
+    lay = api.structs.get(ctype)
+    if lay is not None:
+        return not lay.get("pointers") and int(lay.get("size") or 0) == len(raw)
+    return ctype in api.pointer_free_records
+
+
+def _can_bind_recorded_setup_call(call: Mapping[str, Any], params: list[dict[str, Any]], api: ApiInfo | None) -> bool:
+    """
+    Whether a global-state setup/teardown call has zero pointer parameters and every parameter can
+    be materialized concretely from its recorded trace arguments (never reading fuzz bytes).
+    """
+    for i, p in enumerate(params):
+        kind = p.get("kind")
+        if kind == "int":
+            raw = _recorded_arg_bytes(call, i, "i")
+            if raw is None or not 0 < len(raw) <= 8:
+                return False
+        elif kind == "float":
+            raw = _recorded_arg_bytes(call, i, "f")
+            if raw is None or len(raw) not in (4, 8):
+                return False
+            fmt = "<f" if len(raw) == 4 else "<d"
+            if not math.isfinite(struct.unpack(fmt, raw)[0]):
+                return False
+        elif kind == "struct":
+            raw = _recorded_arg_bytes(call, i, "t")
+            if not _is_pointer_free_setup_struct(str(p.get("ctype") or ""), raw, api):
+                return False
+        else:
+            return False
+    return True
+
+
+def _bind_recorded_setup_call(
+    case: _Case,
+    call_pos: int,
+    name: str,
+    params: list[dict[str, Any]],
+    call: Mapping[str, Any],
+) -> str:
+    """
+    Emit a global-state setup or teardown call bound strictly to the concrete values recorded in
+    the target's test traces: zero fuzz slots are consumed and `case.rest` stays free for the
+    target entry point.
+    """
+    params = _respell_anon_records(case.api, _respell_enum_pointers(case.api, name, params))
+    params = _respell_qualified_pointers(case.api, name, params)
+    args: list[str] = []
+    for i, p in enumerate(params):
+        kind = p.get("kind")
+        ctype = str(p["ctype"])
+        v = f"c{call_pos}a{i}"
+        if kind == "int":
+            raw = _recorded_arg_bytes(call, i, "i")
+            if raw is None or not 0 < len(raw) <= 8:
+                raise _CaseError(f"{name}: missing recorded scalar for setup parameter {i}")
+            val = int.from_bytes(raw, "little")
+            if ctype == "_Bool":
+                args.append(f"((_Bool){1 if val else 0})")
+            else:
+                signed = not (ctype.startswith(("unsigned", "enum", "_Bool")) or ctype in ("char", "size_t", "uint8_t"))
+                if signed and val >= 1 << (8 * len(raw) - 1):
+                    val -= 1 << (8 * len(raw))
+                lit = f"{val}LL" if val < 0 else f"{val}ULL"
+                args.append(f"(({ctype}){lit})")
+            case.note(call_pos, i, "global setup call: recorded scalar value from seed traces; not read from input")
+        elif kind == "float":
+            raw = _recorded_arg_bytes(call, i, "f")
+            if raw is None or len(raw) not in (4, 8):
+                raise _CaseError(f"{name}: missing recorded float for setup parameter {i}")
+            fmt = "<f" if len(raw) == 4 else "<d"
+            if not math.isfinite(struct.unpack(fmt, raw)[0]):
+                raise _CaseError(f"{name}: non-finite recorded float for setup parameter {i}")
+            rec_var = case.declare(f"{v}_rec")
+            hex_bytes = ", ".join(f"0x{b:02x}" for b in raw)
+            case.decls.append(f"static const unsigned char {rec_var}[{len(raw)}] = {{ {hex_bytes} }};")
+            case.decls.append(f"{ctype} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
+            case.decls.append(f"if (sizeof({v}) == {len(raw)}U) {{ memcpy(&{v}, {rec_var}, {len(raw)}U); }}")
+            args.append(v)
+            case.note(call_pos, i, "global setup call: recorded float value from seed traces; not read from input")
+        elif kind == "struct":
+            raw = _recorded_arg_bytes(call, i, "t")
+            if raw is None or not _is_pointer_free_setup_struct(ctype, raw, case.api):
+                raise _CaseError(f"{name}: cannot concretely bind setup struct parameter {i} ({ctype})")
+            rec_var = case.declare(f"{v}_rec")
+            hex_bytes = ", ".join(f"0x{b:02x}" for b in raw)
+            case.decls.append(f"static const unsigned char {rec_var}[{len(raw)}] = {{ {hex_bytes} }};")
+            case.decls.append(f"{ctype} {case.declare(v)}; memset(&{v}, 0, sizeof({v}));")
+            case.decls.append(
+                f"if (sizeof({v}) == sizeof({rec_var})) {{ memcpy(&{v}, {rec_var}, sizeof({rec_var})); }}"
+            )
+            args.append(v)
+            case.note(call_pos, i, "global setup call: recorded struct bytes from seed traces; not read from input")
+        else:
+            raise _CaseError(f"{name}: setup parameter {i} has unsupported kind {kind!r}")
+    return f"(void){name}({', '.join(args)});"
+
+
+def _global_setup_prefix(
+    trace: list[dict],
+    target_indices: list[int],
+    records: Mapping[str, dict],
+    api: ApiInfo,
+    trans_writes: Mapping[str, set[str]],
+    trans_refs: Mapping[str, set[str]],
+) -> tuple[list[int], int | None]:
+    """
+    Backward-closed global-state setup calls preceding `target_indices` in `trace` (after the most
+    recent teardown) whose transitively written globals feed `target_indices` (directly or through
+    later setup calls such as `Crypto_Init`), plus an optional 0-arg trailing teardown call that
+    resets those globals. Returns `([], None)` when no global setup applies.
+    """
+    if not target_indices or not trans_writes:
+        return [], None
+    first, last = target_indices[0], target_indices[-1]
+    needed: set[str] = set()
+    for idx in target_indices:
+        needed.update(trans_refs.get(str(trace[idx]["fn"]), ()))
+    if not needed:
+        return [], None
+    start = 0
+    for k in range(first - 1, -1, -1):
+        sfn = str(trace[k]["fn"])
+        if _is_global_teardown_name(sfn) and trans_writes.get(sfn):
+            start = k + 1
+            break
+    kept: list[int] = []
+    for k in range(first - 1, start - 1, -1):
+        sfn = str(trace[k]["fn"])
+        if not _is_global_setup_name(sfn):
+            continue
+        sw = trans_writes.get(sfn)
+        if not sw or not (sw & needed):
+            continue
+        srec = records.get(sfn) or api.records.get(sfn)
+        if not srec or path_parameter(srec):
+            continue
+        params, _ = plan_params(str(srec.get("signature") or ""), srec.get("formals"))
+        if params is None or not _can_bind_recorded_setup_call(trace[k], params, api):
+            continue
+        kept.append(k)
+        needed.update(trans_refs.get(sfn, ()))
+    if not kept:
+        return [], None
+    kept.reverse()
+    # A sliding trace window without a teardown between two test cases may include an earlier init
+    # before a fresh config+init block: keep only the final setup block leading into the last init.
+    init_pos = [idx for idx, k in enumerate(kept) if _is_global_init_name(str(trace[k]["fn"]))]
+    if len(init_pos) >= 2:
+        kept = kept[init_pos[-2] + 1 :]
+    # Deduplicate exact duplicate `(fn, args)` setup calls (keeping the first occurrence of additive
+    # table registrations and the last occurrence of overwriting setters) without collapsing distinct
+    # additive registrations (e.g. multiple GVCIDs for vcid 0, 1, 2, 3).
+    exact_keep: dict[tuple[str, Any], int] = {}
+    for k in kept:
+        sfn = str(trace[k]["fn"])
+        ekey = (sfn, _setup_call_arg_key(trace[k]))
+        if _is_global_additive_name(sfn):
+            exact_keep.setdefault(ekey, k)
+        else:
+            exact_keep[ekey] = k
+    kept = [k for k in kept if exact_keep[(str(trace[k]["fn"]), _setup_call_arg_key(trace[k]))] == k]
+    if len(kept) > GLOBAL_SETUP_MAX_PREFIX:
+        # Collapse repeated non-additive setters (keeping their last call) before capping.
+        last_non_add: dict[str, int] = {}
+        for k in kept:
+            sfn = str(trace[k]["fn"])
+            if not _is_global_additive_name(sfn):
+                last_non_add[sfn] = k
+        kept = [
+            k for k in kept if _is_global_additive_name(str(trace[k]["fn"])) or last_non_add[str(trace[k]["fn"])] == k
+        ]
+    if len(kept) > GLOBAL_SETUP_MAX_PREFIX:
+        # Preserve all non-additive calls (e.g. Config_CryptoLib, Config_TC, Init) plus the earliest
+        # distinct additive registrations up to the cap, never slicing off the initial configurator.
+        non_add = [k for k in kept if not _is_global_additive_name(str(trace[k]["fn"]))]
+        if len(non_add) >= GLOBAL_SETUP_MAX_PREFIX:
+            kept = non_add[-GLOBAL_SETUP_MAX_PREFIX:]
+        else:
+            budget = GLOBAL_SETUP_MAX_PREFIX - len(non_add)
+            add_list = [k for k in kept if _is_global_additive_name(str(trace[k]["fn"]))][:budget]
+            keep_set = set(non_add) | set(add_list)
+            kept = [k for k in kept if k in keep_set]
+    setup_writes: set[str] = set()
+    for k in kept:
+        setup_writes.update(trans_writes.get(str(trace[k]["fn"]), ()))
+    teardown: int | None = None
+    for k in range(last + 1, min(len(trace), last + 5)):
+        tfn = str(trace[k]["fn"])
+        if _is_global_setup_name(tfn):
+            break
+        if _is_global_teardown_name(tfn) and (trans_writes.get(tfn, set()) & setup_writes):
+            trec = records.get(tfn) or api.records.get(tfn)
+            if not trec or path_parameter(trec):
+                continue
+            tparams, _ = plan_params(str(trec.get("signature") or ""), trec.get("formals"))
+            if tparams == []:
+                teardown = k
+                break
+    return kept, teardown
+
+
+def _global_setup_plan(
+    filtered_traces: list[list[dict]],
+    records: Mapping[str, dict],
+    singles: Mapping[str, dict],
+    api: ApiInfo,
+    trans_writes: Mapping[str, set[str]],
+    trans_refs: Mapping[str, set[str]],
+) -> list[dict[str, Any]]:
+    """
+    Best recorded global-state setup (+ optional teardown) per distinct non-setup API entry point
+    in `records`, ranked to prefer complete setups with teardown, then most frequent concrete
+    configuration (function names + recorded arguments) and concise recorded setup, ordered with
+    input-reading entry points first.
+    """
+    if not trans_writes:
+        return []
+    freq: dict[tuple[str, tuple[str, ...], tuple[Any, ...], str | None], int] = {}
+    total_freq: dict[str, int] = {}
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    for trace in filtered_traces:
+        for j, call in enumerate(trace):
+            fn = str(call["fn"])
+            if fn not in records or _is_global_setup_name(fn) or _is_global_teardown_name(fn):
+                continue
+            prefix, td = _global_setup_prefix(trace, [j], records, api, trans_writes, trans_refs)
+            if not prefix:
+                continue
+            prefix_sig = tuple(str(trace[k]["fn"]) for k in prefix)
+            prefix_args_sig = tuple(_setup_call_arg_key(trace[k]) for k in prefix)
+            td_fn = str(trace[td]["fn"]) if td is not None else None
+            key = (fn, prefix_sig, prefix_args_sig, td_fn)
+            freq[key] = freq.get(key, 0) + 1
+            total_freq[fn] = total_freq.get(fn, 0) + 1
+            if freq[key] == 1:
+                prefix_writes: set[str] = set()
+                for k in prefix:
+                    prefix_writes.update(trans_writes.get(str(trace[k]["fn"]), ()))
+                coverage = len(prefix_writes & trans_refs.get(fn, set()))
+                candidates.setdefault(fn, []).append(
+                    {
+                        "fn": fn,
+                        "trace": trace,
+                        "prefix": prefix,
+                        "target": j,
+                        "teardown": td,
+                        "prefix_sig": prefix_sig,
+                        "prefix_args_sig": prefix_args_sig,
+                        "td_fn": td_fn,
+                        "coverage": coverage,
+                    }
+                )
+    chosen: list[dict[str, Any]] = []
+    for fn, items in candidates.items():
+        best = min(
+            items,
+            key=lambda it: (
+                0 if it["teardown"] is not None else 1,
+                -it["coverage"],
+                -freq[(fn, it["prefix_sig"], it["prefix_args_sig"], it["td_fn"])],
+                len(it["prefix"]),
+                it["prefix_sig"],
+                it["prefix_args_sig"],
+                it["td_fn"] or "",
+            ),
+        )
+        chosen.append(best)
+
+    def _reads_input(fn: str) -> bool:
+        lay = singles.get(fn)
+        return bool(lay and (lay.get("slots") or lay.get("rest")))
+
+    chosen.sort(
+        key=lambda it: (
+            0 if _reads_input(it["fn"]) else 1,
+            -it["coverage"],
+            -total_freq.get(it["fn"], 0),
+            it["fn"],
+        )
+    )
+    return chosen
+
+
 def sequence_case(
-    trace: list[dict], chain: list[int], records: dict[str, dict], spare: int, api: ApiInfo | None = None
+    trace: list[dict],
+    chain: list[int],
+    records: dict[str, dict],
+    spare: int,
+    api: ApiInfo | None = None,
+    trust: Mapping[str, _EntryTrust] | None = None,
+    setup_positions: Collection[int] | None = None,
+    trailing_teardown: str | None = None,
+    *,
+    probe_telemetry: bool | None = None,
 ) -> tuple[str | None, dict | None, str | None]:
     """
     The case that replays one chain of a trace: one buffer per shared address (the largest size the
     model or the trace gives it), passed to every call that used that address; every other argument
     as in a single case. The layout's slots name the trace call (`call`, its position in the chain).
     A shared struct object whose first use is not one of its initializers gets the initializer first.
+    `trust` gives each function's threat-model roles (by name), bound as in its single case: a trusted
+    string is its literal, and a trusted scalar takes one of the values the traces recorded there
+    (`_recorded_scalar_arg`), zero when none was. Under `FRAMAC_API_TRUST_SCHEMA`, optional
+    `no-attacker-data` configurator/setup calls absent from `records` may be resolved from
+    `api.records` (treating their non-shared parameters as trusted) as long as at least one call in
+    `chain` is a real entry point in `records`. Positions listed in `setup_positions` are global-state
+    setup or teardown calls bound strictly to their concrete recorded trace values (zero fuzz slots).
+    `trailing_teardown`, when given, appends a 0-arg global teardown call after the chain.
     """
     try:
-        return _sequence_case(trace, chain, records, spare, api)
+        return _sequence_case(
+            trace,
+            chain,
+            records,
+            spare,
+            api,
+            trust,
+            setup_positions,
+            trailing_teardown,
+            probe_telemetry=probe_telemetry,
+        )
     except _CaseError as e:
         return None, None, str(e)
 
 
 def _sequence_case(
-    trace: list[dict], chain: list[int], records: dict[str, dict], spare: int, api: ApiInfo | None
+    trace: list[dict],
+    chain: list[int],
+    records: dict[str, dict],
+    spare: int,
+    api: ApiInfo | None,
+    trust: Mapping[str, _EntryTrust] | None = None,
+    setup_positions: Collection[int] | None = None,
+    trailing_teardown: str | None = None,
+    *,
+    probe_telemetry: bool | None = None,
 ) -> tuple[str | None, dict | None, str | None]:
-    case = _Case(spare, api, calls=len(chain))
+    case = _Case(spare, api, calls=len(chain), probe_telemetry=probe_telemetry)
+    case.recorded_scalars = True
     buffers: dict[str, str] = {}
     calls: list[str] = []
     names: list[str] = []
+    setup_pos = set(setup_positions or ())
+    if not any(trace[k]["fn"] in records for pos, k in enumerate(chain) if pos not in setup_pos):
+        return None, None, "sequence has no API entry point"
+    last_entry_pos = max(
+        (pos for pos, k in enumerate(chain) if pos not in setup_pos and trace[k]["fn"] in records),
+        default=-1,
+    )
     seen_addr: dict[str, int] = {}
-    for call in (trace[k] for k in chain):
+    for pos, k in enumerate(chain):
+        if pos in setup_pos:
+            continue
+        call = trace[k]
         for addr in (call.get("addrs") or {}).values():
             if isinstance(addr, str) and addr not in ("0", "-"):
                 seen_addr[addr] = seen_addr.get(addr, 0) + 1
@@ -4001,11 +5666,20 @@ def _sequence_case(
         call = trace[k]
         name = call["fn"]
         rec = records.get(name)
+        is_configurator = False
         if rec is None:
-            return None, None, f"{name} is not an API function of this module"
+            if case.api.trust_schema and name in case.api.records:
+                rec = case.api.records[name]
+                is_configurator = True
+            else:
+                return None, None, f"{name} is not an API function of this module"
         params, why = plan_params(str(rec.get("signature") or ""), rec.get("formals"))
         if params is None:
             return None, None, f"{name}: {why}"
+        if pos in setup_pos:
+            calls.append(_bind_recorded_setup_call(case, pos, name, params, call))
+            names.append(name)
+            continue
         shared: dict[int, str] = {}
         before: list[str] = []
         for idx_s, addr in (call.get("addrs") or {}).items():
@@ -4020,7 +5694,7 @@ def _sequence_case(
                 continue
             if addr not in buffers:
                 var = f"s{len(buffers)}"
-                size = _shared_size(trace, chain, records, addr)
+                size = _shared_size(trace, chain, records, addr, case.api)
                 pointee = str(params[idx].get("pointee") or "")
                 is_record = _is_record(pointee)
                 lay = case.api.structs.get(pointee) if is_record else None
@@ -4033,21 +5707,51 @@ def _sequence_case(
                 # Filled from the input when its first use reads it, its size is known, and it holds
                 # no pointer.
                 raw_ok = not is_record or _raw_ok(lay)
-                if size and _is_input(list(rec.get("formals") or []), idx) and raw_ok:
+                if not is_configurator and size and _is_input(list(rec.get("formals") or []), idx) and raw_ok:
                     case.slot(var, size, pos, idx, "bytes", addr=False)
                 buffers[addr] = var
                 own_init = idx == 0 and name in case.api.candidates.get(pointee, set())
                 if pointee in case.api.inits and not own_init:
-                    before.append(_init_call(case, pointee, var, pos, idx))
+                    if case.api.trust_schema and case.api.inits[pointee] in case.api.byval_inits:
+                        # QCBOR run-1: `s1 = UsefulBuf_FromSZ(...)` assigned a struct to the byte array, and
+                        # the compile probe dropped the recorded encoder chain. Assign through the type.
+                        obj = _anon_record_spelling(case.api, pointee)
+                        before.append(_init_call(case, pointee, var, pos, idx, var=f"*({obj} *){var}"))
+                    else:
+                        before.append(_init_call(case, pointee, var, pos, idx))
                 elif not own_init and pointee in case.api.init_skip_notes:
                     for note_msg in case.api.init_skip_notes[pointee]:
                         case.note(pos, idx, note_msg)
             shared[idx] = buffers[addr]
-        calls.append(
-            " ".join([*before, _bind_call(case, pos, name, params, list(rec.get("formals") or []), rec, shared)])
+        if is_configurator:
+            # W2-C: optional no-attacker-data configurator call in a recorded chain — treat all
+            # non-shared parameters as trusted so caller-storage buffers get fixed harness arrays,
+            # trusted C-strings get literals, and trusted scalars take recorded values or zero.
+            et: _EntryTrust | None = _EntryTrust(input_role="entry", attacker_params=[])
+        else:
+            et = (trust or {}).get(name)
+        bound = _bind_call(
+            case,
+            pos,
+            name,
+            params,
+            list(rec.get("formals") or []),
+            rec,
+            shared,
+            entry_trust=et,
+            record_ret=(pos == last_entry_pos),
         )
+        calls.append(" ".join([*before, bound]))
         names.append(name)
-    return case.statements(calls), case.layout("sequence", names), None
+    if trailing_teardown and (not names or names[-1] != trailing_teardown):
+        calls.append(f"(void){trailing_teardown}();")
+        names.append(trailing_teardown)
+        case.notes.append(f"call {len(names) - 1}: global state reset after setup with {trailing_teardown}")
+    layout = case.layout("sequence", names)
+    first_non_setup = next((pos for pos in range(len(chain)) if pos not in setup_pos), len(chain))
+    if first_non_setup > 0:
+        layout["setup_calls"] = list(names[:first_non_setup])
+    return case.statements(calls), layout, None
 
 
 def lifecycle_methods(htype: str, records: dict[str, dict], api: ApiInfo) -> list[str]:
@@ -4141,11 +5845,12 @@ def _lifecycle_case(
         branches.append(f"if (fc_k == {k}U) {{ {' '.join([*sub.decls, *sub.post, call])} }}")
     closer = api.closers.get(htype)
     release = f"(void){closer}(fc_h); (void){dtor}(fc_h);" if closer else f"(void){dtor}(fc_h);"
+    init_fail_else = f" else {{ FRAMAC_PROBE_INIT_FAIL({case.probe_selector}); }}" if case.probe_telemetry else ""
     loop = (
         f"if (fc_h != 0) {{ for (unsigned int fc_i = 0; fc_i < {max_calls}U; fc_i++) {{ unsigned char fc_op = 0;"
         f" if (fuzz_len < fuzz_off + 1) {{ break; }} memcpy(&fc_op, {FUZZ_COPY}, 1); fuzz_off += 1;"
         f" unsigned int fc_k = (unsigned int)fc_op % {len(methods)}U; {' else '.join(branches)} }}"
-        f" {release} }}"
+        f" {release} }}{init_fail_else}"
     )
     layout = case.layout("lifecycle", [ctor, dtor])
     layout.update(handle=htype, methods=list(methods), max_calls=max_calls)
@@ -4154,10 +5859,344 @@ def _lifecycle_case(
     return case.statements([make, loop, *frees]), layout, None
 
 
+# --- stateful cases: the state an entry point needs before it does more than fail ------------------------
+#
+# QCBOR run-1 (2026-11-22): every single case calls its entry point once, right after the context's
+# initializer. `QCBOREncode_CloseAndSortMap` then closes a map nobody opened, and the `*InMapSZ`
+# accessors search a map nobody entered: both return an error on every input. A stateful case is a
+# `sequence` case that leads up to such an entry point: the context's initializer, the calls that set
+# up the state it needs, then the entry point.
+
+STATE_MAX_CASES = 96  # stateful cases per harness, after the recorded sequences and lifecycle cases
+STATE_MAX_PREFIX = 6  # calls before the entry point in a stateful case (its initializer not counted)
+STATE_FEED_CALLS = 4  # data calls a model-built case makes on a context whose initializer reads no data
+STATE_REACH_DEPTH = 8  # call-graph depth of `_reach`
+_OPENER_WORDS = frozenset({"open", "enter", "begin", "start", "push"})
+_CLOSER_WORDS = {"close": "open", "exit": "enter", "leave": "enter", "end": "begin", "stop": "start", "pop": "push"}
+_CANCEL_WORDS = frozenset({"cancel", "abort"})  # undo an opener: a closer without a paired name
+_SCOPE_WORDS = frozenset({"in", "from", "inside", "within"})
+
+
+def _scope_noun(words: list[str]) -> str | None:
+    """The noun of a scope an accessor works in (`get_int_in_map` -> `map`), or None."""
+    for k, w in enumerate(words[:-1]):
+        if w in _SCOPE_WORDS:
+            return words[k + 1]
+    return None
+
+
+def _closer_word(words: list[str]) -> str | None:
+    return next((w for w in words if w in _CLOSER_WORDS or w in _CANCEL_WORDS), None)
+
+
+def _is_opener(words: list[str]) -> bool:
+    return any(w in _OPENER_WORDS for w in words) and _closer_word(words) is None and _scope_noun(words) is None
+
+
+def _reach(callees: Mapping[str, set[str]], name: str, depth: int = STATE_REACH_DEPTH) -> set[str]:
+    """The functions `name` reaches through the model's direct call sites, within `depth` calls."""
+    seen: set[str] = set()
+    frontier = set(callees.get(name, ()))
+    for _ in range(depth):
+        frontier -= seen
+        if not frontier:
+            break
+        seen |= frontier
+        frontier = set().union(*(callees.get(f, set()) for f in frontier))
+    return seen
+
+
+def _context_type(rec: dict, api: ApiInfo) -> str | None:
+    """The struct a function works on through its first parameter, when an initializer sets it up."""
+    params, _ = plan_params(str(rec.get("signature") or ""), rec.get("formals"))
+    if not params or params[0]["kind"] != "ptr":
+        return None
+    pointee = str(params[0].get("pointee") or "")
+    return pointee if _is_record(pointee) and "*" not in pointee and pointee in api.inits else None
+
+
+def _input_of(layout: dict) -> tuple[bool, bool]:
+    """
+    Of a single case: (whether the entry point's own call reads the input, whether the initializer of
+    its context reads data, not only a size). An initializer or builder made for another argument of
+    the call (`inits[].for.param` other than 0) feeds the call's own input.
+    """
+    ctx_inits = {
+        int(i["call"])
+        for i in layout.get("inits") or []
+        if isinstance(i, dict) and (i.get("for") or {}).get("call") == 0 and (i.get("for") or {}).get("param") == 0
+    }
+    used = [*(layout.get("slots") or []), *([layout["rest"]] if layout.get("rest") else [])]
+    own = any(int(s.get("call", 0)) not in ctx_inits for s in used)
+    data = any(int(s.get("call", 0)) in ctx_inits and s.get("kind") not in ("int", "field_len") for s in used)
+    return own, data
+
+
+def _context_segments(traces: list[list[dict]] | None, init_names: set[str]) -> list[tuple[str, list[dict]]]:
+    """
+    The calls of the traces on one context object, with the initializer that set it up: from a call of
+    an initializer on an address (its first argument) to the next one on that address, the initializer
+    left out. Calls on an address no recorded initializer set up are in no segment.
+    """
+    out: list[tuple[str, list[dict]]] = []
+    for trace in traces or []:
+        open_seg: dict[str, list[dict]] = {}
+        for call in trace:
+            addr = (call.get("addrs") or {}).get("0")
+            if not isinstance(addr, str) or addr in ("0", "-"):
+                continue
+            if call.get("fn") in init_names:
+                open_seg[addr] = []
+                out.append((str(call["fn"]), open_seg[addr]))
+            elif addr in open_seg:
+                open_seg[addr].append(call)
+    return [(fn, s) for fn, s in out if s]
+
+
+def _compress_prefix(pre: list[dict]) -> list[dict]:
+    """
+    At most `STATE_MAX_PREFIX` of a recorded prefix: the openers still open when the entry point ran,
+    then the calls just before it, back to the last closer or the innermost of those openers.
+    """
+    if len(pre) <= STATE_MAX_PREFIX:
+        return pre
+    stack: list[int] = []
+    for k, c in enumerate(pre):
+        words = _words(str(c.get("fn")))
+        if _closer_word(words) is not None:
+            if stack:
+                stack.pop()
+        elif _is_opener(words):
+            stack.append(k)
+    keep = stack[-STATE_MAX_PREFIX:]
+    lo = keep[-1] if keep else -1
+    k = len(pre) - 1
+    while len(keep) < STATE_MAX_PREFIX and k > lo:
+        if _closer_word(_words(str(pre[k].get("fn")))) is not None:
+            break
+        keep.append(k)
+        k -= 1
+    return [pre[k] for k in sorted(set(keep))]
+
+
+def _best_opener(
+    cands: list[str], against: set[str], words: dict[str, list[str]], rank: dict[str, tuple[Any, ...]]
+) -> str:
+    """The opener sharing most words with `against` (open/close words aside), then the most recorded."""
+    plain = against - _OPENER_WORDS - set(_CLOSER_WORDS) - _CANCEL_WORDS
+    return min(cands, key=lambda o: (-len(plain & set(words[o])), *rank[o]))
+
+
+def stateful_prefixes(
+    records: dict[str, dict],
+    singles: dict[str, dict],
+    api: ApiInfo,
+    model_functions: dict,
+    traces: list[list[dict]] | None = None,
+    configurators: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    The entry points whose single case can only reach an error path on a fresh context, each with the
+    calls that set up the state it needs: [{entry, state, calls, why}], `calls` ending with the entry
+    point. `records` are the entry points with a single case (`singles`: name -> its layout); the
+    context of a function is the struct its first parameter points to, when an initializer sets it up.
+
+    Which entry points (each rule names the opener it needs, if any):
+      - a closer (`close`, `exit`, `end`, `leave`, `pop`, `cancel`, ...): the opener of the same name
+        with the opening word (`close_nesting` -> `open_nesting`), its own or a direct callee's, else
+        the opener sharing most words with it;
+      - an accessor of a scope (`get_int_in_map`, `enter_array_from_map`): an opener whose name has the
+        scope's noun (`enter_bounded_map`); and any other function of the context that reaches the
+        functions all of those accessors reach and neither the opener nor the initializer does (QCBOR's
+        `SeekToLabelN` reaches `MapSearch` as the `*InMap*` accessors do);
+      - a function whose case reads no input of its own, on a context whose initializer reads no data
+        (QCBOR's encoder: its only input was the storage size).
+    The calls before it (at most `STATE_MAX_PREFIX`): (a) `recorded`, the calls the target's tests made
+    on the same object before calling it (`_compress_prefix`), when a trace holds one with an opener
+    (or any call, for the third rule); else (b) `model`, the opener, then `STATE_FEED_CALLS` calls of
+    the context's most recorded data call when its initializer reads no data. Deterministic.
+    """
+    callees = _callee_names(model_functions)
+    counts: dict[str, int] = {}
+    for trace in traces or []:
+        for call in trace:
+            if isinstance(call.get("fn"), str):
+                counts[call["fn"]] = counts.get(call["fn"], 0) + 1
+    by_ctx: dict[str, list[str]] = {}
+    for name in sorted(records):
+        ctx = _context_type(records[name], api)
+        if ctx is None or name == api.inits.get(ctx) or _INIT_NAME_RE.search(name) or name not in singles:
+            continue
+        by_ctx.setdefault(ctx, []).append(name)
+    init_names = set(api.inits.values()) | {
+        n for names in api.candidates.values() for n in names if _INIT_NAME_RE.search(n)
+    }
+    prefix_allowed = set(records) | (set(configurators) if configurators else set())
+    segments = _context_segments(traces, init_names)
+
+    def nparams(n: str) -> int:
+        parts = split_signature(str(records[n].get("signature") or ""))
+        return len(parts[1]) if parts else 99
+
+    out: list[dict[str, Any]] = []
+    for ctx, methods in sorted(by_ctx.items()):
+        words = {m: _words(m) for m in methods}
+        common = set.intersection(*(set(w) for w in words.values()))
+        openers = [m for m in methods if _is_opener(words[m])]
+        inputs = {m: _input_of(singles[m]) for m in methods}
+        init_data = any(data for _own, data in inputs.values())
+        rank = {o: (-counts.get(o, 0), nparams(o), o) for o in openers}
+        needs: dict[str, tuple[str | None, str]] = {}
+        groups: dict[str, list[str]] = {}  # per opener, the accessors of its scope
+        for m in methods:
+            if m in openers:
+                pass
+            elif (cw := _closer_word(words[m])) is not None:
+                paired = None
+                for callee in [m, *sorted(callees.get(m, ()))]:
+                    c_words = _words(callee)
+                    c_cw = _closer_word(c_words)
+                    if c_cw in _CLOSER_WORDS:
+                        want = [_CLOSER_WORDS[c_cw] if w == c_cw else w for w in c_words]
+                        paired = next((o for o in openers if words[o] == want), None)
+                        if paired is not None:
+                            break
+                if paired is None and openers:
+                    paired = _best_opener(openers, set(words[m]) - common, words, rank)
+                if paired is not None:
+                    needs[m] = (paired, f"is a closer ({cw}): {paired} opens first")
+                    continue
+            elif (noun := _scope_noun(words[m])) is not None:
+                scoped = [o for o in openers if noun in words[o]]
+                if scoped:
+                    entered = _best_opener(scoped, set(words[m]) - common, words, rank)
+                    needs[m] = (entered, f"works in a {noun}: {entered} enters one first")
+                    groups.setdefault(entered, []).append(m)
+                    continue
+            own, _data = inputs[m]
+            # A destructor releases the object whatever it holds: no state to set up first.
+            if not own and not init_data and m not in api.struct_dtor_names.get(ctx, set()):
+                needs[m] = (None, "reads no input of its own, and the context's initializer reads no data")
+        # The scope closure: what every accessor of one opener's scope reaches and the setup does not.
+        init_reach = _reach(callees, api.inits[ctx]) | {api.inits[ctx]}
+        for o, members in sorted(groups.items()):
+            if len(members) < 2:
+                continue
+            guarded = set.intersection(*(_reach(callees, m) for m in members)) - _reach(callees, o) - init_reach
+            guarded -= set(methods) | {o}
+            # The entry points of that part of the call graph: functions of it no other one calls.
+            tops = {g for g in guarded if not any(g in callees.get(h, set()) for h in guarded)}
+            for m in methods:
+                if m in needs or m in openers or not tops:
+                    continue
+                hit = sorted(_reach(callees, m) & tops)
+                if hit:
+                    needs[m] = (o, f"reaches {hit[0]} as the accessors of that scope do: {o} enters one first")
+        feeders = [m for m in methods if m not in needs and m not in openers and inputs[m][0]]
+        feeder = min(feeders, key=lambda f: (-counts.get(f, 0), nparams(f), f)) if feeders else None
+        for m in sorted(needs):
+            opener, why = needs[m]
+            prefix: list[str] | None = None
+            state = "model"
+            for seg_init, seg in segments:
+                if seg_init != api.inits[ctx] and seg_init not in api.candidates.get(ctx, set()):
+                    continue  # another object at a reused address
+                for j, c in enumerate(seg):
+                    if c.get("fn") != m:
+                        continue
+                    pre = [x for x in seg[:j] if x.get("fn") in prefix_allowed]
+                    if not pre or (opener is not None and not any(_is_opener(_words(str(x["fn"]))) for x in pre)):
+                        continue
+                    prefix = [str(x["fn"]) for x in _compress_prefix(pre)]
+                    state = "recorded"
+                    break
+                if prefix is not None:
+                    break
+            if prefix is None:
+                prefix = [opener] if opener is not None else []
+                if not init_data and feeder is not None:
+                    prefix += [feeder] * STATE_FEED_CALLS
+            prefix = prefix[:STATE_MAX_PREFIX]
+            if prefix:
+                out.append({"entry": m, "state": state, "calls": [*prefix, m], "why": why})
+    return out
+
+
 # A function defined in a public header (static) has no symbol to link: a case calls the copy the
 # harness compiles from the header, which the layout probe must have seen declared.
 HEADER_NOT_VISIBLE = "static header function: the layout probe did not see the harness declare it"
 HEADER_VARIADIC = "static header function, variadic: the generator takes no call site for it"
+
+
+def _sequence_configurator_records(
+    dag: dict,
+    model: dict,
+    module: str,
+    mm: Any,
+    records: dict[str, dict],
+    api: ApiInfo,
+    anon_tags: dict[str, str],
+    visible: set[str] | None,
+    tm_active: bool,
+    entry_trust_map: Mapping[str, _EntryTrust],
+    skipped: Mapping[str, str],
+    cluster_budget: _ClusterInitBudget | None = None,
+) -> dict[str, dict]:
+    """
+    W2-C: module-local, non-static, non-variadic, header-visible `no-attacker-data` configurator
+    and setup calls (e.g., `QCBORDecode_SetMemPool`, `QCBOREncode_Init`, `UsefulOutBuf_Init`,
+    `QCBORDecode_CompatibilityV1`) that may remain inside recorded trace segments alongside real
+    entry points in `records`.
+
+    Excludes `main`, static/header-inline functions, variadic functions, path-taking functions,
+    trusted-only (`trusted_caller`) functions, already-skipped attacker-data entry points, freeing
+    destructors, refcount helpers without a producer, and functions outside the module's scope.
+    Disabled when `api.trust_schema` is False (`FRAMAC_API_TRUST_SCHEMA=off` rollback).
+    """
+    if not api.trust_schema:
+        return {}
+    functions = dag.get("functions") or {}
+    scope_keys = list(mm.scope_functions(module))
+    if not scope_keys:
+        scope_keys = list((mm.unit_record(module)).get("functions") or [])
+    scope_key_set = set(scope_keys) | set(mm.scope_entry_points(module))
+    forbidden_dtors = (
+        {n for ns in api.owner_names.values() for n in ns}
+        | set(api.struct_freers.values())
+        | {n for ns in api.dtor_names.values() for n in ns}
+    )
+    out: dict[str, dict] = {}
+    for key in sorted(scope_key_set):
+        drec = functions.get(key) or {}
+        name = str(drec.get("name") or key.split("#")[-1])
+        if not name or name == "main" or name in records or name in out or name in forbidden_dtors:
+            continue
+        if drec.get("is_static"):
+            continue
+        if tm_active:
+            et = entry_trust_map.get(key) or _EntryTrust()
+            if et.trusted_caller or et.input_role is not None:
+                continue
+        elif key in skipped:
+            continue
+        mrec = _model_record(model, drec, key)
+        if not mrec or mrec.get("static"):
+            continue
+        if visible is not None and name not in visible:
+            continue
+        if _unspelled_anon_record(mrec, anon_tags):
+            continue
+        if is_variadic(str(mrec.get("signature") or ""), mrec.get("formals")):
+            continue
+        if path_parameter(mrec):
+            continue
+        if cluster_budget is not None and not cluster_budget.fits(name):
+            continue
+        params, _ = plan_params(str(mrec.get("signature") or ""), mrec.get("formals"))
+        if params is None or _is_refcount_without_producer(name, params, api):
+            continue
+        out[name] = mrec
+    return out
 
 
 def plan(
@@ -4177,6 +6216,7 @@ def plan(
     global_variables: dict[str, dict] | None = None,
     trust: dict[str, Any] | None = None,
     trust_schema: bool | None = None,
+    probe_telemetry: bool | None = None,
 ) -> dict[str, Any]:
     """
     The cases of a module's API harness: {entries, cases, layouts, skipped, stubs, variadic_dropped}.
@@ -4188,11 +6228,14 @@ def plan(
     (`variadic_calls.load_cases`): its cases come after the single ones, and it is skipped only when
     it has none. `variadic_dropped` lists the call sites that made no case, with the reason.
     An entry point defined in a public header (`static`, `header`: the model's `header_api`) gets a
-    single case when `visible` has it, after every other generated case (so the cases of the global
-    entry points keep their selectors, and these go first over the case limit); without the probe it
-    is skipped as `HEADER_NOT_VISIBLE`.
+    single case when `visible` has it, after every other generated case but the stateful ones (so the
+    cases of the global entry points keep their selectors, and these go over the case limit before
+    them); without the probe it is skipped as `HEADER_NOT_VISIBLE`. The stateful cases
+    (`stateful_prefixes`) come last and go over the case limit first: every entry point keeps its
+    single case.
     """
     effective_trust_schema = api_trust_schema_enabled() if trust_schema is None else bool(trust_schema)
+    effective_probe_telemetry = harness_probe_enabled() if probe_telemetry is None else bool(probe_telemetry)
     max_cases = max(0, MAX_CASES - reserve)
     from module_map import ModuleMap
 
@@ -4259,6 +6302,7 @@ def plan(
     tm_active = False
     entry_trust_map: dict[str, _EntryTrust] = {}
     schema_globals: dict[str, list[dict[str, Any]]] = {}
+    merged_globals: dict[str, dict[str, Any]] = {}
     if effective_trust_schema:
         tm_active, entry_trust_map = _resolve_threat_model(dag, model, trust=trust, unit=resolved_unit)
         merged_globals = _merge_global_variables(model, dag, global_variables)
@@ -4304,6 +6348,24 @@ def plan(
     callable_recs = _callable_records(unit_pool, visible)
     g_names = set(owners.values()) | {ns[0] for ns in producers.values()}
     helper_pool |= g_names - entry_names
+    model_fns = model.get("functions") or {}
+    trans_writes: dict[str, set[str]] = {}
+    trans_refs: dict[str, set[str]] = {}
+    if effective_trust_schema and (traces or merged_globals):
+        trans_writes, trans_refs = _global_state_flow(model_fns)
+    global_td = (
+        _global_teardowns(callable_recs, traces, trans_writes) if (effective_trust_schema and trans_writes) else {}
+    )
+    freeing_fns = _reaching(model_fns, frozenset({"free"}))
+    if effective_trust_schema and trans_writes and merged_globals:
+        for fn, td in _freeing_global_teardowns(callable_recs, merged_globals, trans_writes, freeing_fns).items():
+            global_td.setdefault(fn, td)
+    global_freed_ptrs, global_retained_ptrs, global_types_known = (
+        _global_pointer_ownership(merged_globals, trans_writes, global_td, freeing_fns, anon_tags)
+        if (effective_trust_schema and trans_writes)
+        else ({}, {}, set())
+    )
+    helper_pool |= set(global_td.values()) - entry_names
     api = ApiInfo(
         structs=structs,
         probed=struct_layouts is not None,
@@ -4311,6 +6373,7 @@ def plan(
         candidates=candidates,
         records={
             **{n: callable_recs[n] for n in g_names},
+            **{n: callable_recs[n] for n in set(global_td.values()) if n in callable_recs},
             **init_records,
             **all_ctor_records,
             **ctor_records,
@@ -4320,7 +6383,7 @@ def plan(
         ctors=ctors,
         dtors=dtors,
         dtor_names=dtor_names,
-        closers=handle_closers(dtors, dtor_names, model.get("functions") or {}),
+        closers=handle_closers(dtors, dtor_names, model_fns),
         returns=returns,
         outs=outp.outs,
         out_ctors=out_ctors,
@@ -4336,10 +6399,11 @@ def plan(
         enum_params=dict(getattr(visible, "enum_params", None) or {}),
         const_returns=const_rets,
         allocating=allocating,
-        limits=limit_parameters(model.get("functions") or {}),
+        limits=limit_parameters(model_fns),
         init_skip_notes=init_skip_notes,
         bounds=dict(getattr(visible, "bound_forwards", None) or {}),
         null_defaults=set(getattr(visible, "null_defaults", None) or ()),
+        pointer_free_records=set(getattr(visible, "pointer_free_records", None) or ()),
         table_stubs=callback_stubs,
         owners=owners,
         owner_names=owner_names,
@@ -4350,7 +6414,20 @@ def plan(
         byval_inits=byval_inits,
         schema_inits=schema_inits,
         schema_globals=schema_globals,
+        trusted_strings=recorded_strings(traces) if effective_trust_schema else {},
+        trusted_scalars=recorded_scalars(traces) if effective_trust_schema else {},
+        recorded_input_buffers=recorded_input_buffers(traces),
+        heap_buffer_fns=_reaching(model_fns, _HEAP_SIZE_PROBERS),
+        freeing=freeing_fns,
+        global_teardown=global_td,
+        global_freed_ptrs=global_freed_ptrs,
+        global_retained_ptrs=global_retained_ptrs,
+        global_types_known=global_types_known,
+        probe_telemetry=effective_probe_telemetry,
     )
+    # Each function's threat-model roles by name, for the sequence cases (bound as in its single case).
+    trust_by_name: dict[str, _EntryTrust] = {}
+    singles: dict[str, dict] = {}
     header_entries: list[tuple[str, str]] = []
     for key in entries:
         drec = functions.get(key) or {}
@@ -4405,27 +6482,124 @@ def plan(
         schema_sources.update(used_srcs)
         records[name] = mrec
         names.append(key)
+        if et is not None:
+            trust_by_name[name] = et
+        singles[name] = made_cases[0][1]
         for c_stmt, c_layout in made_cases:
             cases.append(c_stmt)
             layouts.append({**c_layout, "entry": key})
     for v_stmt, v_layout in variadic_made:
         cases.append(v_stmt)
         layouts.append(v_layout)
+    configurators = _sequence_configurator_records(
+        dag,
+        model,
+        module,
+        mm,
+        records,
+        api,
+        anon_tags,
+        visible,
+        tm_active,
+        entry_trust_map,
+        skipped,
+        cluster_budget,
+    )
+    for cname, crec in configurators.items():
+        api.records.setdefault(cname, crec)
+    seq_allowed = set(records) | set(configurators)
     seq_seen: set[tuple[str, ...]] = set()
-    for full in traces or []:
-        # Calls into other modules (an entropy source filling a nonce) are not replayed: what they
-        # produced comes from the input instead, and the rest of the chain stays.
-        trace = [c for c in full if c.get("fn") in records]
-        for chain in chains(trace):
-            sig = tuple(trace[k]["fn"] for k in chain)
-            if sig in seq_seen or len(seq_seen) >= MAX_SEQUENCE_CASES:
-                continue
-            seq_stmt, seq_layout, _why = sequence_case(trace, chain, records, spare, api)
-            if seq_stmt is None or seq_layout is None:
-                continue
-            seq_seen.add(sig)
-            cases.append(seq_stmt)
-            layouts.append(seq_layout)
+    # Calls into other modules (an entropy source filling a nonce) are not replayed: what they
+    # produced comes from the input instead, and the rest of the chain stays.
+    filtered_traces = [[c for c in full if c.get("fn") in seq_allowed] for full in traces or []]
+    global_setups: list[dict[str, Any]] = []
+    if effective_trust_schema and filtered_traces and trans_writes:
+        global_setups = _global_setup_plan(filtered_traces, records, singles, api, trans_writes, trans_refs)
+
+    def _fallback_teardown(trace: list[dict], prefix: list[int]) -> str | None:
+        for k in reversed(prefix):
+            gtd = api.global_teardown.get(str(trace[k]["fn"]))
+            if gtd:
+                return gtd
+        return None
+
+    def _emit_sequence(
+        trace: list[dict],
+        chain: list[int],
+        setup_positions: Collection[int] | None = None,
+        trailing_teardown: str | None = None,
+    ) -> None:
+        setup_pos = set(setup_positions or ())
+        if not any(trace[k]["fn"] in records for pos, k in enumerate(chain) if pos not in setup_pos):
+            return
+        sig = tuple(trace[k]["fn"] for k in chain) + ((trailing_teardown,) if trailing_teardown else ())
+        if sig in seq_seen or len(seq_seen) >= MAX_SEQUENCE_CASES:
+            return
+        seq_stmt, seq_layout, _why = sequence_case(
+            trace,
+            chain,
+            records,
+            spare,
+            api,
+            trust_by_name,
+            setup_positions=setup_pos or None,
+            trailing_teardown=trailing_teardown,
+        )
+        if seq_stmt is None or seq_layout is None:
+            if not setup_pos and any(trace[k]["fn"] not in records for k in chain):
+                rec_trace = [trace[k] for k in chain if trace[k]["fn"] in records]
+                for sub_chain in chains(rec_trace):
+                    sub_sig = tuple(rec_trace[k]["fn"] for k in sub_chain)
+                    if sub_sig in seq_seen or len(seq_seen) >= MAX_SEQUENCE_CASES:
+                        continue
+                    sub_stmt, sub_layout, _ = sequence_case(rec_trace, sub_chain, records, spare, api, trust_by_name)
+                    if sub_stmt is None or sub_layout is None:
+                        continue
+                    seq_seen.add(sub_sig)
+                    cases.append(sub_stmt)
+                    layouts.append(sub_layout)
+            return
+        seq_seen.add(sig)
+        cases.append(seq_stmt)
+        layouts.append(seq_layout)
+
+    if not global_setups:
+        for trace in filtered_traces:
+            for chain in chains(trace):
+                _emit_sequence(trace, chain)
+    else:
+        global_targets = {item["fn"] for item in global_setups}
+        multi_fn_chains: list[tuple[list[dict], list[int], set[int], str | None]] = []
+        same_fn_chains: list[tuple[list[dict], list[int], set[int], str | None]] = []
+        for trace in filtered_traces:
+            for chain in chains(trace):
+                if not any(trace[k]["fn"] in records for k in chain):
+                    continue
+                prefix, td_idx = _global_setup_prefix(trace, chain, records, api, trans_writes, trans_refs)
+                prefix = [k for k in prefix if k not in chain]
+                if td_idx is not None and td_idx in chain:
+                    td_idx = None
+                full_chain: list[int] = [*prefix, *chain, *([td_idx] if td_idx is not None else [])]
+                setup_pos = set(range(len(prefix))) | ({len(full_chain) - 1} if td_idx is not None else set())
+                needs_setup = any(trace[k]["fn"] in global_targets for k in chain)
+                if needs_setup and not prefix:
+                    continue
+                fb_td = _fallback_teardown(trace, prefix) if (prefix and td_idx is None) else None
+                if len({trace[k]["fn"] for k in chain}) > 1:
+                    multi_fn_chains.append((trace, full_chain, setup_pos, fb_td))
+                else:
+                    same_fn_chains.append((trace, full_chain, setup_pos, fb_td))
+        for item in global_setups:
+            prefix = [int(k) for k in item["prefix"]]
+            item_td = item["teardown"]
+            full_chain = [*prefix, int(item["target"]), *([int(item_td)] if item_td is not None else [])]
+            setup_pos = set(range(len(prefix))) | ({len(full_chain) - 1} if item_td is not None else set())
+            fb_td = _fallback_teardown(item["trace"], prefix) if item_td is None else None
+            _emit_sequence(item["trace"], full_chain, setup_pos, trailing_teardown=fb_td)
+        for trace, full_chain, setup_pos, fb_td in multi_fn_chains:
+            _emit_sequence(trace, full_chain, setup_pos, trailing_teardown=fb_td)
+        for trace, full_chain, setup_pos, fb_td in same_fn_chains:
+            _emit_sequence(trace, full_chain, setup_pos, trailing_teardown=fb_td)
     # Every handle type with a constructor and a destructor gets one synthesized lifecycle case, within
     # the same cap as the recorded sequences (which come first). A recorded chain does not cover the
     # type: sequence_case passes a shared handle as a zeroed buffer (an incomplete struct does not
@@ -4441,9 +6615,10 @@ def plan(
         n_seq += 1
         cases.append(lc_stmt)
         layouts.append(lc_layout)
-    # The functions defined in a public header, last: the cases above keep their selectors, and these
-    # are the first to go over the case limit. They stay out of `records`, which builds the sequence
-    # and lifecycle cases above, so those are the same with or without them.
+    # The functions defined in a public header, after the cases above: those keep their selectors,
+    # and these go over the case limit before them (only the stateful cases below go first). They
+    # stay out of `records`, which builds the sequence and lifecycle cases above, so those are the
+    # same with or without them.
     for key, name in header_entries:
         mrec = _model_record(model, functions.get(key) or {}, key)
         if not mrec:
@@ -4464,6 +6639,43 @@ def plan(
         for stmt, layout in made_cases:
             cases.append(stmt)
             layouts.append({**layout, "entry": key})
+    # Stateful cases, last: an entry point that fails on a fresh context, after the calls that set up
+    # the state it needs (`stateful_prefixes`), within their own cap. Its single case stays, and over
+    # the case limit these go first, so no entry point loses its single case to them.
+    header_keys = {k for k, _ in header_entries}
+    key_of = {str((functions.get(k) or {}).get("name") or k.split("#")[-1]): k for k in names if k not in header_keys}
+    n_state = 0
+    for plan_st in stateful_prefixes(
+        records, singles, api, model.get("functions") or {}, traces, configurators=configurators
+    ):
+        sig = tuple(plan_st["calls"])
+        if n_state >= STATE_MAX_CASES or sig in seq_seen:
+            continue
+        ctx_trace = [{"fn": fn, "args": {}, "addrs": {"0": "fc_ctx"}} for fn in plan_st["calls"]]
+        st_stmt, st_layout, _why = sequence_case(
+            ctx_trace, list(range(len(ctx_trace))), records, spare, api, trust_by_name
+        )
+        if st_stmt is None or st_layout is None:
+            if any(fn not in records for fn in plan_st["calls"]):
+                rec_calls = [fn for fn in plan_st["calls"] if fn in records]
+                rec_sig = tuple(rec_calls)
+                if len(rec_calls) > 1 and rec_sig not in seq_seen:
+                    rec_trace = [{"fn": fn, "args": {}, "addrs": {"0": "fc_ctx"}} for fn in rec_calls]
+                    st_stmt, st_layout, _why = sequence_case(
+                        rec_trace, list(range(len(rec_trace))), records, spare, api, trust_by_name
+                    )
+                    if st_stmt is not None and st_layout is not None:
+                        sig = rec_sig
+            if st_stmt is None or st_layout is None:
+                continue
+        seq_seen.add(sig)
+        n_state += 1
+        st_layout["notes"] = [
+            *(st_layout.get("notes") or []),
+            f"stateful case ({plan_st['state']}): {plan_st['entry']} {plan_st['why']}",
+        ]
+        cases.append(st_stmt)
+        layouts.append({**st_layout, "entry": key_of[plan_st["entry"]], "state": plan_st["state"]})
     if len(cases) > max_cases:
         for lay in layouts[max_cases:]:
             if lay.get("entry"):
@@ -4517,6 +6729,121 @@ def schema_externs_used(cases: list[str], externs: dict[str, str]) -> list[str]:
     if not externs:
         return []
     return [externs[g] for g in sorted(externs) if any(re.search(rf"\b{re.escape(g)}\b", c) for c in cases)]
+
+
+SYNTH_PROTO_MARKER = "framac-api-synth-proto:"
+_SYNTH_PROTO_LINE_RE = re.compile(r"/\*\s*framac-api-synth-proto:\s*([A-Za-z_]\w*)\s*\*/")
+_UNDECLARED_FN_RE = re.compile(
+    r"(?:call to undeclared function|implicit declaration of function)\s+['`\u2018]([A-Za-z_]\w*)['`\u2019]"
+)
+_TAG_USE_RE = re.compile(r"\b(struct|union)\s+([A-Za-z_]\w*)\b")
+
+
+def _apply_const_pointee(ctype: str) -> str:
+    """Restore `const` on the direct pointee of a CIL-canonical pointer type (`T *` -> `T const *`)."""
+    s = _spelled(ctype)
+    if "(" in s or "*" not in s:
+        return s
+    idx = s.rfind("*")
+    head, tail = s[:idx].rstrip(), s[idx:]
+    if re.search(r"\bconst\s*$", head):
+        return s
+    return f"{head} const {tail}"
+
+
+def synthesize_extern_prototype(
+    name: str,
+    rec: Mapping[str, Any],
+    anon_tags: Mapping[str, str] | None = None,
+    known_structs: Collection[str] | None = None,
+) -> tuple[str, str] | None:
+    """
+    Build a C `extern` prototype for an exported (non-`static`, non-variadic) function from its
+    Phase 0 model signature when no included header declares it. Returns `(marked_line, clean_decl)`
+    or `None` when the signature cannot be spelled safely in the harness's header scope (e.g.
+    variadic, function-pointer return, or unresolved anonymous struct/union/enum tag).
+    """
+    if not _IDENT_RE.fullmatch(name) or rec.get("static"):
+        return None
+    sig = str(rec.get("signature") or "")
+    formals = list(rec.get("formals") or [])
+    if not sig or is_variadic(sig, formals):
+        return None
+    parts = split_signature(sig)
+    if parts is None:
+        return None
+    ret_raw, param_raws, _ = parts
+    if not ret_raw or "(" in ret_raw or "[" in ret_raw:
+        return None
+    tags = anon_tags or {}
+
+    def _spell_type(t: str) -> str | None:
+        def _rep(m: re.Match[str]) -> str:
+            tag = " ".join(m.group(0).split())
+            return tags.get(tag, m.group(0))
+
+        spelled = _ANON_RECORD_RE.sub(_rep, _spelled(t))
+        if _ANON_TAG_RE.search(spelled):
+            return None
+        return spelled
+
+    ret = _spell_type(ret_raw)
+    if ret is None:
+        return None
+    spelled_params: list[str] = []
+    for k, raw_p in enumerate(param_raws):
+        sp = _spell_type(raw_p)
+        if sp is None:
+            return None
+        if k < len(formals) and isinstance(formals[k], Mapping) and formals[k].get("kind") == "const_pointer":
+            sp = _apply_const_pointee(sp)
+        spelled_params.append(sp)
+    params_c = ", ".join(spelled_params) if spelled_params else "void"
+    clean_decl = f"extern {ret} {name}({params_c});"
+    known = set(known_structs or ())
+    fwd_tags: set[tuple[str, str]] = set()
+    for t in (ret, *spelled_params):
+        if "*" not in t:
+            continue
+        for m in _TAG_USE_RE.finditer(t):
+            kw, tag = m.group(1), m.group(2)
+            if f"{kw} {tag}" not in known:
+                fwd_tags.add((kw, tag))
+    fwd_prefix = " ".join(f"{kw} {tag};" for kw, tag in sorted(fwd_tags))
+    decl_line = f"{fwd_prefix} {clean_decl}" if fwd_prefix else clean_decl
+    marked_line = f"{decl_line} /* {SYNTH_PROTO_MARKER} {name} */"
+    return marked_line, clean_decl
+
+
+def synth_protos_used(cases: Sequence[str], protos: Mapping[str, str]) -> list[str]:
+    """The synthesized `extern` prototypes referenced by `cases`, in name order."""
+    if not protos:
+        return []
+    return [protos[fn] for fn in sorted(protos) if any(re.search(rf"\b{re.escape(fn)}\s*\(", c) for c in cases)]
+
+
+def _synth_proto_errors(harness_c: Path, errors: Sequence[str]) -> set[str] | None:
+    """
+    When every compile error outside the cases (`probe_cases`) lands on a synthesized `extern`
+    prototype line, return the set of function names whose synthesized prototypes errored; else None.
+    """
+    try:
+        lines = harness_c.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    bad_fns: set[str] = set()
+    for err in errors:
+        m = _ERR_LINE_RE.match(err)
+        if not m or Path(m.group("file")).name != harness_c.name:
+            return None
+        no = int(m.group("line"))
+        if not (0 < no <= len(lines)):
+            return None
+        pm = _SYNTH_PROTO_LINE_RE.search(lines[no - 1])
+        if not pm:
+            return None
+        bad_fns.add(pm.group(1))
+    return bad_fns or None
 
 
 def _dropped_variadic(layout: dict, why: str) -> dict[str, Any]:
@@ -4647,6 +6974,7 @@ class Declared(set):  # type: ignore[type-arg]
     anon_records: dict[str, dict[str, str]]
     anon_record_pointers: dict[str, dict[int, str]]
     null_defaults: set[str]
+    pointer_free_records: set[str]
 
     def __init__(
         self,
@@ -4661,6 +6989,7 @@ class Declared(set):  # type: ignore[type-arg]
         anon_records: dict[str, dict[str, str]] | None = None,
         anon_record_pointers: dict[str, dict[int, str]] | None = None,
         null_defaults: set[str] | None = None,
+        pointer_free_records: set[str] | None = None,
     ) -> None:
         super().__init__(names)
         self.prototypes = prototypes or {}
@@ -4684,6 +7013,8 @@ class Declared(set):  # type: ignore[type-arg]
         self.anon_record_pointers = anon_record_pointers or {}
         # `null_default_records`: the struct types a doc comment documents as NULL for a default.
         self.null_defaults = set(null_defaults or ())
+        # Complete structs/unions (including packed or bit-field records) with no pointer fields.
+        self.pointer_free_records = set(pointer_free_records or ())
 
 
 def _spelled(t: str) -> str:
@@ -5253,7 +7584,7 @@ def handle_prototypes(tree: dict, complete: set[str], anon: Collection[str] = ()
     return out
 
 
-def record_layouts(tree: dict) -> tuple[dict[str, dict], set[str]]:
+def record_layouts(tree: dict) -> tuple[dict[str, dict], Declared]:
     """
     The layouts of every complete named struct and union of a clang JSON AST (x86_64 sizes and
     alignments), and the functions it declares. A layout: {what, size, align, pointers, fields: [{name,
@@ -5386,7 +7717,63 @@ def record_layouts(tree: dict) -> tuple[dict[str, dict], set[str]]:
         memo[key] = out
         return out
 
+    pf_memo: dict[str, bool] = {}
+
+    def is_pf_type(t: str) -> bool:
+        t = " ".join(t.split())
+        if not t or _POINTER_RE.search(t):
+            return False
+        m = _ARRAY_RE.match(t)
+        if m:
+            return is_pf_type(m.group("elem"))
+        if "unnamed" in t or "anonymous" in t:
+            return t.startswith("enum ") and "(*" not in t
+        if "(" in t:
+            return False
+        n = " ".join(_QUALIFIERS_RE.sub(" ", t).split())
+        seen_td: set[str] = set()
+        while n in typedefs and n not in seen_td:
+            seen_td.add(n)
+            n = _spelled(typedefs[n])
+            if not n or _POINTER_RE.search(n):
+                return False
+            m = _ARRAY_RE.match(n)
+            if m:
+                return is_pf_type(m.group("elem"))
+            if "unnamed" in n or "anonymous" in n:
+                return n.startswith("enum ") and "(*" not in n
+            if "(" in n:
+                return False
+        if n in SCALAR_BYTES:
+            return True
+        rm = _RECORD_TYPE_RE.match(n)
+        if rm and rm.group(1) == "enum":
+            return True
+        if n in raw:
+            return is_pf_record(n)
+        return False
+
+    def is_pf_record(key: str) -> bool:
+        if key in pf_memo:
+            return pf_memo[key]
+        pf_memo[key] = False
+        node = raw.get(key)
+        if node is None:
+            return False
+        fields = [n for n in (node.get("inner") or []) if isinstance(n, dict) and n.get("kind") == "FieldDecl"]
+        if not fields:
+            return False
+        for f in fields:
+            ftype = f.get("type") or {}
+            qual = str(ftype.get("qualType") or "")
+            t = qual if anon_name(qual) else str(ftype.get("desugaredQualType") or qual)
+            if not is_pf_type(t):
+                return False
+        pf_memo[key] = True
+        return True
+
     layouts = {k: lay for k in raw if (lay := layout(k)) is not None}
+    pf_records = {k for k in raw if is_pf_record(k)}
     return layouts, Declared(
         functions,
         handle_prototypes(tree, set(raw), set(anon_nodes)),
@@ -5399,6 +7786,7 @@ def record_layouts(tree: dict) -> tuple[dict[str, dict], set[str]]:
         {name: {"what": what, "id": rid} for name, (what, rid, _) in anon_nodes.items()},
         anon_record_pointers(tree, set(anon_nodes)),
         null_default_records(tree),
+        pf_records,
     )
 
 
@@ -5536,7 +7924,8 @@ def probe_layouts(
 # --- the compile probe ------------------------------------------------------------------------------
 
 _ERR_LINE_RE = re.compile(
-    r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+):\s+(?:fatal\s+)?error:\s*(?P<msg>[^\n]*)$", re.MULTILINE
+    r"^(?P<file>(?:[A-Za-z]:)?[^:\n]+):(?P<line>\d+):(?P<col>\d+):\s+(?:fatal\s+)?error:\s*(?P<msg>[^\n]*)$",
+    re.MULTILINE,
 )
 
 
@@ -5702,6 +8091,7 @@ def generate(
     global_variables: dict[str, dict] | None = None,
     trust: dict[str, Any] | None = None,
     trust_schema: bool | None = None,
+    probe_telemetry: bool | None = None,
 ) -> dict[str, Any]:
     """
     Write harness_<module>.{c,json} for the module's whole API; the generate_harness result plus counts.
@@ -5776,6 +8166,7 @@ def generate(
         reports = dag_file.parent
         variadic = ensure(reports / "variadic_calls.json", model_path, reports / "build_capture.json")
     effective_trust_schema = api_trust_schema_enabled() if trust_schema is None else bool(trust_schema)
+    effective_probe_telemetry = harness_probe_enabled() if probe_telemetry is None else bool(probe_telemetry)
     p = plan(
         dag,
         model,
@@ -5791,6 +8182,7 @@ def generate(
         global_variables=global_variables,
         trust=trust,
         trust_schema=effective_trust_schema,
+        probe_telemetry=effective_probe_telemetry,
     )
     if not p["cases"]:
         raise ApiHarnessError(f"module {module!r}: no API entry point the generator can call: {p['skipped']}")
@@ -5814,17 +8206,31 @@ def generate(
     )
     first = str((functions.get(p["entries"][0]) or {}).get("name") or p["entries"][0].split("#")[-1])
     planned = copy.deepcopy(p)  # header-free: every attempt at the headers starts from it
+    exported_model_recs: dict[str, dict[str, Any]] = {}
+    for _mk, _mrec in (model.get("functions") or {}).items():
+        if not isinstance(_mrec, dict) or _mrec.get("static"):
+            continue
+        _mname = str(_mrec.get("name") or _mk.split("#")[-1])
+        if _mname and _mname not in exported_model_recs:
+            exported_model_recs[_mname] = _mrec
 
     def attempt(header: str | None, extra_includes: list[str] | None, more: bool) -> tuple[Any, ...]:
         """
-        One harness with these headers: (p, cases, layouts, skipped, dropped, result). With `more`
-        (an automatic header choice that has a next step), a harness that does not compile outside
-        its cases, or whose cases none compiles, raises `_HeadersBroken` instead of failing.
+        One harness with these headers: (p, cases, layouts, skipped, dropped, result, refused, synth_clean).
+        With `more` (an automatic header choice that has a next step), a harness that does not compile
+        outside its cases, or whose cases none compiles, raises `_HeadersBroken` instead of failing.
         """
         p = copy.deepcopy(planned)
         cases, layouts, skipped = with_custom(p)
         dropped: list[dict] = list(p["variadic_dropped"])
+        # The sequence and lifecycle cases the compile probe refused: a stateful case's entry point keeps
+        # its single case, and a recorded chain names none, so `api_skipped` would never show them.
+        refused: list[dict[str, Any]] = []
         result: dict[str, Any] = {}
+        # Synthesized `extern` prototypes for exported functions declared in no included header.
+        synth_protos: dict[str, str] = {}
+        synth_clean: dict[str, str] = {}
+        synth_tried: set[str] = set()
         # Struct layouts come from the first harness written (its headers and prelude): the cases are
         # planned again with them before the compile probe. Each later round drops at least one case, so
         # the loop ends; the harness is written again after every drop, so the one left on disk is the one
@@ -5839,6 +8245,7 @@ def generate(
             # probe, generate_module_harness fails on it itself.
             cur_sources = sorted(set(sources) | {str(s) for s in (p.get("schema_sources") or []) if s})
             file_scope_decls = [
+                *synth_protos_used(cases, synth_protos),
                 *schema_externs_used(cases, p.get("schema_externs") or {}),
                 *stubs_used(cases, p.get("stubs") or {}),
             ]
@@ -5881,6 +8288,7 @@ def generate(
                         global_variables=global_variables,
                         trust=trust,
                         trust_schema=effective_trust_schema,
+                        probe_telemetry=effective_probe_telemetry,
                     )
                     if p["cases"]:
                         cases, layouts, skipped = with_custom(p)
@@ -5890,6 +8298,13 @@ def generate(
             if probed is None:
                 break  # no compiler: the cases stay unchecked
             bad, other = probed
+            if other and synth_protos:
+                bad_protos = _synth_proto_errors(Path(result["harness_file"]), other)
+                if bad_protos:
+                    for fn in bad_protos:
+                        synth_protos.pop(fn, None)
+                        synth_clean.pop(fn, None)
+                    continue
             if other and layouts_probed is not None and _stub_errors_only(Path(result["harness_file"]), other):
                 # A callback stub the headers cannot spell after all: plan again with NULL callbacks
                 # (each case's notes say so), never fail the harness for a stub.
@@ -5908,6 +8323,7 @@ def generate(
                     global_variables=global_variables,
                     trust=trust,
                     trust_schema=effective_trust_schema,
+                    probe_telemetry=effective_probe_telemetry,
                 )
                 layouts_probed = None
                 if p["cases"]:
@@ -5922,6 +8338,30 @@ def generate(
                 )
             if not bad:
                 break
+            added_proto = False
+            cur_visible = layouts_probed[1] if layouts_probed is not None else visible
+            cur_structs = layouts_probed[0] if layouts_probed is not None else (struct_layouts or {})
+            cur_anon_tags: dict[str, str] | None = None
+            for i, diag in sorted(bad.items()):
+                if layouts[i]["kind"] == CUSTOM_KIND:
+                    continue
+                um = _UNDECLARED_FN_RE.search(diag)
+                if not um:
+                    continue
+                ufn = um.group(1)
+                if ufn in synth_tried or ufn not in exported_model_recs:
+                    continue
+                synth_tried.add(ufn)
+                if cur_anon_tags is None:
+                    cur_anon_tags = anon_record_tags(model.get("functions") or {}, cur_visible)
+                built = synthesize_extern_prototype(
+                    ufn, exported_model_recs[ufn], cur_anon_tags, known_structs=cur_structs
+                )
+                if built is not None:
+                    synth_protos[ufn], synth_clean[ufn] = built
+                    added_proto = True
+            if added_proto:
+                continue
             keep = [i for i in range(len(cases)) if i not in bad]
             for i, diag in sorted(bad.items()):
                 if layouts[i]["kind"] == CUSTOM_KIND:
@@ -5935,6 +8375,16 @@ def generate(
                 if layouts[i]["kind"] == VARIADIC_KIND:
                     why = f"the case does not compile with the target's headers: {diag}"
                     dropped.append(_dropped_variadic(layouts[i], why))
+                if layouts[i]["kind"] in ("sequence", "lifecycle"):
+                    gone = {"kind": layouts[i]["kind"], "calls": list(layouts[i].get("calls") or [])}
+                    if layouts[i].get("entry"):
+                        gone["entry"] = layouts[i]["entry"]
+                    refused.append({**gone, "why": f"the case does not compile with the target's headers: {diag}"})
+                    print(
+                        f"api_harness: warning: dropped a {gone['kind']} case ({' -> '.join(gone['calls'][:4])}"
+                        f"{' ...' if len(gone['calls']) > 4 else ''}): {diag}",
+                        file=sys.stderr,
+                    )
             if not keep and more:
                 raise _HeadersBroken([bad[i] for i in sorted(bad)][:3])
             if not keep:
@@ -5943,11 +8393,17 @@ def generate(
             layouts = [layouts[i] for i in keep]
             for sel, lay in enumerate(layouts):
                 lay["selector"] = sel
-        return p, cases, layouts, skipped, dropped, result
+        used_synth = {
+            fn: synth_clean[fn]
+            for fn in sorted(synth_clean)
+            if any(re.search(rf"\b{re.escape(fn)}\s*\(", c) for c in cases)
+        }
+        return p, cases, layouts, skipped, dropped, result, refused, used_synth
 
     # An automatic header choice degrades in steps and never fails the module for its own headers:
     # each abandoned attempt leaves the harness files as they were before it, and is recorded.
     fallbacks: list[dict[str, list[str]]] = []
+    synthesized_protos: dict[str, str] = {}
     with harness_files_kept_on_failure(out_dir, module):
         for n, (hdr, extra, _, included) in enumerate(attempts):
             if hdr is None:
@@ -5957,7 +8413,9 @@ def generate(
                 print(f"api_harness: warning: {warnings[-1]}", file=sys.stderr)
             try:
                 with harness_files_kept_on_failure(out_dir, module):
-                    p, cases, layouts, skipped, dropped, result = attempt(hdr, extra, n + 1 < len(attempts))
+                    p, cases, layouts, skipped, dropped, result, refused, synthesized_protos = attempt(
+                        hdr, extra, n + 1 < len(attempts)
+                    )
                 api_headers = attempts[n][2]
                 break
             except _HeadersBroken as exc:
@@ -5970,6 +8428,8 @@ def generate(
                 )
         if fallbacks:
             api_headers = {**api_headers, "fallbacks": fallbacks}
+        if synthesized_protos:
+            api_headers = {**api_headers, "synthesized_prototypes": synthesized_protos}
         sidecar_path = Path(result["harness_meta"])
         sidecar = load_json_optional(sidecar_path, {}) or {}
         sidecar["api_harness"] = True
@@ -5996,6 +8456,8 @@ def generate(
         api_sequences=sum(1 for lay in layouts if lay["kind"] == "sequence"),
         api_lifecycles=sum(1 for lay in layouts if lay["kind"] == "lifecycle"),
         api_custom=sum(1 for lay in layouts if lay["kind"] == CUSTOM_KIND),
+        api_stateful=sum(1 for lay in layouts if lay.get("state")),
+        api_dropped_cases=refused,
         api_skipped=skipped,
     )
     if effective_trust_schema and auto_exempt:

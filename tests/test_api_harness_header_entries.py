@@ -230,8 +230,12 @@ def test_the_probe_sees_the_header_function_and_its_case_compiles(tmp_path: Path
     (tmp_path / "lib.h").write_text(HDR_LIB_H)
     harness = tmp_path / "harness_lib.c"
     prologue = (
-        '#include <stddef.h>\n#include <string.h>\n#include "lib.h"\n'
+        '#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include "lib.h"\n'
         "#define FRAMAC_FUZZ_COPY(buf, off) ((buf) + (off))\n"
+        "#define FRAMAC_PROBE_CASE_START(c) ((void)0)\n"
+        "#define FRAMAC_PROBE_INIT_FAIL(c) ((void)0)\n"
+        "#define FRAMAC_PROBE_RET_I64(c, v) ((void)0)\n"
+        "#define FRAMAC_PROBE_RET_PTR(c, p) ((void)0)\n"
         "void run(const unsigned char *fuzz_buf, size_t fuzz_len) {\n    size_t fuzz_off = 0;\n"
         "    switch (fuzz_len % 2U) {\n"
     )

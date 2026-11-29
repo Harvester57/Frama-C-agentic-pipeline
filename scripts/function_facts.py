@@ -22,7 +22,7 @@ CLI (from the run directory; the Make target `facts-<module>` runs it):
 
 The result is cached by content (namespace `facts`): toolchain, flags, dependency manifest and the
 Eva flows it was built from. A failure is reported in the JSON and only means a brief without
-facts, the same brief a prover gets with FRAMAC_PROVER_CONTEXT=off.
+facts.
 """
 
 from __future__ import annotations
@@ -59,10 +59,8 @@ from framac_common import (  # noqa: E402
 # 2: frame_skeleton; 3: loop var_classes + loop_graph (SESpec/InvWeaver-style loop templates);
 # 4: `assigns \nothing` only when no call may write (calls carry the callee's kernel name)
 FACTS_SCHEMA = 4
-LOOP_TEMPLATES_ENV = "FRAMAC_LOOP_TEMPLATES"
 LOOP_SEEDS_ENV = "FRAMAC_LOOP_SEEDS"
 FACTS_DIR = "workspace/reports/facts"
-CONTEXT_ENV = "FRAMAC_PROVER_CONTEXT"
 CONTEXT_SENTINEL = "<!-- deterministic-context -->"
 
 # ACSL's \at, kept out of f-strings: a backslash inside an f-string is a syntax error before Python 3.12.
@@ -656,7 +654,7 @@ def _function_record(
         "truncated": bool(raw.get("truncated")),
     }
     record["frame_skeleton"] = frame_skeleton.compute(record)
-    record["loop_graph"] = _loop_graph(record) if loop_templates_enabled() else {"status": "disabled", "edges": []}
+    record["loop_graph"] = _loop_graph(record)
     return record
 
 
@@ -874,7 +872,7 @@ def _condition_holds(expr: str, features: dict[str, bool] | None) -> bool:
         if name == "facts":
             value = features is not None
         elif name == "loop_seeds":
-            # An opt-in step, not guidance: without the flag, or without facts to seed from, it is left out.
+            # Requires facts to seed from and FRAMAC_LOOP_SEEDS enabled (default on).
             value = loop_seeds_enabled() and features is not None and bool(features.get("loops"))
         elif features is None:
             value = True
@@ -1039,11 +1037,6 @@ def _render_loops(record: dict, mapped, lines: list[str]) -> None:
             )
 
 
-def loop_templates_enabled() -> bool:
-    """FRAMAC_LOOP_TEMPLATES=off: no loop templates/graph, for A/B comparisons."""
-    return (os.environ.get(LOOP_TEMPLATES_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
-
-
 def _render_loop_deps(record: dict, mapped, lines: list[str]) -> None:
     graph = record.get("loop_graph") or {}
     if graph.get("status") == "disabled" or not graph.get("edges"):
@@ -1116,13 +1109,34 @@ def _render_loop_templates(record: dict, mapped, lines: list[str]) -> None:
                 lines.append(f"{indent}   - {_code(f'loop invariant PLACE_HOLDER_for_{safe};')}")
 
 
+def mark_open_callbacks(record: dict, exprs: list[str]) -> dict:
+    """
+    A copy of `record` whose indirect calls through one of `exprs` carry `open_callback`: the call-graph DAG
+    found no function of the program the pointer's type can be (build_callgraph_dag.open_indirect_sites).
+    Expressions are compared without white space, as both come from the kernel's printer.
+    """
+    wanted = {re.sub(r"\s+", "", e) for e in exprs if e}
+    calls = [
+        {**c, "open_callback": True}
+        if c.get("indirect") and re.sub(r"\s+", "", str(c.get("expr") or "")) in wanted
+        else c
+        for c in record.get("calls") or []
+    ]
+    return {**record, "calls": calls}
+
+
 def _render_calls(record: dict, mapped, lines: list[str]) -> None:
     sites = [c for c in record.get("calls") or [] if c.get("indirect")]
     if sites:
-        lines.append("\n**Indirect calls** (each needs `//@ calls ...;`):")
+        lines.append("\n**Indirect calls** (each needs `//@ calls ...;`, except an open-world callback):")
         for site in sites:
             targets = site.get("eva_targets")
-            if targets:
+            if site.get("open_callback"):
+                note = (
+                    "open-world callback: no function of the program has its type and its address taken, so no "
+                    "`calls` target exists and WP cannot frame the call (Step A, open-world callback)"
+                )
+            elif targets:
                 note = f"Eva resolved it to {', '.join(_code(t) for t in targets)} under this harness"
             elif targets is None:
                 note = "no Eva run to resolve its targets"
@@ -1274,9 +1288,8 @@ def render_section(
         lines.append("")
         _render_frame(record, lines)
         _render_loops(record, mapped, lines)
-        if loop_templates_enabled():
-            _render_loop_deps(record, mapped, lines)
-            _render_loop_templates(record, mapped, lines)
+        _render_loop_deps(record, mapped, lines)
+        _render_loop_templates(record, mapped, lines)
         _render_calls(record, mapped, lines)
         _render_callers(record, lines)
         _render_alias(record, lines)
@@ -1312,18 +1325,12 @@ def render_section(
     return "\n".join(lines) + "\n"
 
 
-def context_enabled() -> bool:
-    """FRAMAC_PROVER_CONTEXT=off: briefs without facts and slice, for A/B comparisons."""
-    return (os.environ.get(CONTEXT_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
-
-
 def loop_seeds_enabled() -> bool:
     """
-    FRAMAC_LOOP_SEEDS=on: provers get loop invariant candidates filtered by WP and by the corpus
-    (loop_seeds.py). Off by default, and off whenever FRAMAC_PROVER_CONTEXT=off removes the facts.
+    FRAMAC_LOOP_SEEDS=off: disable loop invariant candidates filtered by WP and by the corpus
+    (loop_seeds.py), for A/B comparisons. On by default.
     """
-    wanted = (os.environ.get(LOOP_SEEDS_ENV) or "").strip().lower() in ("on", "1", "true", "yes", "enabled")
-    return wanted and context_enabled()
+    return (os.environ.get(LOOP_SEEDS_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
 
 
 def main(argv: list[str] | None = None) -> int:

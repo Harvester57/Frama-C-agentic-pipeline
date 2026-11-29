@@ -82,7 +82,8 @@ def _plan(module: str = "lib__api", traces: list[list[dict]] | None = None) -> d
 
 
 def _case_and_layout(p: dict, entry: str) -> tuple[str, dict]:
-    (i,) = [k for k, lay in enumerate(p["layouts"]) if lay.get("entry") == entry]
+    # The single case: a stateful sequence case (`ctx_size` after `ctx_write`s) names the entry point too.
+    (i,) = [k for k, lay in enumerate(p["layouts"]) if lay.get("entry") == entry and lay["kind"] == "single"]
     return p["cases"][i], p["layouts"][i]
 
 
@@ -90,7 +91,7 @@ def test_the_initializer_of_another_cluster_sets_up_the_context():
     p = _plan()
     stmt, lay = _case_and_layout(p, "ctx_size")
     init = stmt.index("(void)ctx_init((struct ctx *)&c0a0,")
-    assert init < stmt.index("(void)ctx_size(&c0a0)") < stmt.index("(void)ctx_destroy(&c0a0)")
+    assert init < stmt.index("ctx_size(&c0a0)") < stmt.index("(void)ctx_destroy(&c0a0)")
     assert [i["fn"] for i in lay["inits"]] == ["ctx_init"]
 
 
