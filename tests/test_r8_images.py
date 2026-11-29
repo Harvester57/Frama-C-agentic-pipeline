@@ -39,6 +39,7 @@ def docker(args: list[str], timeout: int = 900) -> subprocess.CompletedProcess:
 @pytest.fixture
 def volume() -> Iterator[str]:
     """A new, empty named volume, created as the wrappers create the scratch volume."""
+    require_docker_images()
     name = f"framac-r8-test-{uuid.uuid4().hex[:12]}"
     created = docker(["volume", "create", "--label", "framac.scratch=1", name])
     assert created.returncode == 0, created.stderr

@@ -59,6 +59,7 @@ def _docker(args: list[str], timeout: int = 900) -> subprocess.CompletedProcess:
 @pytest.fixture
 def run_tag() -> Iterator[str]:
     """This test's own label value; every container it starts carries it, and only those are cleaned up."""
+    require_docker_images(BUILD_IMAGE, ANALYSIS_IMAGE)
     tag = f"generated-sources-{uuid.uuid4().hex[:12]}"
     yield tag
     ids = _docker(["ps", "-aq", "--filter", f"label=framac.test={tag}"]).stdout.split()
@@ -68,6 +69,7 @@ def run_tag() -> Iterator[str]:
 
 @pytest.fixture
 def scratch_volume(run_tag: str) -> Iterator[str]:
+    require_docker_images(BUILD_IMAGE, ANALYSIS_IMAGE)
     name = f"framac-scratch-{run_tag}"
     created = _docker(["volume", "create", "--label", "framac.scratch=1", "--label", f"framac.test={run_tag}", name])
     assert created.returncode == 0, created.stderr
