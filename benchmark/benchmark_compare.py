@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Compares two benchmark runs (the JSON files scripts/benchmark.py writes) and classifies every
+Compares two benchmark runs (the JSON files benchmark/benchmark.py writes) and classifies every
 difference. Stdlib only, no tool dependency: this is the part that decides whether a change to the
 pipeline's filters, Eva configuration or briefs helped, so it is unit-tested on its own.
 

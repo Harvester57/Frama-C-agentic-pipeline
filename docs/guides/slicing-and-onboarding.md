@@ -118,7 +118,7 @@ For external third-party libraries (such as OpenSSL/mbedTLS in SNMPv3 or OS hard
 - **A header of the project:** the contract goes on that prototype in `workspace/work/`, as any ACSL edit.
 - **A host header (a package the build used):** the run's stub overlay, `workspace/stubs/<lib>.h` (step S2 of [`../plans/templates-and-stubs-improvement-plan.md`](../plans/templates-and-stubs-improvement-plan.md)).
 
-`scripts/libc_gap_report.py` lists the external functions that have no contract with an `assigns` clause in Frama-C's libc or `templates/fc_stubs/`. Run it by hand: Make does not.
+`tools/libc_gap_report.py` lists the external functions that have no contract with an `assigns` clause in Frama-C's libc or `templates/fc_stubs/`. Run it by hand: Make does not.
 
 The overlay works in two halves:
 

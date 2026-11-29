@@ -37,7 +37,13 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent
+CONTAINER_SCRIPTS = "/opt/framac-pipeline/scripts"
+_HOST_SCRIPTS = _HERE.parent / "scripts"
+SCRIPTS_DIR = _HOST_SCRIPTS if _HOST_SCRIPTS.is_dir() else Path(CONTAINER_SCRIPTS)
+for _p in (_HERE, SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from acsl_ast import (  # noqa: E402
     AcslSyntaxError,
@@ -50,13 +56,11 @@ from acsl_ast import (  # noqa: E402
 )
 from benchmark_compare import rate_block  # noqa: E402
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-DEFAULT_SAMPLE = SCRIPTS_DIR.parent / "benchmark" / "briefs_sample.json"
+DEFAULT_SAMPLE = _HERE / "briefs_sample.json"
 CORPORA = ("autobench", "live24", "live25")
 DEFAULT_PER_CORPUS = 10
 DEFAULT_SALT = "framac-benchmark-v1"
 MAX_LINES = 80
-CONTAINER_SCRIPTS = "/opt/framac-pipeline/scripts"
 WP_GOAL_TIMEOUT_S = 15  # run_wp_function's default, fixed so results do not depend on the machine
 
 _LOOP_RE = re.compile(r"\b(?:while|for|do)\b")
@@ -521,7 +525,8 @@ def judge_arm(out_dir: Path, arm: str, answers: dict[str, Path], plan: dict, run
             if usage_file.is_file():
                 usage[sid] = json.loads(usage_file.read_text(encoding="utf-8"))
     target = (out_dir / "samples").resolve()
-    command = f"python3 {CONTAINER_SCRIPTS}/benchmark_briefs.py inner-judge"
+    benchmark.stage_runner_scripts(run_dir)
+    command = f"python3 {benchmark.CONTAINER_BENCH}/benchmark_briefs.py inner-judge"
     stage = benchmark.run_stage(f"judge-{arm}", command, target, run_dir, "briefs", cls="phase-static")
     judged = benchmark.read_json(run_dir / "judged.json", None)
     if stage["rc"] != 0 or judged is None:

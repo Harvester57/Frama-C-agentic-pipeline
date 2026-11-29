@@ -62,7 +62,7 @@ Rule 3 (no `requires` beyond what callers give) is unchanged.
 
 ## Step 5: verdicts by prover in the census
 
-[`../../scripts/wp_residual_census.py`](../../../scripts/wp_residual_census.py) counts, for the unproved goals whose cost entry lists provers and per-prover verdicts, how many each prover timed out on and how many it gave up on. It reports only what the reports record and says how many goals had no per-prover data. It changes neither the prover list nor a timeout: the figure is there to decide later whether a prover costs time for nothing.
+[`../../../tools/wp_residual_census.py`](../../../tools/wp_residual_census.py) counts, for the unproved goals whose cost entry lists provers and per-prover verdicts, how many each prover timed out on and how many it gave up on. It reports only what the reports record and says how many goals had no per-prover data. It changes neither the prover list nor a timeout: the figure is there to decide later whether a prover costs time for nothing.
 
 ## Validation
 

@@ -11,7 +11,7 @@ Host commands (stdlib only; tools run in the pipeline containers, so targets are
   baseline --run FILE            store a run as a baseline under benchmark/baselines/
   measure-llm --run-file FILE    add Phase 3 metrics after an LLM host has driven /framac-wp on a run dir
   migrate-units --dag T=FILE     record in the manifest the link unit of each harness module (step I5b)
-  seeded [--project P]           the phase0 set: seeded-bug projects (scripts/benchmark_seeded.py)
+  seeded [--project P]           the phase0 set: seeded-bug projects (benchmark/benchmark_seeded.py)
 
 Commands that run inside the container, from the run directory (started by `run`):
   inner-phase0, inner-replay, inner-gate
@@ -38,7 +38,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent
+CONTAINER_SCRIPTS = "/opt/framac-pipeline/scripts"
+CONTAINER_BENCH = "/framac-run/bench/py"
+_BENCH_RUNNER_FILES = ("benchmark.py", "benchmark_compare.py", "benchmark_seeded.py", "benchmark_briefs.py")
+PIPELINE_ROOT = _HERE.parent
+SCRIPTS_DIR = PIPELINE_ROOT / "scripts" if (PIPELINE_ROOT / "scripts").is_dir() else Path(CONTAINER_SCRIPTS)
+for _p in (_HERE, SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import harness_smoke  # noqa: E402
 import resources  # noqa: E402
@@ -49,14 +57,11 @@ from mutation_check import discover_wp_reports, summarize_mutation  # noqa: E402
 from patterns import KERNEL_RENAME_RE  # noqa: E402
 from resources import FUZZ_RSS_LIMIT_MB, WP_MEMLIMIT_MB  # noqa: E402
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-PIPELINE_ROOT = SCRIPTS_DIR.parent
 BENCHMARK_DIR = PIPELINE_ROOT / "benchmark"
 DEFAULT_MANIFEST = BENCHMARK_DIR / "manifest.json"
 BASELINES_DIR = BENCHMARK_DIR / "baselines"
 ASSETS_DIR = BENCHMARK_DIR / "assets"
 RUN_SCHEMA = PIPELINE_ROOT / "schemas" / "benchmark-run.schema.json"
-CONTAINER_SCRIPTS = "/opt/framac-pipeline/scripts"
 
 # Per-run directory (the wrappers mount it at /framac-run). run_metadata.py requires the name run-<N>.
 BENCH_SUBDIR = "bench"
@@ -1202,6 +1207,16 @@ def capture_ok(capture: dict) -> bool:
     return capture.get("status") == "ok" and (capture.get("model") or {}).get("status") == "ok"
 
 
+def stage_runner_scripts(run_dir: Path) -> None:
+    """Copy the host-side benchmark runners into the run dir so container-side inner steps can execute them."""
+    dest = run_dir / BENCH_SUBDIR / "py"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in _BENCH_RUNNER_FILES:
+        src = BENCHMARK_DIR / name
+        if src.is_file():
+            shutil.copyfile(src, dest / name)
+
+
 def post_phase0_stages(*, run_fuzz: bool, replays: bool) -> list[tuple[str, str, str | None]]:
     """
     (stage, container command, wrapper class) after Phase 0, in the order /framac-verify runs them.
@@ -1214,7 +1229,7 @@ def post_phase0_stages(*, run_fuzz: bool, replays: bool) -> list[tuple[str, str,
     directory with /framac-wp; a refused gate leaves Phase 2 unrecorded.
     """
     pm = f"python3 {CONTAINER_SCRIPTS}/pipeline_make.py"
-    bench = f"python3 {CONTAINER_SCRIPTS}/benchmark.py"
+    bench = f"python3 {CONTAINER_BENCH}/benchmark.py"
     out: list[tuple[str, str, str | None]] = [("build", f"{pm} build-check", None)]
     if harness_smoke.harness_smoke_enabled():
         out.append(("smoke", f"{pm} run smoke", None))
@@ -1250,6 +1265,7 @@ def run_target(
     if run_dir.exists():
         raise BenchmarkError(f"run directory {run_dir} already exists: pass a new --run-id")
     (run_dir / BENCH_SUBDIR / "assets").mkdir(parents=True)
+    stage_runner_scripts(run_dir)
     spec = target_spec(target, manifest, fuzz_budget=fuzz_budget, eva_timeout=eva_timeout)
     write_json(run_dir / BENCH_SUBDIR / "spec.json", spec)
     for asset in target.get("assets") or []:
@@ -1273,7 +1289,7 @@ def run_target(
             notes.append(f"stage {name}: rc={info['rc']}")
         return info["rc"] == 0
 
-    py = f"python3 {CONTAINER_SCRIPTS}"
+    bench = f"python3 {CONTAINER_BENCH}"
     # A target's threat model (step I7) is supplied with the run, where trust.py looks first; it is
     # not part of harness_digest, as it changes no harness and no count the baselines compare.
     if target.get("threat_model"):
@@ -1290,7 +1306,7 @@ def run_target(
     # A failed capture or model stops the target here, as in benchmark_seeded.py: Phase 0 needs both.
     ok = capture_ok(capture)
     if ok:
-        ok = stage("phase0", f"{py}/benchmark.py inner-phase0", "eva")
+        ok = stage("phase0", f"{bench}/benchmark.py inner-phase0", "eva")
         if ok and (read_json(run_dir / BENCH_SUBDIR / "phase0.json", {}) or {}).get("ok") is not True:
             ok = False
             notes.append("phase0: see bench/phase0.json")
@@ -1913,7 +1929,7 @@ def verifier_result(
                 "input": input_path.as_posix(),
                 "sha256": sha256_hex(data),
                 "size_bytes": len(data),
-                "command": f"python3 {CONTAINER_SCRIPTS}/benchmark.py inner-replay",
+                "command": f"python3 {CONTAINER_BENCH}/benchmark.py inner-replay",
                 "observed_result": f"{observed['alarm_kind']} at {observed['file']}:{line} in {observed['function']}",
             }
         ],
@@ -2434,7 +2450,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Repeatable benchmark of the Frama-C pipeline (docs/guides/benchmark.md)."
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    # The phase0 set has its own runner and options (scripts/benchmark_seeded.py run --help).
+    # The phase0 set has its own runner and options (benchmark/benchmark_seeded.py run --help).
     sub.add_parser("seeded", help="The phase0 set: seeded-bug projects (benchmark_seeded.py run; see its --help)")
     raw = sys.argv[1:] if argv is None else list(argv)
     if raw[:1] == ["seeded"]:

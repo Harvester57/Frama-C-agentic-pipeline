@@ -1,4 +1,4 @@
-"""Tests for scripts/wp_residual_census.py (Tier 2a: census of residual WP goals)."""
+"""Tests for tools/wp_residual_census.py (Tier 2a: census of residual WP goals)."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 # Frama-C Reference Manuals
 
-Upstream manuals for the tools the pipeline drives, all for Frama-C 33.0 (Arsenic). The container now runs Frama-C 35.0~~dev (Bromine); re-extract these manuals from the 35.0 PDFs with `scripts/extract_references.py` when they are published (the bundled PDFs stay labeled with their source version). They are large (19 to 112 pages each), so treat them as a **last resort**: first use the skill or brief you were given and [`../troubleshooting/README.md`](../troubleshooting/README.md). Consult a manual when you need the exact semantics of an option, an ACSL construct, an alarm kind, or a WP/Eva/E-ACSL message, and those sources don't cover it.
+Upstream manuals for the tools the pipeline drives, all for Frama-C 33.0 (Arsenic). The container now runs Frama-C 35.0~~dev (Bromine); re-extract these manuals from the 35.0 PDFs with `tools/extract_references.py` when they are published (the bundled PDFs stay labeled with their source version). They are large (19 to 112 pages each), so treat them as a **last resort**: first use the skill or brief you were given and [`../troubleshooting/README.md`](../troubleshooting/README.md). Consult a manual when you need the exact semantics of an option, an ACSL construct, an alarm kind, or a WP/Eva/E-ACSL message, and those sources don't cover it.
 
 Each `<name>.pdf` has a generated, greppable twin `<name>.md` in the same folder. **Search the `.md`, never read a manual whole.** Don't open a PDF unless the `.md` passage is garbled (see step 4). For E-ACSL, start with the hand-written [`./e-acsl-quickref.md`](./e-acsl-quickref.md), which covers wrapper and plug-in options, runtime output formats, and limitations that change verdicts.
 
@@ -55,8 +55,8 @@ Executable upstream examples mined from the Frama-C master archive (Eva/WP/E-ACS
 The `<folder>/<name>.md` files and [`./INDEX.md`](./INDEX.md) are generated, so don't edit them. [`./README.md`](./README.md) and [`./e-acsl-quickref.md`](./e-acsl-quickref.md) are hand-written. After adding, replacing, moving or deleting a PDF under `docs/references/<folder>/`, run this on the host (it needs poppler's `pdftotext` and `pip install pypdf`):
 
 ```text
-python scripts/extract_references.py          # rewrites every <name>.md and INDEX.md, deletes orphaned .md files
-python scripts/extract_references.py --check  # fails if a .md is missing, stale or orphaned (run by pytest)
+python tools/extract_references.py          # rewrites every <name>.md and INDEX.md, deletes orphaned .md files
+python tools/extract_references.py --check  # fails if a .md is missing, stale or orphaned (run by pytest)
 ```
 
 Then update the catalog above, and [`./e-acsl-quickref.md`](./e-acsl-quickref.md) if the E-ACSL manual changed.
