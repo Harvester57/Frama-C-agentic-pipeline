@@ -96,12 +96,7 @@ A fingerprint that matches one you already fixed means the fix missed it, and it
 - Before dispatching, check whether any file the fix will touch is in the dirty list. If one is, do not dispatch: the run executes the uncommitted version, which belongs to another session. Report it to the user.
 - Cut a worktree from the `INTEGRATION_BRANCH` tip and confirm it with `git merge-base`. Use branch `sup/<TARGET>-<slug>`.
 - Reproduce the failure in Docker from PowerShell, with the fixer's own `FRAMAC_RUN_TAG` and its own scratch run dir. Prefer a minimal fixture to the full target, since the fixer shares the broker with the live run. Put an explicit timeout on every Docker, fuzz, Eva and prover step. Clean up only containers carrying its own tag.
-- Write a regression test and show that it fails on the current code. Then fix the bug and loop until all of these are green:
-  - `pytest -n auto`
-  - `ruff check`
-  - `mypy`
-  - `python tools/check_generated_text.py`
-  - `python -m pytest tests/test_docs_structure.py -n auto`, if docs changed
+- Write a regression test and show that it fails on the current code. Then fix the bug and loop until `pytest -n auto`, `ruff check`, `mypy`, `python tools/check_generated_text.py`, `python tools/sync_skill_mirrors.py --check` (if `skills/` changed), and `python -m pytest tests/test_docs_structure.py -n auto` (if `docs/` changed) are all green.
 - Commit on its branch and return: the branch, the commit, the tests added (`file::test`), the reproduction command and the troubleshooting entry text.
 - Run at most one fixer per set of files and at most two at once.
 
@@ -110,7 +105,7 @@ A fingerprint that matches one you already fixed means the fix missed it, and it
 - Verify it yourself: read the diff and rerun the new test on the branch.
 - Dry-run the merge in a scratch worktree. If it touches files in the dirty list, leave the fix on its branch and report it.
 - In `hold` mode, queue the merge. In `live` mode, merge now.
-- After a merge that changes `skills/`, refresh the `.agents/skills/` and `.claude/skills/` copies if this checkout holds copies instead of links.
+- After a merge that changes `skills/`, sync the `.agents/skills/` and `.claude/skills/` mirrors with `python tools/sync_skill_mirrors.py` and verify with `--check`.
 - Write or update the troubleshooting entry in the thematic file under [`../../docs/troubleshooting/`](../../docs/troubleshooting/README.md):
   - Seen on: `TARGET`, run, date.
   - The exact error message.
