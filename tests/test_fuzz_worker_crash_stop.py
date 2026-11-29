@@ -250,12 +250,16 @@ def test_monitor_stops_surviving_workers_on_dispatch_crash_and_skips_in_round2(
                 )
                 stderr_writer.write(b"================== Job 6 exited with exit code 77 ============\n")
                 stderr_writer.flush()
+                # Yield briefly so the background stderr drainer thread reads the Job 6 exit line
+                # before the monitor loop checks job_watcher.snapshot() on loaded CI runners.
+                time.sleep(0.02)
                 raise subprocess.TimeoutExpired(self.argv, timeout or 0.05)
             # Without crash-stop, the process would sit until max_total_time; test should stop before tick 5.
             if self._tick >= 5:
                 stderr_writer.close()
                 self.returncode = 77
                 return 77
+            time.sleep(0.02)
             raise subprocess.TimeoutExpired(self.argv, timeout or 0.05)
 
     def _fake_signal(proc: Any, sig: int) -> None:
