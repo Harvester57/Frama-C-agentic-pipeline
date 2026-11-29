@@ -929,10 +929,8 @@ def compile_eacsl_binary(
         concurrency=concurrency,
         libc_checks=libc_checks,
     )
-    try:
-        _validate_sources(sources)
-        validate_machdep(machdep)
-    except ValueError:
+
+    def _reject_early() -> dict:
         res = _compile_eacsl_binary_uncached(
             sources,
             out_bin,
@@ -952,9 +950,24 @@ def compile_eacsl_binary(
         )
         res["cache"] = {"hit": False, "key": None}
         return res
+
+    try:
+        _validate_sources(sources)
+        validate_machdep(machdep)
+    except ValueError:
+        return _reject_early()
     cppflags, source_dirs = with_capture_include_dirs(cppflags, sources)
     cppflags = target_env.with_include_flags(cppflags)
     ldflags_extra = target_env.with_link_flags(ldflags_extra)
+    try:
+        _, is_modern = _resolve_eacsl_gcc()
+        has_pthread = concurrency if concurrency is not None else slice_has_pthread(sources)
+        build_eacsl_flag_sets(
+            cppflags, fuzzer=fuzzer_flag, concurrency=has_pthread, full_mtracking=uses_full_mtracking(is_modern)
+        )
+        _serialize_eacsl_passthrough(_build_eacsl_ld_tokens(fuzzer_flag, has_pthread, ldflags_extra))
+    except ValueError:
+        return _reject_early()
     target_fns = _discover_slice_functions(sources, functions, cppflags=cppflags, runner=runner)
 
     def _noted(res: dict) -> dict:

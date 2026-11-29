@@ -349,6 +349,8 @@ def test_eacsl_rejects_invalid_target_fns(tmp_path, monkeypatch, bad_fns):
 )
 def test_malformed_quotes_in_cppflags_and_ldflags_are_handled(tmp_path, monkeypatch, cppflags, ldflags):
     monkeypatch.setattr(fuzz_build, "_resolve_eacsl_gcc", lambda: ("e-acsl-gcc", True))
+    # Simulate clang on PATH so _discover_slice_functions would invoke clang -E if reached before flag validation.
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/clang" if name == "clang" else None)
     src = tmp_path / "m.c"
     src.write_text("int f(void) { return 0; }\n", encoding="utf-8")
     calls: list[list[str]] = []
