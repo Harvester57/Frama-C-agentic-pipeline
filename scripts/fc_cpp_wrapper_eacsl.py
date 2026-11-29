@@ -166,11 +166,7 @@ def count_const_union_rewrites(log: str) -> int:
 
 def const_union_rewrite_active(frontend_flags: str) -> bool:
     """Whether an E-ACSL frontend run with `frontend_flags` gets the `static const union` rewrite."""
-    return (
-        REWRITE_STATIC_CONST_UNIONS
-        and os.path.basename(__file__) in frontend_flags
-        and not is_env_off(DISABLE_ENV)
-    )
+    return REWRITE_STATIC_CONST_UNIONS and os.path.basename(__file__) in frontend_flags and not is_env_off(DISABLE_ENV)
 
 
 def run_eacsl(

@@ -91,9 +91,7 @@ def _make_build_json(
 
 
 @pytest.mark.unit
-def test_frontier_100_percent_selected_with_40k_unmerged_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_frontier_100_percent_selected_with_40k_unmerged_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """When 40,000 unmerged grown files exist alongside a 2,500-file frontier, 100% of the
     frontier is selected in Tier 1 ahead of unmerged mutations (and all 42,500 stay untouched).
     """

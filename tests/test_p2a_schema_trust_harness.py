@@ -593,6 +593,7 @@ def test_nanopb_end_to_end_generate_sidecar_schema_and_corpus_mapping(tmp_path: 
     written = sorted(p.read_bytes() for p in (tmp_path / "workspace" / "imported_corpus" / "nanopb").iterdir())
     assert written == [bytes([sel]) + seed_payload for sel in sorted(decode_selectors)]
 
+
 def test_generate_harness_cli_passes_globals_and_trust(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
     dag, model, layouts = _nanopb_fixture()

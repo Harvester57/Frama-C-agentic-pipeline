@@ -2300,7 +2300,9 @@ def test_exec_no_cache_rw_forces_read_only_mount(tmp_path, fake_engine, monkeypa
     monkeypatch.setenv("FRAMAC_CONTAINER_CMD", "python3 /opt/framac-pipeline/scripts/pipeline_make.py run build")
 
     assert (
-        R.main(["exec", "--run-dir", str(tmp_path / "run-1"), "--no-cache-rw", "--dry-run", "--", "docker", "run", "img"])
+        R.main(
+            ["exec", "--run-dir", str(tmp_path / "run-1"), "--no-cache-rw", "--dry-run", "--", "docker", "run", "img"]
+        )
         == 0
     )
     out = json.loads(capsys.readouterr().out)
