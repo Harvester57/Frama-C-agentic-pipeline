@@ -4347,15 +4347,6 @@ def _paren_group_at(text: str, open_idx: int) -> tuple[str, int]:
     return text[open_idx + 1 :], len(text)
 
 
-def _scan_to_semicolon(text: str, start: int) -> int:
-    """Index of the first top-level `;` at or after `start` (ACSL clauses end there)."""
-    top = _top_level_positions(text)
-    for i in range(start, len(text)):
-        if top[i] and text[i] == ";":
-            return i
-    return len(text)
-
-
 def extract_frame_clauses(acsl_text: str) -> dict:
     """
     Parse the frame clauses of one ACSL contract text:

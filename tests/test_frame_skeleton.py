@@ -6,8 +6,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -211,13 +209,6 @@ def test_straight_line_write_with_rhs_values_gets_a_precise_from() -> None:
     assert a["source"] == "ast"
     assert a["from"] == ["*(buf + (0 .. 1))", "len"]
     assert not any("other" in f for f in a["from"])
-
-
-def test_kill_switch_disables_the_skeleton(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FRAMAC_FRAME_SKELETON", "off")
-    assert fs.compute(_parse_value_record()) == {"status": "disabled"}
-    monkeypatch.delenv("FRAMAC_FRAME_SKELETON")
-    assert fs.compute(_parse_value_record())["status"] == "ok"
 
 
 def test_compute_never_raises_on_garbage() -> None:

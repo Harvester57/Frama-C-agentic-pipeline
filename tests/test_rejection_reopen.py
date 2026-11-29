@@ -25,11 +25,6 @@ PRED = r"\valid_read(p)"
 FUZZ_REPORT = "workspace/reports/fuzz/snmp.json"
 
 
-@pytest.fixture(autouse=True)
-def _reopen_on(monkeypatch):
-    monkeypatch.delenv(ledger.REOPEN_ENV, raising=False)
-
-
 def _load(run_dir: Path, name: str):
     return json.loads((run_dir / name).read_text(encoding="utf-8"))
 
@@ -479,39 +474,6 @@ def test_a_located_toolchain_artifact_is_reopened_by_a_new_reproducer(run_dir):
     _reject(run_dir, "toolchain_artifact", "located")
     assert _fuzz(run_dir, artifact="workspace/crashes/snmp/crash-other")["reopened"] == 1
     assert _cand(run_dir)["reopened"][0]["rejection_class"] == "toolchain_artifact"
-
-
-# ------------------------------------------------------------------ A/B switch
-
-
-def test_flag_off_restores_the_earlier_behaviour(run_dir, monkeypatch):
-    monkeypatch.setenv(ledger.REOPEN_ENV, "off")
-    _seed_run(run_dir)
-    _reject(run_dir, basis="model")
-    assert "last_rejection" not in _cand(run_dir)
-
-    out = _breaker(run_dir)
-    assert set(out) == {
-        "agent_id",
-        "role",
-        "seeds_promoted",
-        "candidates_added",
-        "strengthening_requests_added",
-        "proof_gaps_recorded",
-        "code_faults_recorded",
-    }
-    cand = _cand(run_dir)
-    assert cand["status"] == "verified"
-    assert not {"reopened", "contradicting_evidence", "last_rejection"} & set(cand)
-    u = _unit(run_dir)
-    assert u["status"] == "blocked" and u["evidence"][-1]["result"] == "breaker_crash_found"
-    assert all(a["decision"] == "rejected" for a in u["attempts"])
-
-    # The earlier fuzz behaviour, kept as it was: the units become `candidate` while the candidate
-    # stays `verified` (nothing asks for a second verdict).
-    _fuzz(run_dir)
-    assert _cand(run_dir)["status"] == "verified"
-    assert _unit(run_dir)["status"] == "candidate"
 
 
 # ------------------------------------------------------------------ validator and report

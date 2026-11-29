@@ -260,10 +260,9 @@ def test_p7f_dual_prebuilt_enabled_vs_legacy_off(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(fuzz_build, "compile_eacsl_binary", fake_eacsl)
     monkeypatch.setattr(fuzz_build, "compile_sanitizer_binary", fake_san)
 
-    # Legacy mode (FRAMAC_FUZZ_EXPLORE_JUDGE=off): exact legacy output path, no dual build.
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
+    # Explicit dual_prebuilt=False: exact single-binary output path, no dual build.
     legacy_out = tmp_path / "legacy" / "fuzz_mod"
-    legacy = fuzz_build.build_module_binary(["mod.c"], legacy_out, engine="auto")
+    legacy = fuzz_build.build_module_binary(["mod.c"], legacy_out, engine="auto", dual_prebuilt=False)
     assert legacy["engine_used"] == "eacsl"
     assert legacy["compile"]["binary"] == str(legacy_out.with_name("fuzz_mod.e-acsl"))
     assert "binaries" not in legacy

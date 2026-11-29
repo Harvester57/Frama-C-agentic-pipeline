@@ -65,7 +65,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 from collections import defaultdict, deque
@@ -112,21 +111,12 @@ INPUT_READERS = frozenset(
     }
 )
 LIBRARY_KINDS = frozenset({"static_lib", "shared_lib"})
-HARNESS_SCOPE_V2_ENV = "FRAMAC_HARNESS_SCOPE_V2"
-_OFF_VALUES = frozenset({"off", "0", "false", "no"})
 UNIT_VISIBILITIES = frozenset({"executable", "plugin_so", "public_lib", "internal_convenience"})
 # The deciding source of an untrusted function, most specific first.
 SOURCE_ORDER = ("threat_model", "default", "call_graph", "codeql")
 UNTRUSTED, TRUSTED = "untrusted", "trusted"
 STATUS_OK, STATUS_NONE, STATUS_INVALID = "ok", "no_threat_model", "invalid_threat_model"
 MAX_REASONS = 6
-
-
-def harness_scope_v2_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True unless FRAMAC_HARNESS_SCOPE_V2 is explicitly off/0/false/no (default on)."""
-    src = os.environ if env is None else env
-    raw = (src.get(HARNESS_SCOPE_V2_ENV) or "").strip().lower()
-    return raw not in _OFF_VALUES
 
 
 def unit_visibility_of(unit: str, units: Mapping[str, dict[str, Any]]) -> str:
@@ -693,7 +683,7 @@ def compute_trust(
     scope_v2: bool | None = None,
 ) -> dict:
     """The trust annotation of a model: {functions, units, summary, warnings} (see the module doc)."""
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     idx = _Index(model)
     marks = _Marks()
     warnings: list[str] = []
@@ -1046,10 +1036,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     if problems:
         model["warnings"].append(f"schema: {problems[:5]}")
     atomic_write_json(args.model, model)
-    if harness_scope_v2_enabled():
-        for w in block["warnings"]:
-            if "missing from" in w:
-                print(f"warning: {w}", file=sys.stderr)
+    for w in block["warnings"]:
+        if "missing from" in w:
+            print(f"warning: {w}", file=sys.stderr)
     out = {
         "ok": True,
         "threat_model": block["threat_model"],

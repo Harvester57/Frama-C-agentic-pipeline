@@ -26,7 +26,7 @@ If a symptom is not listed in the thematic guides below, look it up in the upstr
 
 ### Resolved & Archived Entries
 
-[`./resolved.md`](./resolved.md) holds the entries moved out of the guides above because nothing in them is still actionable: the pipeline defect is fixed on `main`, what they describe no longer exists, or the one-off workaround is no longer needed. They are kept verbatim, grouped by the guide they came from, each with an `Archived` bullet giving the date and reason. Search it when an old error message is not in the thematic guides.
+Entries whose pipeline defect is fixed on `main`, whose described component no longer exists, or whose one-off workaround is no longer needed are removed from the thematic guides above and preserved in git history (`git log -S "<symptom>" -- docs/troubleshooting/`). [`./resolved.md`](./resolved.md) is kept as a pointer stub to git history so older cross-references stay valid.
 
 ---
 

@@ -26,14 +26,6 @@ FUZZ_REPORT_SCHEMA = REPO_ROOT / "schemas" / "fuzz_report.schema.json"
 
 
 @pytest.mark.unit
-def test_fuzz_crash_stop_env_toggle() -> None:
-    assert R.fuzz_crash_stop_enabled({}) is True
-    assert R.fuzz_crash_stop_enabled({R.FUZZ_CRASH_STOP_ENV: "on"}) is True
-    for off_val in ("0", "false", "no", "off", "OFF"):
-        assert R.fuzz_crash_stop_enabled({R.FUZZ_CRASH_STOP_ENV: off_val}) is False
-
-
-@pytest.mark.unit
 def test_job_exit_stream_parses_chunked_and_eof_lines() -> None:
     chunks = [
         b"INFO: running 4 workers\n================== Job 3 exited ",
@@ -304,8 +296,6 @@ def test_monitor_stops_surviving_workers_on_dispatch_crash_and_skips_in_round2(
     assert res.timed_out is False
 
     # End-to-end through run_fuzz_campaign + run_campaign_rounds (7 workers, 3086 s budget).
-    monkeypatch.delenv(R.FUZZ_CRASH_STOP_ENV, raising=False)
-    monkeypatch.delenv(R.FUZZ_PLATEAU_STOP_ENV, raising=False)
     monkeypatch.setattr(R, "enforced_memory_mb", lambda: None)
     monkeypatch.setattr(R, "defined_process_launchers", lambda _b: [])
     monkeypatch.setattr(sandbox_exec, "run_sandboxed", R._ORIG_RUN_SANDBOXED)
@@ -543,11 +533,7 @@ def test_run_campaign_rounds_recovers_lost_worker_budget_via_effective_fuzz_s(tm
 
 @pytest.mark.unit
 def test_crash_stop_runs_even_when_plateau_stop_is_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With `FRAMAC_FUZZ_PLATEAU_STOP=off` and default `FRAMAC_FUZZ_CRASH_STOP=on`, the monitor still
-    runs with `detector=None` and `stop_on_crash=True`.
-    """
-    monkeypatch.setenv(R.FUZZ_PLATEAU_STOP_ENV, "off")
-    monkeypatch.delenv(R.FUZZ_CRASH_STOP_ENV, raising=False)
+    """With `plateau_enabled=False`, the monitor still runs with `detector=None` and `stop_on_crash=True`."""
     monkeypatch.setattr(R, "enforced_memory_mb", lambda: None)
     monkeypatch.setattr(R, "defined_process_launchers", lambda _b: [])
     monkeypatch.setattr(sandbox_exec, "run_sandboxed", R._ORIG_RUN_SANDBOXED)
@@ -562,7 +548,15 @@ def test_crash_stop_runs_even_when_plateau_stop_is_disabled(tmp_path: Path, monk
     monkeypatch.setattr(R, "_run_sandboxed_with_plateau_monitor", fake_monitor)
     binary = tmp_path / "fuzz_mod.san"
     binary.write_bytes(b"bin")
-    res = R.run_fuzz_campaign(binary, tmp_path / "corpus", tmp_path / "arts", max_time=60, workers=4, dispatch_cases=10)
+    res = R.run_fuzz_campaign(
+        binary,
+        tmp_path / "corpus",
+        tmp_path / "arts",
+        max_time=60,
+        workers=4,
+        dispatch_cases=10,
+        plateau_enabled=False,
+    )
     assert seen == {"detector": None, "stop_on_crash": True}
     assert res["status"] == "clean"
 

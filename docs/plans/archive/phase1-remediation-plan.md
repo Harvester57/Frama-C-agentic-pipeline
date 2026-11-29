@@ -64,7 +64,7 @@ These settle choices the steps left open. Each step below applies them without r
 | D17 | How one bug seen at two sites becomes one finding (D1b). | **Through the existing `duplicate` rejection class.** S4 records the link (`related`) and the brief shows it. The verifier of the second candidate rejects it as `duplicate`, naming the first, as `crash_verifier_brief.md` already describes. No `same_root_cause_as` field and no change to `ingest-verifier`. The cost is one verifier run for the second candidate. |
 | D18 | How D2 keeps a gated module's units out of WP. | **`ledger.py gate-reach`.** Reach rows record `origin`. `phase0_gates.check` passes a row whose only failure is dynamic. `gate-reach` gives the planned units of each dynamically gated module `reach_gated` evidence and the status `blocked` with the reason `dynamic_reach_gap: <entry points>`, and returns them to `planned` when the gap is gone. `blocked`, not `deferred`: the ledger refuses `deferred` on a unit that carries evidence. `wp_scheduler.py init` and the `wp-replay` recipe call it. |
 | D19 | F6's CPU-second floor and the `stopped` names. | **`MIN_ROUND_CPU_S = 10`**, fixed. A new round needs at least that many CPU-seconds left, CPU-seconds being wall seconds times workers. `stopped` keeps the names in the code (`time_budget_spent`, `every_case_skipped`, `unskippable_case`, `rebuild_failed`, `crash_in_skipped_case`) and gains `no_new_case` and `insufficient_memory`. |
-| D20 | How S6 is cut. | **S6a** (F6 and `stopped`) and **S6b** (D7's two-byte selector). S6b comes last, after S5, because it changes `harness_reach.py`. Its selector is `identity16`: the first two input bytes, little-endian, are the case. **S6b moved after the merge** (user, 2026-11-17): F3 no longer loses cases silently, since more than 256 cases is refused, so the selector is an extension, and no validation target needs it. **Reversed the same day (user):** S6b was merged into `phase1-remediation` before the merge to `main`, together with H1 of [`./header-entry-points-plan.md`](./header-entry-points-plan.md), which needs it. V therefore runs on a tree that has both. |
+| D20 | How S6 is cut. | **S6a** (F6 and `stopped`) and **S6b** (D7's two-byte selector). S6b comes last, after S5, because it changes `harness_reach.py`. Its selector is `identity16`: the first two input bytes, little-endian, are the case. **S6b moved after the merge** (user, 2026-11-17): F3 no longer loses cases silently, since more than 256 cases is refused, so the selector is an extension, and no validation target needs it. **Reversed the same day (user):** S6b was merged into `phase1-remediation` before the merge to `main`, together with H1 of [`./header-entry-points-plan.md`](../header-entry-points-plan.md), which needs it. V therefore runs on a tree that has both. |
 | D21 | When a coverage report is usable for F7. | **Status `ok`, or `partial` with `inputs.not_replayed` 0 or absent**, as `harness_reach.partial_coverage_reason` reads it. A function the report does not list counts as not executed, as in the dynamic reach gate. |
 
 ## Rules for every step
@@ -476,7 +476,7 @@ Added by the re-check, for the steps before the merge:
   - **Measured:**
     - libmnl: `mnl_socket_fdopen` stopped at `socket.c:183` before and runs clean after.
     - minmea: MINMEA-01 now reaches its real bug at `minmea.c:656` on E-ACSL.
-    - The probe, the commands and the remaining gaps are in [`../troubleshooting/eacsl-and-fuzzing.md`](../troubleshooting/eacsl-and-fuzzing.md).
+    - The probe, the commands and the remaining gaps are in [`../troubleshooting/eacsl-and-fuzzing.md`](../../troubleshooting/eacsl-and-fuzzing.md).
   - **Not done:**
     - minmea's `fuzz_rte_initialized: false` was dropped from `benchmark/manifest.json` (2026-11-14). The next benchmark run differs from the stored baselines on minmea's E-ACSL campaign; explain that difference when re-baselining. QCBOR's and CryptoLib's opt-outs stay until they are checked the same way.
     - `test_every_shim_wrapper_compiles_against_the_host_libc` runs only where clang and glibc headers exist. The image has no pytest, so the full-table compile was checked by hand in the container.
@@ -569,7 +569,7 @@ Added by the re-check, for the steps before the merge:
   - `keep_going.stopped` recorded on every campaign that ran in dispatch rounds;
   - leaks parsed: no `unparsed_leak` candidate whose replay log holds a LeakSanitizer report;
   - `validate_artifacts.py run-dir .` passes in each run directory.
-- **Record:** `docs/runs/<date>-phase1-validation.md`, and every pipeline bug met in [`../troubleshooting/README.md`](../troubleshooting/README.md)'s documents.
+- **Record:** `docs/runs/<date>-phase1-validation.md`, and every pipeline bug met in [`../troubleshooting/README.md`](../../troubleshooting/README.md)'s documents.
 - **Then:** record the baseline `phase1-r1` with every candidate-count change explained, and merge `phase1-remediation` to `main` (D10).
 
 ## Order and parallelism

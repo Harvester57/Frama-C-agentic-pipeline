@@ -70,35 +70,6 @@ def _extract_probe_paths(argv: list[str]) -> list[Path]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "val,expected",
-    [
-        (None, True),
-        ("", True),
-        ("on", True),
-        ("ON", True),
-        (" 1 ", True),
-        ("true", True),
-        ("True", True),
-        ("yes", True),
-        ("YES", True),
-        ("off", False),
-        ("OFF", False),
-        (" 0 ", False),
-        ("false", False),
-        ("False", False),
-        ("no", False),
-        ("NO", False),
-    ],
-)
-def test_harness_probe_enabled_flag(monkeypatch, val, expected):
-    if val is None:
-        monkeypatch.delenv("FRAMAC_HARNESS_PROBE", raising=False)
-    else:
-        monkeypatch.setenv("FRAMAC_HARNESS_PROBE", val)
-    assert HS.harness_probe_enabled() is expected
-
-
 # ---------------------------------------------------------------------------
 # Schema validation tests (Contract 1 + probe summary block)
 # ---------------------------------------------------------------------------
@@ -320,8 +291,7 @@ def test_classify_probe_cases_all_five_states_and_unique_overflow():
 # ---------------------------------------------------------------------------
 
 
-def test_run_smoke_probe_off_skips_probe_and_omits_block(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_HARNESS_PROBE", "off")
+def test_run_smoke_probe_zero_skips_probe_and_omits_block(tmp_path, monkeypatch):
     sidecar = _write_sidecar(tmp_path, "mod_probe_off", dispatch_case_count=3)
     san_bin = _make_fake_bin(tmp_path / "fuzz_mod_probe_off.san")
     out_json = tmp_path / "smoke_off.json"
@@ -338,6 +308,7 @@ def test_run_smoke_probe_off_skips_probe_and_omits_block(tmp_path, monkeypatch):
         sidecar_path=sidecar,
         out_json=out_json,
         san_bin=san_bin,
+        probe_secs=0,
     )
 
     assert rc == 0

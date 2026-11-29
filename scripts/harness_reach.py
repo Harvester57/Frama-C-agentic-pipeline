@@ -109,7 +109,6 @@ from generate_harness import (  # noqa: E402
     dispatch_selector_width,
 )
 from module_map import ModuleMap, load_sidecars  # noqa: E402
-from trust import harness_scope_v2_enabled  # noqa: E402
 
 DEFAULT_DAG = Path("workspace/reports/callgraph_dag.json")
 DEFAULT_HARNESS_DIR = Path("workspace/harnesses")
@@ -258,7 +257,7 @@ def sidecar_exemptions(
         return {}
     raw = sidecar.get("reach_exempt")
     exempt = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     if v2:
         caller_maps: dict[str | None, dict[str, set[str]]] = {}
         for field in ("api_auto_exempt", "api_skipped"):
@@ -639,7 +638,7 @@ def check_module(
     only (`direct`); `reached_only_through` lists the others some root calls into, with those roots.
     An `argv` harness (the program's `main` is the entry) keeps the transitive reach.
     """
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     by_name = _functions_by_name(dag)
     fn_names = set(by_name)
     unit = mm.unit_of(module) if mm is not None else module
@@ -787,7 +786,7 @@ def check_unit(
     (all of them without a harness), or None when it has nothing to answer for: a unit-named harness
     covers the whole unit, and Tier 3 code without a harness is deferred by design.
     """
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     info = mm.modules.get(unit) or {}
     tier = info.get("tier")
     if not harness_modules and unit in module_exempt and _is_harnessed_tier(tier):
@@ -959,7 +958,7 @@ def run_check(
     *,
     scope_v2: bool | None = None,
 ) -> dict[str, Any]:
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     dag = load_json_strict(dag_path)
     if not isinstance(dag, dict):
         raise ValueError(f"{dag_path}: not a call-graph DAG object")
@@ -2005,7 +2004,7 @@ def check_dynamic(
     as never executed unless proven by a fuzz crash. With the Phase 0 `model`, the row also reports the
     public header functions the corpus never executed (`_header_api_fields`); they decide nothing.
     """
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     resolved_hdir = harnesses_dir if harnesses_dir is not None else harness_dir
     sidecar = _load_module_sidecar(module, mm, resolved_hdir)
     functions = dag.get("functions") or {}
@@ -2132,7 +2131,7 @@ def run_dynamic(
     harnesses_dir: Path | None = None,
     scope_v2: bool | None = None,
 ) -> dict[str, Any]:
-    v2 = harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     resolved_hdir = harnesses_dir if harnesses_dir is not None else harness_dir
     dag = load_json_strict(dag_path)
     if not isinstance(dag, dict):

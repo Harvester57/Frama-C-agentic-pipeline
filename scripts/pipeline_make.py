@@ -54,7 +54,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cache  # noqa: E402
-import harness_smoke  # noqa: E402
 import phase0_gates  # noqa: E402
 import proof_carry  # noqa: E402
 import resources  # noqa: E402
@@ -141,7 +140,7 @@ DEFAULT_PROFILE = "standard"
 # params.json's fuzz_budget for a module replaces all of this for that module.
 FUZZ_BUDGET_BY_PROFILE = {"quick": 60, "standard": 120, "deep": 900}
 FUZZ_UNIT_CAP_BY_PROFILE = {"quick": 480, "standard": 1200, "deep": 7200}
-# P3 sublinear budget constants (active under FRAMAC_FUZZ_EXPLORE_JUDGE).
+# P3 sublinear budget constants.
 P3_FUZZ_PER_CASE_BY_PROFILE = {"quick": 60, "standard": 600, "deep": 3600}
 P3_FUZZ_BASE_CAP_BY_PROFILE = {"quick": 480, "standard": 7200, "deep": 43200}
 P3_FUZZ_BASE_CASES = 12
@@ -151,21 +150,6 @@ MIN_FUZZ_WALL_S = 30
 DEFAULT_EVA_SLEVEL = 100
 MODULE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$")
 FUNCTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-def harness_smoke_enabled() -> bool:
-    """True when FRAMAC_HARNESS_SMOKE enables the standalone harness smoke gate (default on; `=off` disables)."""
-    return harness_smoke.harness_smoke_enabled()
-
-
-def harness_probe_enabled() -> bool:
-    """True when FRAMAC_HARNESS_PROBE enables the advisory per-case health probe (default on; `=off` disables)."""
-    return harness_smoke.harness_probe_enabled()
-
-
-def fuzz_explore_judge_enabled() -> bool:
-    """True when FRAMAC_FUZZ_EXPLORE_JUDGE enables P2/P3/P7f explore/judge and sublinear budgets (default on; `=off` disables)."""
-    return resources.fuzz_explore_judge_enabled()
 
 
 def sublinear_unit_cap(profile: str, cases: int) -> int:
@@ -371,7 +355,7 @@ PARAM_TYPES: dict[str, type] = {
 
 
 def default_params(profile: str) -> dict:
-    budget_table = P3_FUZZ_PER_CASE_BY_PROFILE if fuzz_explore_judge_enabled() else FUZZ_BUDGET_BY_PROFILE
+    budget_table = P3_FUZZ_PER_CASE_BY_PROFILE
     return {
         "eva_slevel": DEFAULT_EVA_SLEVEL,
         "eva_mlevel": 0,
@@ -1345,20 +1329,16 @@ def harness_case_count(sidecar: dict | None) -> int:
 
 def allocate_fuzz_budgets(plan: Plan) -> None:
     """
-    The fuzz budget of each fuzzed module without a params.json override: FUZZ_BUDGET_BY_PROFILE per
-    harness case, with the campaigns of one link unit together capped at FUZZ_UNIT_CAP_BY_PROFILE
-    (scaled down in proportion, at least MIN_FUZZ_BUDGET_S each). Under FRAMAC_FUZZ_EXPLORE_JUDGE,
-    P3 sublinear scaling (`sublinear_unit_cap`) and raised per-case budgets apply instead, and
+    The fuzz budget of each fuzzed module without a params.json override: P3_FUZZ_PER_CASE_BY_PROFILE
+    per harness case, with the campaigns of one link unit together capped by sublinear scaling
+    (`sublinear_unit_cap`, scaled down in proportion, at least MIN_FUZZ_BUDGET_S each), and
     `fuzz_workers_cap` records the wall-floor worker clamp (`clamp_fuzz_workers`).
     The plan records how each budget was set in the module's params (`fuzz_budget_source`: params,
     cases or unit_cap; `fuzz_cases`). A params.json budget above the unit cap is kept, with a tuning
     warning; so is a unit that the MIN_FUZZ_BUDGET_S floor keeps above its cap. Both warnings reach
     `gen` and `run` output.
     """
-    explore_judge = fuzz_explore_judge_enabled()
-    per_case_table = P3_FUZZ_PER_CASE_BY_PROFILE if explore_judge else FUZZ_BUDGET_BY_PROFILE
-    per_case = per_case_table.get(plan.profile, per_case_table[DEFAULT_PROFILE])
-    legacy_cap = FUZZ_UNIT_CAP_BY_PROFILE.get(plan.profile, FUZZ_UNIT_CAP_BY_PROFILE[DEFAULT_PROFILE])
+    per_case = P3_FUZZ_PER_CASE_BY_PROFILE.get(plan.profile, P3_FUZZ_PER_CASE_BY_PROFILE[DEFAULT_PROFILE])
     by_unit: dict[str, list[ModulePlan]] = {}
     for name, mod in plan.modules.items():
         if not mod.fuzz:
@@ -1367,7 +1347,7 @@ def allocate_fuzz_budgets(plan: Plan) -> None:
         if "fuzz_budget" in (plan.params_doc.get("modules", {}).get(name) or {}):
             mod.params["fuzz_budget_source"] = "params"
             budget = mod.params.get("fuzz_budget")
-            cap = sublinear_unit_cap(plan.profile, cases) if explore_judge else legacy_cap
+            cap = sublinear_unit_cap(plan.profile, cases)
             if isinstance(budget, int) and budget > cap:
                 warning = (
                     f"fuzz budget: params.json sets {budget} CPU-seconds, above the {cap} the {plan.profile} "
@@ -1376,7 +1356,7 @@ def allocate_fuzz_budgets(plan: Plan) -> None:
                 )
                 mod.warnings.append(warning)
                 plan.warnings.append(f"{name}: {warning}")
-            if explore_judge and isinstance(budget, int):
+            if isinstance(budget, int):
                 mod.params["fuzz_workers_cap"] = clamp_fuzz_workers(max(1, budget), budget)
             continue
         mod.params["fuzz_cases"] = cases
@@ -1385,7 +1365,7 @@ def allocate_fuzz_budgets(plan: Plan) -> None:
         by_unit.setdefault(plan.mm.unit_of(name), []).append(mod)
     for unit, mods in by_unit.items():
         unit_cases = sum(m.params["fuzz_cases"] for m in mods)
-        cap = sublinear_unit_cap(plan.profile, unit_cases) if explore_judge else legacy_cap
+        cap = sublinear_unit_cap(plan.profile, unit_cases)
         total = sum(m.params["fuzz_budget"] for m in mods)
         if total > cap:
             for m in mods:
@@ -1398,10 +1378,9 @@ def allocate_fuzz_budgets(plan: Plan) -> None:
                     f"{cap} cap under the {plan.profile} profile, because each campaign keeps at least "
                     f"{MIN_FUZZ_BUDGET_S}; set `fuzz_budget` per module with `params set` to stay within the cap"
                 )
-        if explore_judge:
-            for m in mods:
-                b = int(m.params["fuzz_budget"])
-                m.params["fuzz_workers_cap"] = clamp_fuzz_workers(max(1, b), b)
+        for m in mods:
+            b = int(m.params["fuzz_budget"])
+            m.params["fuzz_workers_cap"] = clamp_fuzz_workers(max(1, b), b)
 
 
 def _unit_note(plan: Plan, unit: str) -> str:
@@ -1555,18 +1534,10 @@ def render_modules_mk(plan: Plan) -> str:
         # PROFILE is for the reader of modules.mk: recipes take the profile through the values it set
         # (FUZZ_BUDGET_<mod>, ...), never directly.
         _assign("PROFILE", plan.profile),
-        # Only emitted when enabled so default (flags=off) runs keep the exact modules.mk they always got.
-        *([_assign("HARNESS_SMOKE", "1")] if harness_smoke_enabled() else []),
-        *(
-            [
-                _assign("HARNESS_PROBE", "1"),
-                _assign("HARNESS_PROBE_ARGS", "--probe-secs 5"),
-                "export FRAMAC_HARNESS_PROBE := on",
-            ]
-            if harness_probe_enabled()
-            else []
-        ),
-        *([_assign("FUZZ_EXPLORE_JUDGE", "1")] if fuzz_explore_judge_enabled() else []),
+        _assign("HARNESS_SMOKE", "1"),
+        _assign("HARNESS_PROBE", "1"),
+        _assign("HARNESS_PROBE_ARGS", "--probe-secs 5"),
+        _assign("FUZZ_EXPLORE_JUDGE", "1"),
         _assign("MODULES", " ".join(plan.modules)),
         _assign("FUZZ_MODULES", " ".join(plan.fuzz_modules)),
         _assign("EVA_MODULES", " ".join(plan.eva_modules)),
@@ -1816,37 +1787,6 @@ STAGE_OF_TARGET = {
     "wp-sweep": 12,
     "report": 13,
 }
-# Legacy stage grouping preserved in `run_targets` when both FRAMAC_HARNESS_SMOKE and
-# FRAMAC_FUZZ_EXPLORE_JUDGE are off and no new P3/P4 target is requested.
-_LEGACY_STAGE_OF_TARGET = {
-    "slice-init": 0,
-    "dag": 1,
-    "stubs": 1,
-    "stub-check": 2,
-    "security-props": 3,
-    "reach-gate": 3,
-    "seed": 3,
-    "build": 4,
-    "selftest": 4,
-    "seeds": 4,
-    "fuzz": 4,
-    "eva": 4,
-    "eva-tune-base": 4,
-    "eva-tune": 5,
-    "coverage": 5,
-    "flamegraph": 6,
-    "reach-dynamic": 6,
-    "facts": 6,
-    "ingest": 6,
-    "replay": 6,
-    "minimize": 6,
-    "wp-replay": 6,
-    "wp-queue": 6,
-    "wp-baseline": 6,
-    "wp-sweep": 7,
-    "report": 8,
-}
-_NEW_STAGE_TARGETS = frozenset({"smoke", "judge", "eacsl-fuzz"})
 # Phase 0 targets that write what the plan reads: they run even when the current DAG is unusable.
 PHASE0_INPUT_TARGETS = frozenset({"slice-init", "dag", "stubs", "security-props"})
 MODULE_TARGET_PREFIXES = (
@@ -1901,17 +1841,16 @@ def _split_module_target(target: str) -> tuple[str, str] | None:
     return None
 
 
-def _stage(target: str, *, legacy: bool = False) -> int | None:
-    table = _LEGACY_STAGE_OF_TARGET if legacy else STAGE_OF_TARGET
-    if target in table:
-        return table[target]
+def _stage(target: str) -> int | None:
+    if target in STAGE_OF_TARGET:
+        return STAGE_OF_TARGET[target]
     split = _split_module_target(target)
     if split is None:
         return None
     kind, _ = split
     if kind == "module":
-        return table["build"] if legacy else table["ingest"]
-    return table.get(kind)
+        return STAGE_OF_TARGET["ingest"]
+    return STAGE_OF_TARGET.get(kind)
 
 
 def _target_problem(target: str, plan: Plan) -> str | None:
@@ -1983,19 +1922,13 @@ def _node_deps(node: str, plan: Plan) -> list[str]:
         return []
     kind, _, mod = node.partition("-")
     if kind == "fuzz" and mod:
-        return ["selftest"] if fuzz_explore_judge_enabled() else ["selftest", f"build-{mod}"]
+        return ["selftest"]
     if kind == "module":
         deps: list[str] = []
         if mod in plan.fuzz_modules:
-            if fuzz_explore_judge_enabled() or harness_smoke_enabled():
-                deps.append(f"build-{mod}")
-            if harness_smoke_enabled():
-                deps.append(f"smoke-{mod}")
-            deps.append(f"fuzz-{mod}")
-            if fuzz_explore_judge_enabled():
-                deps.append(f"judge-{mod}")
-                if plan.profile == "deep":
-                    deps.append(f"{EACSL_FUZZ_PREFIX}{mod}")
+            deps.extend([f"build-{mod}", f"smoke-{mod}", f"fuzz-{mod}", f"judge-{mod}"])
+            if plan.profile == "deep":
+                deps.append(f"{EACSL_FUZZ_PREFIX}{mod}")
         if mod in plan.eva_modules:
             deps.append(f"eva-{mod}")
         return deps
@@ -2249,18 +2182,8 @@ def run_targets(
         make_bin, make_runner = found, _subprocess_make_runner
     jobs = max(1, int(jobs or _make_jobs()))
 
-    use_legacy_stages = (
-        not fuzz_explore_judge_enabled()
-        and not harness_smoke_enabled()
-        and not any(
-            t in _NEW_STAGE_TARGETS or ((sp := _split_module_target(t)) is not None and sp[0] in _NEW_STAGE_TARGETS)
-            for t in targets
-        )
-    )
     expanded_module_targets: set[str] = set()
-    if not use_legacy_stages and any(
-        (sp := _split_module_target(t)) is not None and sp[0] == "module" for t in targets
-    ):
+    if any((sp := _split_module_target(t)) is not None and sp[0] == "module" for t in targets):
         expand_plan = build_plan(run_dir, templates_dir)
         expanded: list[str] = []
         for t in targets:
@@ -2286,9 +2209,9 @@ def run_targets(
             priv_makefile = priv_dir / "Makefile"
             make_runner = _private_make_runner(priv_makefile, make_runner)
         log = stack.enter_context(open(run_dir / log_rel, "w", encoding="utf-8", newline="\n"))
-        stages = sorted({s for t in targets if (s := _stage(t, legacy=use_legacy_stages)) is not None})
+        stages = sorted({s for t in targets if (s := _stage(t)) is not None})
         for stage in stages:
-            stage_targets = [t for t in targets if _stage(t, legacy=use_legacy_stages) == stage]
+            stage_targets = [t for t in targets if _stage(t) == stage]
             plan, _ = _generate(run_dir, templates_dir, private_dir=priv_dir)
             summary.update(excluded=plan.excluded, warnings=plan.warnings)
             runnable = []
@@ -2866,9 +2789,9 @@ def _publish_swept_proofs(
     """
     Publish every function this sweep re-proved `all_proven` to the `proofs` cache (run store; the
     shared store too with FRAMAC_CACHE_MODE=rw), so the next run can replay it (`wp-replay`).
-    FRAMAC_PROOF_CARRY=off or a disabled cache publishes nothing. A failure is a warning only.
+    A disabled cache publishes nothing. A failure is a warning only.
     """
-    if not proof_carry.flag_enabled() or not cache.enabled(run_dir):
+    if not cache.enabled(run_dir):
         for row in results:
             row["published"] = False
         return 0
@@ -2910,7 +2833,7 @@ def wp_replay(run_dir: Path | str = ".", plan: Plan | None = None, script_runner
     credits never become prove tasks. Holds the `wp-sweep` lock: it never runs beside a sweep.
     """
     run_dir = Path(run_dir).resolve()
-    if not proof_carry.flag_enabled() or not cache.enabled(run_dir):
+    if not cache.enabled(run_dir):
         return proof_carry.replay(run_dir, None)  # writes the skipped summary
     plan = plan or build_plan(run_dir)
     ingest_fn, mark_fn = proof_carry.ledger_runner(script_runner or _script_runner(run_dir))

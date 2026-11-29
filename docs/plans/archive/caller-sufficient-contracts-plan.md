@@ -1,6 +1,6 @@
 # Caller-Sufficient Contracts: Semantic Contract Checks and Brief Context
 
-This plan follows a reading of five papers on 2026-11-17 and keeps only what transfers to the Frama-C agentic verification pipeline ([`../guides/v2-design.md`](../guides/v2-design.md), [`../guides/agentic-swarm.md`](../guides/agentic-swarm.md)). It builds on the contract shape and the residual census of [`./proof-papers-generalization-plan.md`](./proof-papers-generalization-plan.md), both merged.
+This plan follows a reading of five papers on 2026-11-17 and keeps only what transfers to the Frama-C agentic verification pipeline ([`../../guides/v2-design.md`](../../guides/v2-design.md), [`../../guides/agentic-swarm.md`](../../guides/agentic-swarm.md)). It builds on the contract shape and the residual census of [`../proof-papers-generalization-plan.md`](../proof-papers-generalization-plan.md), both merged.
 
 ## Where the ideas come from
 
@@ -14,7 +14,7 @@ This plan follows a reading of five papers on 2026-11-17 and keeps only what tra
 
 ## Premises that constrain the design
 
-- Rule 1 of [`../../skills/framac-wp/prover_brief.md`](../../skills/framac-wp/prover_brief.md) forbids any C token change in the target. Every check below works on a generated probe file outside `workspace/work/`.
+- Rule 1 of [`../../skills/framac-wp/prover_brief.md`](../../../skills/framac-wp/prover_brief.md) forbids any C token change in the target. Every check below works on a generated probe file outside `workspace/work/`.
 - Limits that decide a result stay fixed whatever the machine: the probe runs with a fixed prover timeout.
 - Deterministic work is a script; judgment stays with the prover agent. The semantic checks are scripts. What a caller needs is judgment, so the script only shows the call sites and the prover decides.
 - A skill describes what the pipeline gives. The brief gains a section only when `prepare_agent` renders it.
@@ -22,7 +22,7 @@ This plan follows a reading of five papers on 2026-11-17 and keeps only what tra
 
 ## Step 1: contract refinement probe
 
-**Problem.** `contract_shape` and `is_trivial_predicate` in [`../../scripts/acsl_ast.py`](../../scripts/acsl_ast.py) read names, not meaning. A tautology they cannot see through counts as a functional postcondition, and nothing says whether a contract a prover hands back is weaker than the one already merged.
+**Problem.** `contract_shape` and `is_trivial_predicate` in [`../../scripts/acsl_ast.py`](../../../scripts/acsl_ast.py) read names, not meaning. A tautology they cannot see through counts as a functional postcondition, and nothing says whether a contract a prover hands back is weaker than the one already merged.
 
 **Mechanism.** A new script, `scripts/contract_refinement.py`, builds a probe translation unit for one function `f` and runs WP on it without RTE:
 
@@ -40,13 +40,13 @@ If every goal of `f__probe` is proved, A refines B: B's `requires` imply A's, an
 
 ## Step 2: use the probe in the pipeline
 
-- **Verdict limit.** When a function is `all_proven`, `apply_verdict_limits` in [`../../scripts/run_wp_function.py`](../../scripts/run_wp_function.py) records under `limits` which `ensures` clauses follow from the frame alone (use 2). When every `ensures` does, the function is reported with the `safety_only` functions in [`../../scripts/generate_report.py`](../../scripts/generate_report.py), and the report says the reading is semantic. The syntactic `contract_shape` stays as recorded; the new field sits beside it and wins when both are present and decided.
+- **Verdict limit.** When a function is `all_proven`, `apply_verdict_limits` in [`../../scripts/run_wp_function.py`](../../../scripts/run_wp_function.py) records under `limits` which `ensures` clauses follow from the frame alone (use 2). When every `ensures` does, the function is reported with the `safety_only` functions in [`../../scripts/generate_report.py`](../../../scripts/generate_report.py), and the report says the reading is semantic. The syntactic `contract_shape` stays as recorded; the new field sits beside it and wins when both are present and decided.
 - **Merge re-check.** When a prover's contract replaces a contract already merged for the same function (a negotiation re-run, a re-run after a rejected result), the parent re-check runs use 1 against the merged contract. `weaker` rejects the result with the clauses named, which enforces mechanically what the brief already asks ("Never weaken an existing clause"). `undecided` does not block the merge and is recorded in the WP report. First check in the code how a replaced contract is handled today (whether proven callers are requeued); if they are, record `weaker` and requeue instead of rejecting, and say so in the report to the user.
 - **Cost.** One WP run without RTE on a body of one call. Measure it on the integration cases and record the figure in the guide.
 
 ## Step 3: call sites in the prover brief
 
-`prepare_agent` in [`../../scripts/workspace_overlay.py`](../../scripts/workspace_overlay.py) renders a section "How the callers use this function": for each direct caller in `callgraph_dag.json`, the call line with a few lines after it, from `workspace/work/`. Capped by a fixed number of callers and lines, with the count of callers left out stated. A function with no caller in the slice (an API entry point) gets a sentence saying so.
+`prepare_agent` in [`../../scripts/workspace_overlay.py`](../../../scripts/workspace_overlay.py) renders a section "How the callers use this function": for each direct caller in `callgraph_dag.json`, the call line with a few lines after it, from `workspace/work/`. Capped by a fixed number of callers and lines, with the count of callers left out stated. A function with no caller in the slice (an API entry point) gets a sentence saying so.
 
 The brief then says what to do with it:
 
@@ -62,7 +62,7 @@ Rule 3 (no `requires` beyond what callers give) is unchanged.
 
 ## Step 5: verdicts by prover in the census
 
-[`../../scripts/wp_residual_census.py`](../../scripts/wp_residual_census.py) counts, for the unproved goals whose cost entry lists provers and per-prover verdicts, how many each prover timed out on and how many it gave up on. It reports only what the reports record and says how many goals had no per-prover data. It changes neither the prover list nor a timeout: the figure is there to decide later whether a prover costs time for nothing.
+[`../../scripts/wp_residual_census.py`](../../../scripts/wp_residual_census.py) counts, for the unproved goals whose cost entry lists provers and per-prover verdicts, how many each prover timed out on and how many it gave up on. It reports only what the reports record and says how many goals had no per-prover data. It changes neither the prover list nor a timeout: the figure is there to decide later whether a prover costs time for nothing.
 
 ## Validation
 
@@ -77,4 +77,4 @@ Rule 3 (no `requires` beyond what callers give) is unchanged.
 
 ## Documentation to update with the code
 
-[`../guides/agentic-swarm.md`](../guides/agentic-swarm.md) (brief sections, merge re-check), [`../guides/v2-design.md`](../guides/v2-design.md) (`limits`), [`../../skills/framac-wp/prover_brief.md`](../../skills/framac-wp/prover_brief.md) and its mirrors through `tools/sync_skill_mirrors.py`.
+[`../../guides/agentic-swarm.md`](../../guides/agentic-swarm.md) (brief sections, merge re-check), [`../../guides/v2-design.md`](../../guides/v2-design.md) (`limits`), [`../../skills/framac-wp/prover_brief.md`](../../../skills/framac-wp/prover_brief.md) and its mirrors through `tools/sync_skill_mirrors.py`.

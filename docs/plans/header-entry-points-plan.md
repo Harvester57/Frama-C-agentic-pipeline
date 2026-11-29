@@ -16,7 +16,7 @@ The first sketch of this work had three steps. Two of them meet work that is alr
 
 | First sketch | What it meets | Result |
 | :--- | :--- | :--- |
-| 1. Report unexecuted public header functions in the reach gate | `harness_reach.run_dynamic` and `schemas/harness_reach_dynamic.schema.json` belong to S5 of [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md), which is in work on `p1/s5-dynamic-gate` | **R1** below, after S5 is merged |
+| 1. Report unexecuted public header functions in the reach gate | `harness_reach.run_dynamic` and `schemas/harness_reach_dynamic.schema.json` belong to S5 of [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md), which is in work on `p1/s5-dynamic-gate` | **R1** below, after S5 is merged |
 | 2. Lift the 255-case limit | It is **S6b** of the same plan (D7, D20): the `identity16` selector, fully specified. The user moved it after the merge to `main` on 2026-11-17. The silent defects are already fixed in `45c7a5f` (2026-11-15): the selector no longer shifts when a case is added, and more than 256 cases is refused | Not planned again here. **H1 lands after S6b** |
 | 3. Public header functions become entry points | Nothing | **H1** below |
 
@@ -134,7 +134,7 @@ Open after H1, each recorded in the troubleshooting entry:
 
 - **Branch:** `feat/header-entry-points`, cut from `phase1-remediation` at `3369898` or later, in
   its own worktree. Not merged and not pushed by the step.
-- **Rules:** "Rules for every step" of [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md)
+- **Rules:** "Rules for every step" of [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md)
   (D15: unit and fixture tests only; the standard checks), and `CLAUDE.md`.
 - **Owns:** `scripts/phase0_model.py` (`header_api`), `schemas/phase0_model.schema.json`,
   `scripts/build_callgraph_dag.py` (`model_api`, `candidate_entry_points`), `scripts/api_harness.py`
@@ -228,7 +228,7 @@ Open after H1, each recorded in the troubleshooting entry:
 
 ### S6b. Two-byte selector
 
-As specified in [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md). Not changed by
+As specified in [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md). Not changed by
 this plan. H1 needs it before it lands (HD5).
 
 Started early on 2026-11-17, on the user's decision, in parallel with S5 and H1:

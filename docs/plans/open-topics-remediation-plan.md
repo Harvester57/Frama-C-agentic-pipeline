@@ -5,7 +5,7 @@ This plan orders the open items of [`../troubleshooting/README.md`](../troublesh
 - the formal-discovery A/B on a copy of libmnl run 1.
 
 It does not repeat work that another plan already owns:
-- **Phase 1 steps S0–S13 and the validation run V:** [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md). This plan only says where its items touch the same files.
+- **Phase 1 steps S0–S13 and the validation run V:** [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md). This plan only says where its items touch the same files.
 - **Formal-discovery measurements** (benchmark acceptance of Tiers 1, 2, 5 and 6, the Tier 7 decision, the Tier 6 follow-ups): [`./backlog.md`](./backlog.md) Sections 1c and 4.
 - **Hosts this machine cannot test** (Podman, Slurm, SELinux, NUMA): [`./backlog.md`](./backlog.md) Section 2.
 
@@ -39,7 +39,7 @@ It does not repeat work that another plan already owns:
 
 ## Rules for every step
 
-The rules of [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md#rules-for-every-step) apply:
+The rules of [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md#rules-for-every-step) apply:
 - **Checks:** `ruff`, `ruff format --check`, `mypy scripts tests` and the full suite (`python -m pytest tests -n auto`) pass after each step.
 - **Docs and skills** change in the same step as the behavior; never commit the "deletion" of the skill mirrors.
 - **Code steps** run in a worktree of their own, not in the main checkout, because runs mount its live `scripts/`. Since 2026-11-17 each step has its own worktree and branch (see "Review and dispatch"); `../frama-c-phase1` is no longer used.

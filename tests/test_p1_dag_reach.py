@@ -282,32 +282,11 @@ def _tm_block(**kw: Any) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------------
-# Feature flag & trust.py
+# trust.py
 # ---------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        (None, True),
-        ("", True),
-        ("off", False),
-        ("0", False),
-        ("false", False),
-        ("no", False),
-        ("on", True),
-        ("1", True),
-        ("true", True),
-        ("YES", True),
-        (" True ", True),
-    ],
-)
-def test_harness_scope_v2_flag_parsing(raw: str | None, expected: bool) -> None:
-    env = {} if raw is None else {T.HARNESS_SCOPE_V2_ENV: raw}
-    assert T.harness_scope_v2_enabled(env) is expected
-
-
-def test_trust_rule1_scoping_off_vs_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_trust_rule1_scoping_off_vs_on() -> None:
     """
     With FRAMAC_HARNESS_SCOPE_V2=off: legacy Rule 1 marks executable embedded_api and
     internal_convenience static_lib exports as boundary untrusted:default.
@@ -317,9 +296,8 @@ def test_trust_rule1_scoping_off_vs_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     model = _sudo_shaped_model()
 
-    # Legacy mode (flag off).
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
-    res_off = T.compute_trust(model)
+    # Legacy mode (scope_v2=False).
+    res_off = T.compute_trust(model, scope_v2=False)
     f_off = res_off["functions"]
     assert f_off["src/internal.c#unused_internal"]["boundary"] is True
     assert f_off["src/internal.c#unused_internal"]["source"] == "default"
@@ -329,7 +307,6 @@ def test_trust_rule1_scoping_off_vs_on(monkeypatch: pytest.MonkeyPatch) -> None:
     assert f_off["plugins/sudoers/policy.c#policy_open"]["value"] == "trusted"
 
     # V2 mode (flag on).
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     res_on = T.compute_trust(model)
     f_on = res_on["functions"]
 
@@ -402,9 +379,8 @@ def test_trust_propagates_input_role_attacker_params_and_missing_warnings(
     )
     threat = {"status": T.STATUS_OK, "block": block, "path": "THREAT_MODEL.md", "sha256": "a" * 64, "errors": []}
 
-    # Always safe to populate input_role / attacker_params even with flag off.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
-    res_off = T.compute_trust(model, threat)
+    # Always safe to populate input_role / attacker_params even with scope_v2=False.
+    res_off = T.compute_trust(model, threat, scope_v2=False)
     assert res_off["functions"]["lib/util/parse.c#util_parse"]["input_role"] == "entry"
     assert res_off["functions"]["lib/util/parse.c#util_parse"]["attacker_params"] == ["buf", "len"]
     assert res_off["functions"]["lib/util/parse.c#util_read_cfg"]["input_role"] == "reader"
@@ -413,7 +389,6 @@ def test_trust_propagates_input_role_attacker_params_and_missing_warnings(
     assert not any("missing from" in w for w in res_off["warnings"])
 
     # With flag on: annotate_model validates against phase0_model.schema.json and emits missing warnings.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     T.annotate_model(model, threat=threat)
     assert validate_model(model) == []
 
@@ -469,11 +444,10 @@ def test_dag_propagates_globals_and_visibility_and_scopes_entries(
     )
     threat = {"status": T.STATUS_OK, "block": block, "path": "THREAT_MODEL.md", "sha256": "b" * 64, "errors": []}
 
-    # --- Flag OFF: legacy candidate_entry_points + additive metadata ---
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
+    # --- scope_v2=False: legacy candidate_entry_points + additive metadata ---
     model_off = _sudo_shaped_model()
-    T.annotate_model(model_off, threat=threat)
-    dag_off = bcd.build_dag(tmp_path, model_off)
+    T.annotate_model(model_off, threat=threat, scope_v2=False)
+    dag_off = bcd.build_dag(tmp_path, model_off, scope_v2=False)
     dag_schema = load_schema(SCHEMAS_DIR / "callgraph_dag.schema.json")
     assert Validator(dag_schema).errors(dag_off) == []
 
@@ -504,7 +478,6 @@ def test_dag_propagates_globals_and_visibility_and_scopes_entries(
     }
 
     # --- Flag ON: P1 visibility-scoped candidate_entry_points ---
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     model_on = _sudo_shaped_model()
     T.annotate_model(model_on, threat=threat)
     dag_on = bcd.build_dag(tmp_path, model_on)
@@ -553,7 +526,6 @@ def test_dag_internal_convenience_with_direct_threat_model_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An internal_convenience unit directly targeted by THREAT_MODEL input_sources keeps only that entry."""
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     model = _sudo_shaped_model()
     block = _tm_block(
         input_sources=[
@@ -719,9 +691,8 @@ def test_tf_static_reach_credit_off_vs_on_and_schema(tmp_path: Path, monkeypatch
     )
     reach_schema = load_schema(SCHEMAS_DIR / "harness_reach.schema.json")
 
-    # Flag OFF: sudoers_so fails no_harness, internal_convenience fails no_harness.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
-    rep_off = hr.run_check(dag_path, hdir, None, run_dir=run_dir)
+    # scope_v2=False: sudoers_so fails no_harness, internal_convenience fails no_harness.
+    rep_off = hr.run_check(dag_path, hdir, None, run_dir=run_dir, scope_v2=False)
     assert Validator(reach_schema).errors(rep_off) == []
     assert rep_off["passed"] is False
     by_mod_off = {r["module"]: r for r in rep_off["modules"]}
@@ -731,7 +702,6 @@ def test_tf_static_reach_credit_off_vs_on_and_schema(tmp_path: Path, monkeypatch
     assert by_mod_off["libsudo_conv_a"]["passed"] is False
 
     # Flag ON: passing tf_sudoers covers both entry points of sudoers_so; internal_convenience passes.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     rep_on = hr.run_check(dag_path, hdir, None, run_dir=run_dir)
     assert Validator(reach_schema).errors(rep_on) == []
     assert rep_on["passed"] is True
@@ -757,7 +727,6 @@ def test_tf_static_reach_credit_off_vs_on_and_schema(tmp_path: Path, monkeypatch
 
 def test_tf_partial_and_failing_credit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Partial tf_* leaves uncovered entry points as gaps; failing tf_* grants zero credit."""
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
 
     # Partial: only policy_open reached -> policy_check stays a gap.
     run_dir, dag_path, hdir = _setup_tf_run(
@@ -817,7 +786,6 @@ def test_tf_dynamic_reach_credit_and_schema(tmp_path: Path, monkeypatch: pytest.
         encoding="utf-8",
     )
 
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     dyn = hr.run_dynamic(dag_path, hdir, None, coverage_dir=cov_dir)
     by_mod = {r["module"]: r for r in dyn["modules"]}
     assert "sudoers_so" in by_mod
@@ -949,9 +917,8 @@ def test_auto_exempt_reasons_static_and_dynamic(tmp_path: Path, monkeypatch: pyt
     }
     (hdir / "harness_libapi_a.json").write_text(json.dumps(sidecar), encoding="utf-8")
 
-    # Flag OFF: none of api_auto_exempt are honored.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
-    rep_off = hr.run_check(dag_path, hdir, ["libapi_a"], run_dir=tmp_path)
+    # scope_v2=False: none of api_auto_exempt are honored.
+    rep_off = hr.run_check(dag_path, hdir, ["libapi_a"], run_dir=tmp_path, scope_v2=False)
     assert rep_off["passed"] is False
     assert set(rep_off["modules"][0]["gaps"]) == {
         "fn_no_attacker",
@@ -961,7 +928,6 @@ def test_auto_exempt_reasons_static_and_dynamic(tmp_path: Path, monkeypatch: pyt
     }
 
     # Flag ON: the 3 approved reasons pass; the unapproved reason stays a gap.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     rep_on = hr.run_check(dag_path, hdir, ["libapi_a"], run_dir=tmp_path)
     row = rep_on["modules"][0]
     assert row["gaps"] == ["fn_unapproved"]
@@ -1258,9 +1224,8 @@ def test_static_reader_auto_exempt_and_reach_v2_off_vs_on(tmp_path: Path, monkey
 
     reach_schema = load_schema(SCHEMAS_DIR / "harness_reach.schema.json")
 
-    # Flag OFF: none of the v2 static-reader rules or api_auto_exempt apply.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
-    rep_off = hr.run_check(dag_path, hdir, ["libprotobuf_nanopb_a"], run_dir=tmp_path)
+    # scope_v2=False: none of the v2 static-reader rules or api_auto_exempt apply.
+    rep_off = hr.run_check(dag_path, hdir, ["libprotobuf_nanopb_a"], run_dir=tmp_path, scope_v2=False)
     assert Validator(reach_schema).errors(rep_off) == []
     assert rep_off["passed"] is False
     assert set(rep_off["modules"][0]["gaps"]) == {
@@ -1276,7 +1241,6 @@ def test_static_reader_auto_exempt_and_reach_v2_off_vs_on(tmp_path: Path, monkey
     # - pb_readbyte is satisfied via api_auto_exempt ("static: not callable from the harness") + public caller
     # - pb_decode_tag is satisfied via trusted-parameter api_auto_exempt
     # - orphan_static (no public caller) and public_transitive_only (non-static) stay GAPS!
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     rep_on = hr.run_check(dag_path, hdir, ["libprotobuf_nanopb_a"], run_dir=tmp_path)
     assert Validator(reach_schema).errors(rep_on) == []
     row = rep_on["modules"][0]
@@ -1432,9 +1396,8 @@ def test_check_unit_static_reader_from_submodule_harness(tmp_path: Path, monkeyp
 
     reach_schema = load_schema(SCHEMAS_DIR / "harness_reach.schema.json")
 
-    # Flag OFF: all three unharnessed static roots remain gaps on the unit row.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "off")
-    rep_off = hr.run_check(dag_path, hdir, None, run_dir=tmp_path)
+    # scope_v2=False: all three unharnessed static roots remain gaps on the unit row.
+    rep_off = hr.run_check(dag_path, hdir, None, run_dir=tmp_path, scope_v2=False)
     by_mod_off = {r["module"]: r for r in rep_off["modules"]}
     assert set(by_mod_off["libdemo_a"]["gaps"]) == {
         "static_reached",
@@ -1444,7 +1407,6 @@ def test_check_unit_static_reader_from_submodule_harness(tmp_path: Path, monkeyp
 
     # Flag ON (unfiltered and filtered --module libdemo_a): static_reached and static_with_caller are
     # auto-exempted; static_orphan (zero public callers) stays a gap.
-    monkeypatch.setenv(T.HARNESS_SCOPE_V2_ENV, "on")
     for mod_filter in (None, ["libdemo_a"]):
         rep_on = hr.run_check(dag_path, hdir, mod_filter, run_dir=tmp_path)
         assert Validator(reach_schema).errors(rep_on) == []

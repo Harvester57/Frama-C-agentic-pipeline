@@ -6,7 +6,7 @@
 #                    [--build-image | --codeql] [--scratch] [--remove-scratch]
 #                    [--allow-run-dir-in-target] [--engine docker|podman|auto]
 #                    [--class CLASS] [--no-broker] [--cpus N] [--memory SIZE] [--pids-limit N]
-#                    [--cache-dir DIR|off] [--cache-rw] [--script-file FILE] -- <command...>
+#                    [--cache-dir DIR|off] [--script-file FILE] -- <command...>
 #
 # --build-image runs the command in the build image (framac-build:latest, Dockerfile stage framac-build:
 # the target's own build and tests, e.g. scripts/build_capture.py); with --target-packages the derived
@@ -33,7 +33,7 @@
 # /opt/framac-pipeline/{scripts,templates,schemas,skills,docs/references} (read-only) and, on the
 # broker path, the shared cache /framac-cache: this repository's partition of FRAMAC_CACHE_DIR,
 # writable only for the exactly allowlisted trusted commands (read-only everywhere with
-# FRAMAC_CACHE_RW=off; --cache-rw is the default and kept for compatibility).
+# FRAMAC_CACHE_RW=off).
 # Hardening: --network none, --cap-drop ALL, no-new-privileges, the engine's default
 # seccomp and AppArmor/SELinux profiles, cpu/memory/pids limits, a 1-byte core
 # limit (--ulimit core=1:1), allowlisted environment.
@@ -49,12 +49,10 @@
 # shrunk). --cpus/--memory/--pids-limit (or FRAMAC_CPUS/FRAMAC_MEMORY/FRAMAC_PIDS_LIMIT) request
 # a fixed grant, still registered with the broker. --no-broker or FRAMAC_BROKER=off (and, with a
 # warning, a missing host python3 >= 3.10) keep the legacy static sizing: per-container
-# FRAMAC_CPUS/FRAMAC_MEMORY/FRAMAC_PIDS_LIMIT, divided by --agents / FRAMAC_CONCURRENT_AGENTS.
+# FRAMAC_CPUS/FRAMAC_MEMORY/FRAMAC_PIDS_LIMIT.
 # Engine: --engine or FRAMAC_CONTAINER_ENGINE = docker | podman | auto (docker when usable).
 # SELinux (enforcing): pipeline-owned mounts get :z; the target mount needs
 # FRAMAC_SELINUX_TARGET=relabel (:z) or FRAMAC_SELINUX_TARGET=disable (label=disable).
-# The legacy --no-inner-sandbox and --allow-degraded-sandbox flags were removed
-# together with bubblewrap; passing either one fails with exit 2.
 set -euo pipefail
 
 export PYTHONIOENCODING="utf-8"
@@ -70,13 +68,11 @@ REMOVE_SCRATCH=0
 ENGINE_PREF="${FRAMAC_CONTAINER_ENGINE:-auto}"
 CPUS="${FRAMAC_CPUS:-}"
 MEMORY="${FRAMAC_MEMORY:-}"
-AGENTS="${FRAMAC_CONCURRENT_AGENTS:-}"
 PIDS="${FRAMAC_PIDS_LIMIT:-}"
 JOB_CLASS=""
 NO_BROKER=0
 [[ "${FRAMAC_BROKER:-}" == "off" ]] && NO_BROKER=1
 CACHE_DIR=""
-CACHE_RW=0
 RUN_DIR=""
 NEW_RUN=0
 REPO=""
@@ -97,7 +93,6 @@ while [[ $# -gt 0 ]]; do
         --codeql) CODEQL=1; shift ;;
         --scratch) SCRATCH=1; shift ;;
         --remove-scratch) REMOVE_SCRATCH=1; shift ;;
-        --agents) AGENTS="$2"; shift 2 ;;
         --cpus) CPUS="$2"; shift 2 ;;
         --memory) MEMORY="$2"; shift 2 ;;
         --pids-limit) PIDS="$2"; shift 2 ;;
@@ -105,20 +100,14 @@ while [[ $# -gt 0 ]]; do
         --engine) ENGINE_PREF="$2"; shift 2 ;;
         --no-broker) NO_BROKER=1; shift ;;
         --cache-dir) CACHE_DIR="$2"; shift 2 ;;
-        --cache-rw) CACHE_RW=1; shift ;;
         --script-file) SCRIPT_FILE="$2"; shift 2 ;;
-        --no-inner-sandbox|--allow-degraded-sandbox)
-            echo "[framac-docker] ERROR: $1 is no longer supported. The bubblewrap inner sandbox was removed;" \
-                 "the hardened container (default seccomp/AppArmor) is the isolation boundary and target-controlled" \
-                 "binaries run under scripts/sandbox_exec.py (rlimits, env allowlist, timeout). Drop $1 from the command line." >&2
-            exit 2 ;;
         --allow-run-dir-in-target) ALLOW_IN_TARGET=1; shift ;;
         --) shift; break ;;
         -*)
             echo "[framac-docker] ERROR: unknown wrapper option '$1'." \
                  "Valid options: --target, --run-dir, --new-run, --repo, --target-packages, --build-if-missing," \
                  "--build-image, --codeql, --scratch, --remove-scratch, --allow-run-dir-in-target, --engine, --class, --no-broker, --cpus, --memory, --pids-limit," \
-                 "--cache-dir, --cache-rw, --script-file, -- <command...>" >&2
+                 "--cache-dir, --script-file, -- <command...>" >&2
             exit 2 ;;
         *) break ;;
     esac
@@ -163,35 +152,10 @@ if [[ ${NO_BROKER} -eq 0 ]] && ! find_python; then
     echo "[framac-docker] WARNING: no host python3 >= 3.10 found; using static per-container limits (as with --no-broker)" >&2
     NO_BROKER=1
 fi
-if [[ ${NO_BROKER} -eq 0 && -n "${AGENTS}" ]]; then
-    echo "[framac-docker] WARNING: --agents / FRAMAC_CONCURRENT_AGENTS is deprecated and ignored: the host broker" \
-         "sizes every container from the measured pool (use --no-broker for the legacy division)" >&2
-fi
-
 if [[ ${NO_BROKER} -eq 1 ]]; then
-    AGENTS="${AGENTS:-1}"
     DEFAULT_CPUS="$(command -v nproc >/dev/null 2>&1 && nproc || echo 4)"
     DEFAULT_MEM="$(awk '/MemTotal:/ { g = int(($2 / 1048576) * 0.75); if (g < 8) g = 8; print g "g" }' /proc/meminfo 2>/dev/null || echo 8g)"
     [[ -z "${DEFAULT_MEM}" ]] && DEFAULT_MEM="8g"
-    if [[ "${AGENTS}" =~ ^[0-9]+$ ]] && (( AGENTS > 1 )); then
-        if [[ -z "${CPUS}" ]]; then
-            DIV_CPUS=$(( DEFAULT_CPUS / AGENTS ))
-            (( DIV_CPUS < 2 )) && DIV_CPUS=2
-            CPUS="${DIV_CPUS}"
-        fi
-        if [[ -z "${MEMORY}" ]]; then
-            MEM_NUM="${DEFAULT_MEM%g}"
-            [[ "${MEM_NUM}" =~ ^[0-9]+$ ]] || MEM_NUM=8
-            DIV_MEM=$(( MEM_NUM / AGENTS ))
-            (( DIV_MEM < 2 )) && DIV_MEM=2
-            MEMORY="${DIV_MEM}g"
-        fi
-        if [[ -z "${PIDS}" ]]; then
-            DIV_PIDS=$(( 4096 / AGENTS ))
-            (( DIV_PIDS < 512 )) && DIV_PIDS=512
-            PIDS="${DIV_PIDS}"
-        fi
-    fi
     CPUS="${CPUS:-${DEFAULT_CPUS}}"
     MEMORY="${MEMORY:-${DEFAULT_MEM}}"
     PIDS="${PIDS:-4096}"
@@ -393,10 +357,8 @@ ENV_ARGS=(-e PYTHONIOENCODING=utf-8 -e "S=/opt/framac-pipeline/scripts"
           -e "FRAMAC_TARGET_DIRTY=${TARGET_DIRTY}")
 # Pipeline knobs that scripts read inside the container: forwarded when set on the host.
 # Keep this list identical to framac-docker.ps1 (tests/test_remediation_p2_container.py).
-for knob in FRAMAC_CACHE FRAMAC_CACHE_MAX FRAMAC_MAX_AGENTS FRAMAC_SCHEDULER FRAMAC_LOCK_TIMEOUT \
+for knob in FRAMAC_CACHE FRAMAC_CACHE_MAX FRAMAC_MAX_AGENTS FRAMAC_LOCK_TIMEOUT \
             FRAMAC_LOCK_STALE FRAMAC_WP_WALL_TIMEOUT FRAMAC_PARENT_WP_WALL_TIMEOUT FRAMAC_WP_OUT_DIR_LOCK_STALE FRAMAC_PROVER_WALL_BUDGET_S \
-            FRAMAC_FRAME_SKELETON FRAMAC_SPEC_KB FRAMAC_SPEC_KB_CURATED FRAMAC_NEGOTIATE_EVIDENCE FRAMAC_MUTATION_STUB FRAMAC_CANDIDATE_RANK FRAMAC_PROOF_CARRY FRAMAC_LOOP_SEEDS FRAMAC_REJECTION_REOPEN \
-            FRAMAC_HARNESS_SCOPE_V2 FRAMAC_API_TRUST_SCHEMA FRAMAC_HARNESS_SMOKE FRAMAC_HARNESS_PROBE FRAMAC_FUZZ_EXPLORE_JUDGE FRAMAC_VERIFIER_BREAKER FRAMAC_JUDGE_FRONTIER FRAMAC_FUZZ_PLATEAU_STOP FRAMAC_FUZZ_CRASH_STOP \
             FRAMAC_RESOURCES_VERBOSE; do
     [[ -n "${!knob:-}" ]] && ENV_ARGS+=(-e "${knob}=${!knob}")
 done
@@ -443,7 +405,6 @@ EXEC_ARGS=(exec --run-dir "${RESOLVED_RUN}")
 [[ -n "${MEMORY}" ]] && EXEC_ARGS+=(--memory "${MEMORY}")
 [[ -n "${PIDS}" ]] && EXEC_ARGS+=(--pids-limit "${PIDS}")
 [[ -n "${CACHE_DIR}" ]] && EXEC_ARGS+=(--cache-dir "${CACHE_DIR}")
-[[ ${CACHE_RW} -eq 1 ]] && EXEC_ARGS+=(--cache-rw)
 exec "${PYTHON}" "${PIPELINE_ROOT}/scripts/resources.py" "${EXEC_ARGS[@]}" -- \
     "${ENGINE}" run "${HARDENING[@]}" "${LABEL_ARGS[@]}" ${SELINUX_ARGS[@]+"${SELINUX_ARGS[@]}"} "${ENV_ARGS[@]}" "${MOUNT_ARGS[@]}" \
     -w /framac-run --entrypoint /bin/bash "${IMAGE}" /opt/framac-pipeline/scripts/container_entry.sh

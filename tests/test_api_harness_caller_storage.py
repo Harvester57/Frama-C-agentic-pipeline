@@ -116,7 +116,6 @@ def _case_for(planned: dict[str, Any], fn: str) -> tuple[str, dict[str, Any]]:
 
 def test_byval_writable_struct_ptr_len_order(monkeypatch: pytest.MonkeyPatch):
     """QCBOR `UsefulBuf { void *ptr; size_t len; }` passed by value as a trusted caller-storage buffer."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture(
         {
             "encode_head": (
@@ -148,7 +147,6 @@ def test_byval_writable_struct_ptr_len_order(monkeypatch: pytest.MonkeyPatch):
 
 def test_byval_writable_struct_len_ptr_order_and_byte_pointees(monkeypatch: pytest.MonkeyPatch):
     """`{len, ptr}` field order (writable `ngx_str_t` shape) and `uint8_t *` / `char *` / `unsigned char *` pointees."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     rev_layout = {
         "what": "struct",
         "size": 16,
@@ -216,7 +214,6 @@ def test_byval_caller_storage_with_ctx_initializer_preserves_builder_rest(monkey
     bound to a literal, AND trusted `UsefulBuf BigNumberBuf` backed by a fixed harness array.
     `dec_init` must still claim whole-input `rest`.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture(
         {
             "dec_init": (
@@ -261,7 +258,6 @@ def test_byval_caller_storage_with_ctx_initializer_preserves_builder_rest(monkey
 
 def test_byval_caller_storage_combines_with_schema_instance_expansion(monkeypatch: pytest.MonkeyPatch):
     """A function taking both a trusted S3 schema descriptor and a trusted `UsefulBuf` expands schema cases cleanly."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     gvars = {
         "schema.pb.c#MsgA_desc": {
             "name": "MsgA_desc",
@@ -323,7 +319,6 @@ def test_trusted_writable_ptr_len_pair_fixed_capacity(monkeypatch: pytest.Monkey
     A trusted writable `(void */byte *, size_t)` scratch pair where neither pointer nor length is
     marked attacker-controlled gets a fixed `_Alignas(16)` array and `sizeof(<var>_buf)` (never 0!).
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture(
         {
             "decode_into": (
@@ -359,7 +354,6 @@ def test_trusted_writable_ptr_len_pair_attacker_sized_clamps_to_buffer(monkeypat
     (`attacker_params` includes `scratch_len` but not `scratch`), the length is fuzzed and clamped
     to `0..sizeof(<var>_buf)`, while the pointer stays the harness-owned array (never forged).
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture(
         {
             "decode_sized": (
@@ -389,7 +383,6 @@ def test_trusted_writable_ptr_len_pair_attacker_sized_clamps_to_buffer(monkeypat
 
 def test_writable_ptr_beside_non_length_trusted_scalar_keeps_scalar_zeroed(monkeypatch: pytest.MonkeyPatch):
     """`(void *out, unsigned int flags)` is NOT a `(buf, len)` pair: `flags` stays zeroed, not `sizeof(buf)`."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture(
         {
             "parse_flags": (
@@ -676,7 +669,6 @@ def test_non_caller_storage_shapes_stay_auto_exempt(
     extra_layouts: dict[str, dict[str, Any]],
 ):
     """Read-only, const-ptr, multi-ptr, fnptr, union, pointer-to-state, and opaque structs stay auto-exempt."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture({fn_name: (sig, formals, ["uOffset"])}, extra_layouts)
 
     planned = ah.plan(dag, model, "lib", "lib", 256, struct_layouts=layouts)
@@ -714,8 +706,7 @@ def test_flag_off_restores_legacy_behavior(monkeypatch: pytest.MonkeyPatch):
         {"struct q_useful_buf": _useful_buf_layout(const_ptr=False)},
     )
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    planned = ah.plan(dag, model, "lib", "lib", 256, struct_layouts=layouts)
+    planned = ah.plan(dag, model, "lib", "lib", 256, struct_layouts=layouts, trust_schema=False)
     assert planned["auto_exempt"] == {}
 
     stmt_enc, lay_enc = _case_for(planned, "encode_head")
@@ -734,7 +725,6 @@ def test_flag_off_restores_legacy_behavior(monkeypatch: pytest.MonkeyPatch):
 def test_generate_sidecar_valid_and_eva_fuzz_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """`api_harness.generate` writes a schema-valid sidecar and identical caller-storage bodies in Eva and LibFuzzer."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _make_fixture(
         {
             "process_bignum": (

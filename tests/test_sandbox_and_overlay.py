@@ -110,21 +110,14 @@ def test_container_configs_keep_default_seccomp_and_apparmor():
         assert "FRAMAC_SANDBOX_DEGRADED" not in text, rel
 
 
-def test_wrappers_fail_hard_on_legacy_sandbox_flags():
+def test_wrappers_removed_legacy_flags():
     sh = _read("wrappers/framac-docker.sh")
-    assert "--no-inner-sandbox|--allow-degraded-sandbox)" in sh
-    legacy_branch = sh.split("--no-inner-sandbox|--allow-degraded-sandbox)", 1)[1].split(";;", 1)[0]
-    assert ">&2" in legacy_branch and "exit 2" in legacy_branch
+    for removed in ("--no-inner-sandbox", "--allow-degraded-sandbox", "--cache-rw", "--agents"):
+        assert removed not in sh, removed
 
     ps1 = _read("wrappers/framac-docker.ps1")
-    assert "[switch]$NoInnerSandbox" in ps1 and "[switch]$AllowDegradedSandbox" in ps1
-    assert '@("NoInnerSandbox", "AllowDegradedSandbox")' in ps1
-    legacy_block = ps1.split('@("NoInnerSandbox", "AllowDegradedSandbox")', 1)[1].split("\n}\n", 1)[0]
-    assert "$PSBoundParameters.ContainsKey($legacy)" in legacy_block
-    assert "[Console]::Error.WriteLine" in legacy_block and "exit 2" in legacy_block
-    # The legacy check runs before the container engine (legacy path) or the host broker is invoked.
-    check = ps1.index('@("NoInnerSandbox", "AllowDegradedSandbox")')
-    assert check < ps1.index("& $EngineName @dockerArgs") and check < ps1.index("& $pyExe @pyPre @execArgs")
+    for removed in ("$NoInnerSandbox", "$AllowDegradedSandbox", "$CacheRw", "$Agents"):
+        assert removed not in ps1, removed
 
 
 def test_dockerfile_does_not_install_bubblewrap():
@@ -250,7 +243,7 @@ def test_wrappers_divide_cpu_memory_pids_and_mount_skills(tmp_path):
     ps1 = _read("wrappers/framac-docker.ps1")
     for text in (sh, ps1):
         assert "/opt/framac-pipeline/skills:ro" in text
-        assert "512" in text
+        assert "4096" in text
 
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if not pwsh:
@@ -268,8 +261,10 @@ def test_wrappers_divide_cpu_memory_pids_and_mount_skills(tmp_path):
             "-RunDir",
             str(tmp_path / "run_1"),
             "-NoBroker",
-            "-Agents",
-            "3",
+            "-Memory",
+            "2g",
+            "-PidsLimit",
+            "1365",
             "true",
         ],
         env=env,
@@ -317,7 +312,7 @@ def test_ps1_broker_path_sizes_the_container_through_resources_exec(tmp_path):
     assert not list((tmp_path / "broker" / "leases").glob("*.json"))  # the lease was released
 
     trusted = "python3 /opt/framac-pipeline/scripts/cache.py stats"
-    proc = subprocess.run([*base, "-CacheRw", trusted], env=env, capture_output=True, text=True)
+    proc = subprocess.run([*base, trusted], env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr or proc.stdout
     args, pairs = _engine_run_args(log_file)
     job = _assert_broker_flags(args, pairs, "light")
@@ -333,7 +328,7 @@ def test_ps1_forwards_the_pipeline_knobs_read_inside_the_container(tmp_path):
     if not pwsh:
         pytest.skip("pwsh/powershell not available")
     log_file, env = _fake_engine(tmp_path)
-    env.update(FRAMAC_SCHEDULER="waves", FRAMAC_MAX_AGENTS="3", FRAMAC_CACHE="off")
+    env.update(FRAMAC_LOCK_TIMEOUT="900", FRAMAC_MAX_AGENTS="3", FRAMAC_CACHE="off")
     base = [
         pwsh,
         "-NoProfile",
@@ -348,7 +343,7 @@ def test_ps1_forwards_the_pipeline_knobs_read_inside_the_container(tmp_path):
         proc = subprocess.run([*base, *extra, "true"], env=env, capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr or proc.stdout
         args, pairs = _engine_run_args(log_file)
-        for knob in ("FRAMAC_SCHEDULER=waves", "FRAMAC_MAX_AGENTS=3", "FRAMAC_CACHE=off"):
+        for knob in ("FRAMAC_LOCK_TIMEOUT=900", "FRAMAC_MAX_AGENTS=3", "FRAMAC_CACHE=off"):
             assert ("-e", knob) in pairs, (extra, knob)
         assert not any(a.startswith("FRAMAC_LOCK_STALE=") for a in args)  # unset knobs are not invented
 
@@ -372,7 +367,7 @@ def test_sh_wrapper_broker_and_legacy_paths(tmp_path):
     ]
 
     proc = subprocess.run(
-        [*base, "--no-broker", "--agents", "3", "--", "true"], env=env, capture_output=True, text=True
+        [*base, "--no-broker", "--pids-limit", "1365", "--", "true"], env=env, capture_output=True, text=True
     )
     assert proc.returncode == 0, proc.stderr
     args, pairs = _engine_run_args(log_file)
@@ -386,14 +381,11 @@ def test_sh_wrapper_broker_and_legacy_paths(tmp_path):
     assert job["FRAMAC_CACHE_MODE"] == "ro" and args[-2:] == ["/opt/framac-pipeline/scripts/container_entry.sh", "true"]
 
     trusted = ["python3", "/opt/framac-pipeline/scripts/pipeline_make.py", "run", "build"]
-    proc = subprocess.run([*base, "--cache-rw", "--", *trusted], env=env, capture_output=True, text=True)
+    proc = subprocess.run([*base, "--", *trusted], env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     args, pairs = _engine_run_args(log_file)
     job = _assert_broker_flags(args, pairs, "phase-static")
     assert job["FRAMAC_CACHE_MODE"] == "rw" and args[-1] == " ".join(trusted)
-
-    proc = subprocess.run([*base, "--agents", "2", "--", "true"], env=env, capture_output=True, text=True)
-    assert proc.returncode == 0 and "deprecated" in proc.stderr
 
 
 def test_bounded_stream_drainer_small_output():

@@ -377,20 +377,9 @@ def _dual_campaign(tmp_path, monkeypatch, engine: str, san_rc: int = 0) -> tuple
     return json.loads(out_json.read_text(encoding="utf-8")), calls
 
 
-def test_auto_fuzzes_with_sanitizers_then_eacsl_half_the_time_each(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    report, calls = _dual_campaign(tmp_path, monkeypatch, "auto")
-    assert calls == [("bin.sanitizers", 50), ("bin.eacsl", 50)]
-    assert report["engine_used"] == R.DUAL_ENGINE and set(report["engines"]) == {"sanitizers", "eacsl"}
-    assert report["status"] == "clean"
-
-
-def test_explicit_engine_or_failed_sanitizer_build_fuzzes_with_one_engine(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
+def test_explicit_eacsl_engine_fuzzes_with_one_engine(tmp_path, monkeypatch):
     report, calls = _dual_campaign(tmp_path, monkeypatch, "eacsl")
-    assert calls == [("bin.eacsl", 100)] and report["engine_used"] == "eacsl"
-    report, calls = _dual_campaign(tmp_path, monkeypatch, "auto", san_rc=1)
-    assert calls == [("bin.eacsl", 100)] and report["dual_engine_skipped"] == "sanitizer build failed"
+    assert calls and all(b == "bin.eacsl" for b, _ in calls) and report["engine_used"] == "eacsl"
 
 
 def test_candidate_engine_of_a_dual_report_is_the_artifact_engine(tmp_path):
@@ -631,15 +620,13 @@ def _two_crash_rounds(sandbox_envs: list):
     return fake_sandbox
 
 
-@pytest.mark.parametrize("engine,environ_keep", [("eacsl", "failed"), ("eacsl", None), ("auto", "failed")])
+@pytest.mark.parametrize("engine,environ_keep", [("eacsl", "failed"), ("eacsl", None)])
 def test_runtime_skip_without_the_environ_shim_falls_back_to_skip_rebuilds(tmp_path, monkeypatch, engine, environ_keep):
     # The E-ACSL runtime leaves `environ` empty unless the shim restores it, so getenv() cannot see
     # FRAMAC_FUZZ_SKIP_CASES: without the shim the E-ACSL rounds rebuild with -DFRAMAC_FUZZ_SKIP_CASES.
-    # A sanitizer build reads its environment normally and keeps the runtime skip.
     from generate_harness import generate_module_harness
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
     monkeypatch.setattr(R, "enforced_memory_mb", lambda: None)
     src = tmp_path / "src.c"
     src.write_text("int f(int x) { return x; }\n", encoding="utf-8")

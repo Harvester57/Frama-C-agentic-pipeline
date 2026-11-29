@@ -8,6 +8,7 @@ on:
       - ".dockerignore"
       - ".github/workflows/cd-container.yml"
       - "Dockerfile"
+      - "opam/**"
       - "schemas/**"
       - "scripts/**"
       - "skills/**"

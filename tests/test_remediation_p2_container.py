@@ -74,8 +74,12 @@ NOT_FORWARDED = {
     "FRAMAC_PROBE_MEMO_S",
     "FRAMAC_PROBE_ROOT",
     "FRAMAC_SECURITY_PROPS",  # run_wp_function.py override; the default is the run's workspace/reports file
+    # retired A/B switches whose legacy references remain in benchmark.py / resources.py
+    "FRAMAC_FUZZ_EXPLORE_JUDGE",
+    "FRAMAC_HARNESS_SMOKE",
 }
-AB_SWITCHES = (
+RETIRED_AB_SWITCHES = (
+    "FRAMAC_SCHEDULER",
     "FRAMAC_FRAME_SKELETON",
     "FRAMAC_SPEC_KB",
     "FRAMAC_SPEC_KB_CURATED",
@@ -95,8 +99,13 @@ AB_SWITCHES = (
     "FRAMAC_FUZZ_PLATEAU_STOP",
     "FRAMAC_FUZZ_CRASH_STOP",
 )
-# The value that turns each switch to its baseline side.
-AB_BASELINE = {name: "off" for name in AB_SWITCHES} | {"FRAMAC_CANDIDATE_RANK": "legacy"}
+FORWARDED_KNOB_SAMPLE = {
+    "FRAMAC_CACHE": "off",
+    "FRAMAC_MAX_AGENTS": "4",
+    "FRAMAC_LOCK_TIMEOUT": "900",
+    "FRAMAC_WP_WALL_TIMEOUT": "1200",
+    "FRAMAC_RESOURCES_VERBOSE": "1",
+}
 
 
 def _read(rel: str) -> str:
@@ -115,12 +124,12 @@ def ps1_knobs() -> list[str]:
     return re.findall(r'"(FRAMAC_[A-Z0-9_]+)"', m.group(1))
 
 
-def test_wrapper_knob_lists_are_identical_and_include_the_ab_switches():
+def test_wrapper_knob_lists_are_identical_and_exclude_retired_ab_switches():
     sh, ps1 = sh_knobs(), ps1_knobs()
     assert sh == ps1
     assert len(set(sh)) == len(sh)
-    for name in AB_SWITCHES:
-        assert name in sh, name
+    for name in RETIRED_AB_SWITCHES:
+        assert name not in sh, name
     assert not set(sh) & NOT_FORWARDED
 
 
@@ -176,12 +185,12 @@ def test_image_is_usable_by_a_non_root_uid_and_ships_docs_references():
         assert "docs/references:/opt/framac-pipeline/docs/references:ro" in _read(rel), rel
 
 
-def test_ps1_forwards_the_ab_switches_and_sets_user_only_off_windows(tmp_path):
+def test_ps1_forwards_operational_knobs_and_sets_user_only_off_windows(tmp_path):
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if not pwsh:
         pytest.skip("pwsh/powershell not available")
     log_file, env = _fake_engine(tmp_path)
-    env.update(AB_BASELINE)
+    env.update(FORWARDED_KNOB_SAMPLE)
     base = [
         pwsh,
         "-NoProfile",
@@ -196,8 +205,8 @@ def test_ps1_forwards_the_ab_switches_and_sets_user_only_off_windows(tmp_path):
         proc = subprocess.run([*base, *extra, "true"], env=env, capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr or proc.stdout
         args, pairs = _engine_run_args(log_file)
-        for name in AB_SWITCHES:
-            assert ("-e", f"{name}={AB_BASELINE[name]}") in pairs, (extra, name)
+        for name, val in FORWARDED_KNOB_SAMPLE.items():
+            assert ("-e", f"{name}={val}") in pairs, (extra, name)
         if sys.platform == "win32":
             assert "--user" not in args, extra
         else:

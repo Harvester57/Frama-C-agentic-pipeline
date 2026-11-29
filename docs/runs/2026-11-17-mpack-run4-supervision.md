@@ -2,7 +2,7 @@
 
 - **Runs index:** [`./README.md`](./README.md)
 - **Troubleshooting catalog:** [`../troubleshooting/README.md`](../troubleshooting/README.md)
-- **Previous runs (run-1 to run-3):** [`./2026-11-17-mpack-run1-supervision.md`](./2026-11-17-mpack-run1-supervision.md)
+- **Previous runs (run-1 to run-3):** `2026-11-17-mpack-run1-supervision.md` (pruned to git history)
 
 External supervision of the opencode-driven clean rerun of `mpack` after the run-3 fixes (S1b, S3-S12) were merged. The user allowed the supervisor to message the session when it struggles or stops. This report is updated at each milestone.
 

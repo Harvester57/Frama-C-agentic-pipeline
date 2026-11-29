@@ -36,6 +36,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from fc_cpp_wrapper import DISABLE_ENV, LOG_PREFIX, _locator, is_preprocessing, output_path, run
+from framac_common import is_env_off
 
 # The switch: False now that the analysis image carries the fix of pub/frama-c#2795 (merge request pub/frama-c!26)
 # via opam/packages/frama-c/frama-c.34.0~beta/files/27-eacsl-readonly-scalar-global-address.patch.
@@ -168,7 +169,7 @@ def const_union_rewrite_active(frontend_flags: str) -> bool:
     return (
         REWRITE_STATIC_CONST_UNIONS
         and os.path.basename(__file__) in frontend_flags
-        and os.environ.get(DISABLE_ENV, "").lower() not in ("0", "off", "false", "no")
+        and not is_env_off(DISABLE_ENV)
     )
 
 
@@ -182,7 +183,7 @@ def run_eacsl(
     enabled = REWRITE_STATIC_CONST_UNIONS if const_unions is None else const_unions
     if rc != 0 or not enabled or not is_preprocessing(cmd):
         return rc
-    if os.environ.get(DISABLE_ENV, "").lower() in ("0", "off", "false", "no"):
+    if is_env_off(DISABLE_ENV):
         return rc
     out = output_path(cmd)
     if out is not None and out != "-":

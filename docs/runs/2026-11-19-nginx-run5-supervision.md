@@ -2,7 +2,7 @@
 
 - **Documentation Hub:** [`../README.md`](../README.md)
 - **Run reports index:** [`./README.md`](./README.md)
-- **Earlier runs:** [`./2026-11-19-nginx-run4-supervision.md`](./2026-11-19-nginx-run4-supervision.md) (run-4), [`./2026-11-19-nginx-run3-supervision.md`](./2026-11-19-nginx-run3-supervision.md) (run-3), [`./2026-11-19-nginx-run1-supervision.md`](./2026-11-19-nginx-run1-supervision.md) (run-1 and run-2)
+- **Earlier runs:** `2026-11-19-nginx-run4-supervision.md` (run-4, pruned to git history), `2026-11-19-nginx-run3-supervision.md` (run-3, pruned to git history), [`./2026-11-19-nginx-run1-supervision.md`](./2026-11-19-nginx-run1-supervision.md) (run-1 and run-2)
 - **Troubleshooting:** [`../troubleshooting/README.md`](../troubleshooting/README.md)
 
 This report covers the external, read-only supervision of nginx 1.31.9 run-5. run-5 was the first nginx run without OpenSSL: the user asked to drop the TLS code and keep all non-TLS nginx (`src/core`, `src/event`, `src/os`, `src/http` with HTTP/1 and HTTP/2), so the build recipe lost `--with-http_ssl_module`, `--with-http_v3_module` and `libssl-dev`, with no `--scope`. It was driven by Antigravity (Gemini) in a new conversation, from a kickoff prompt the supervisor wrote and the user pasted. The supervisor never wrote in the run directory, never messaged the session and never touched its containers. One mid-run message, written by the supervisor after the user chose an option, was pasted by the user.

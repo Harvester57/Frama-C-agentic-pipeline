@@ -7,8 +7,8 @@
       /target                    target C repository, READ-ONLY
       /framac-run                run directory (~/framac-pipeline/<repo>/run-<N>), read-write, working directory
       /opt/framac-pipeline/...   pipeline scripts, templates, schemas, skills and docs/references, read-only
-      /framac-cache              shared cross-run cache (broker path), read-only unless -CacheRw and an
-                                 allowlisted command
+      /framac-cache              shared cross-run cache (broker path), writable for allowlisted
+                                 trusted commands (read-only everywhere with FRAMAC_CACHE_RW=off)
 
     Container hardening: no network, all capabilities dropped, no-new-privileges, the engine's default seccomp
     and AppArmor/SELinux profiles, CPU/memory/PID limits, a 1-byte core limit (--ulimit core=1:1), and an environment
@@ -24,8 +24,7 @@
     tickets are waiting, running elastic containers are grown via `<engine> update` (never shrunk).
     -Cpus/-Memory/-PidsLimit (or FRAMAC_CPUS/FRAMAC_MEMORY/FRAMAC_PIDS_LIMIT) request a fixed grant, still
     registered with the broker. -NoBroker or FRAMAC_BROKER=off (and, with a warning, a missing host Python)
-    keep the legacy static sizing: per-container -Cpus/-Memory/-PidsLimit divided by -Agents /
-    FRAMAC_CONCURRENT_AGENTS.
+    keep the legacy static sizing: per-container -Cpus/-Memory/-PidsLimit.
 
     Engine: -Engine or FRAMAC_CONTAINER_ENGINE = docker | podman | auto (docker when usable).
 
@@ -33,10 +32,6 @@
     the same folder name (derived image tags, cache partition); the run tag <run id>-<12 hex of sha256(resolved
     run dir)> tells apart runs. Both reach the container and the host broker as FRAMAC_REPO_KEY /
     FRAMAC_RUN_TAG, and label every container (and the scratch volume) as framac.repo / framac.run.
-
-    The legacy -NoInnerSandbox and -AllowDegradedSandbox switches are still declared so that old command
-    lines bind, but bubblewrap has been removed and either switch now fails hard (exit code 2) before Docker
-    runs. Drop them from your command line.
 
 .PARAMETER TargetDir
     Path to the target C repository on the host. Defaults to the current directory.
@@ -60,17 +55,10 @@
     Container engine: docker, podman or auto (default; docker when usable, else podman).
 
 .PARAMETER NoBroker
-    Skip the host broker and use the legacy static per-container limits (-Cpus/-Memory/-PidsLimit/-Agents).
-
-.PARAMETER Agents
-    Legacy (-NoBroker only): divide the default CPU/memory/PID limits by this many concurrent containers.
+    Skip the host broker and use the legacy static per-container limits (-Cpus/-Memory/-PidsLimit).
 
 .PARAMETER CacheDir
     Shared cache directory on the host (default FRAMAC_CACHE_DIR or ~/.cache/framac-pipeline), or "off".
-
-.PARAMETER CacheRw
-    Writable shared cache for the allowlisted trusted commands. This is the default; it is kept for
-    compatibility. FRAMAC_CACHE_RW=off mounts the shared cache read-only for every command.
 
 .PARAMETER BuildImage
     Run the command in the build image (framac-build:latest; the target's own build and its tests, e.g.
@@ -109,12 +97,6 @@
 .PARAMETER ScriptFile
     Host file whose contents are passed as the container command string (instead of -Command),
     avoiding host PowerShell quoting issues for multi-line scripts.
-
-.PARAMETER NoInnerSandbox
-    Removed (bubblewrap is no longer used). Passing it fails with exit code 2.
-
-.PARAMETER AllowDegradedSandbox
-    Removed (bubblewrap is no longer used). Passing it fails with exit code 2.
 #>
 [CmdletBinding()]
 param(
@@ -158,9 +140,6 @@ param(
     [string]$Memory = $(if ($env:FRAMAC_MEMORY) { $env:FRAMAC_MEMORY } else { "8g" }),
 
     [Parameter(Mandatory = $false)]
-    [int]$Agents = $(if ($env:FRAMAC_CONCURRENT_AGENTS) { [int]$env:FRAMAC_CONCURRENT_AGENTS } else { 1 }),
-
-    [Parameter(Mandatory = $false)]
     [int]$PidsLimit = $(if ($env:FRAMAC_PIDS_LIMIT) { [int]$env:FRAMAC_PIDS_LIMIT } else { 4096 }),
 
     [Parameter(Mandatory = $false)]
@@ -174,16 +153,6 @@ param(
 
     [Parameter(Mandatory = $false)]
     [string]$CacheDir = "",
-
-    [Parameter(Mandatory = $false)]
-    [switch]$CacheRw,
-
-    # Legacy switches kept only so old command lines bind; both fail hard below.
-    [Parameter(Mandatory = $false)]
-    [switch]$NoInnerSandbox,
-
-    [Parameter(Mandatory = $false)]
-    [switch]$AllowDegradedSandbox,
 
     [Parameter(Mandatory = $false)]
     [switch]$AllowRunDirInTarget,
@@ -205,7 +174,7 @@ if ($Command -and $Command.Count -gt 0 -and $Command[0] -match '^-[A-Za-z]') {
         "[framac-docker] ERROR: unknown wrapper option '$($Command[0])'. " +
         "Valid options: -TargetDir, -RunDir, -NewRun, -RepoName, -Image, -TargetPackages, -BuildIfMissing, " +
         "-BuildImage, -CodeQL, -Scratch, -RemoveScratch, " +
-        "-Cpus, -Memory, -PidsLimit, -Class, -Engine, -NoBroker, -CacheDir, -CacheRw, -AllowRunDirInTarget, -ScriptFile, -Command."
+        "-Cpus, -Memory, -PidsLimit, -Class, -Engine, -NoBroker, -CacheDir, -AllowRunDirInTarget, -ScriptFile, -Command."
     )
     exit 2
 }
@@ -215,7 +184,7 @@ if (-not $RemoveScratch -and -not $ScriptFile -and (-not $Command -or $Command.C
         "[framac-docker] ERROR: either a command or -ScriptFile is required. " +
         "Valid options: -TargetDir, -RunDir, -NewRun, -RepoName, -Image, -TargetPackages, -BuildIfMissing, " +
         "-BuildImage, -CodeQL, -Scratch, -RemoveScratch, " +
-        "-Cpus, -Memory, -PidsLimit, -Class, -Engine, -NoBroker, -CacheDir, -CacheRw, -AllowRunDirInTarget, -ScriptFile, -Command."
+        "-Cpus, -Memory, -PidsLimit, -Class, -Engine, -NoBroker, -CacheDir, -AllowRunDirInTarget, -ScriptFile, -Command."
     )
     exit 2
 }
@@ -223,18 +192,6 @@ if (-not $RemoveScratch -and -not $ScriptFile -and (-not $Command -or $Command.C
 if ($ScriptFile -and -not (Test-Path $ScriptFile -PathType Leaf)) {
     [Console]::Error.WriteLine("[framac-docker] ERROR: script file '$ScriptFile' does not exist")
     exit 2
-}
-
-# ---- Removed legacy sandbox switches: fail hard before anything else runs ----
-foreach ($legacy in @("NoInnerSandbox", "AllowDegradedSandbox")) {
-    if ($PSBoundParameters.ContainsKey($legacy)) {
-        [Console]::Error.WriteLine(
-            "[framac-docker] ERROR: -$legacy is no longer supported. The bubblewrap inner sandbox was removed; " +
-            "the hardened container (default seccomp/AppArmor) is the isolation boundary and target-controlled " +
-            "binaries run under scripts/sandbox_exec.py (rlimits, env allowlist, timeout). Drop -$legacy from the command line."
-        )
-        exit 2
-    }
 }
 
 function Write-Warn([string]$Message) {
@@ -328,26 +285,6 @@ if ($useBroker) {
     if (-not $hostPython) {
         Write-Warn "no host Python >= 3.10 found (tried FRAMAC_PYTHON, py -3, python3, python); using static per-container limits (as with -NoBroker)."
         $useBroker = $false
-    }
-}
-if ($useBroker -and ($PSBoundParameters.ContainsKey("Agents") -or $env:FRAMAC_CONCURRENT_AGENTS)) {
-    Write-Warn "-Agents / FRAMAC_CONCURRENT_AGENTS is deprecated and ignored: the host broker sizes every container from the measured pool (use -NoBroker for the legacy division)."
-}
-
-if (-not $useBroker -and $Agents -gt 1) {
-    if (-not $PSBoundParameters.ContainsKey("Cpus") -and -not $env:FRAMAC_CPUS) {
-        $divCpus = [Math]::Max(2, [int][Math]::Floor([Environment]::ProcessorCount / $Agents))
-        $Cpus = [string]$divCpus
-    }
-    if (-not $PSBoundParameters.ContainsKey("Memory") -and -not $env:FRAMAC_MEMORY) {
-        $memNum = 8
-        if ($Memory -match '^(\d+)g$') { $memNum = [int]$Matches[1] }
-        $divMem = [Math]::Max(2, [int][Math]::Floor($memNum / $Agents))
-        $Memory = "${divMem}g"
-    }
-    if (-not $PSBoundParameters.ContainsKey("PidsLimit") -and -not $env:FRAMAC_PIDS_LIMIT) {
-        $divPids = [Math]::Max(512, [int][Math]::Floor(4096 / $Agents))
-        $PidsLimit = $divPids
     }
 }
 
@@ -631,10 +568,8 @@ $envArgs = @(
 )
 # Pipeline knobs that scripts read inside the container: forwarded when set on the host.
 # Keep this list identical to framac-docker.sh (tests/test_remediation_p2_container.py).
-foreach ($knob in @("FRAMAC_CACHE", "FRAMAC_CACHE_MAX", "FRAMAC_MAX_AGENTS", "FRAMAC_SCHEDULER", "FRAMAC_LOCK_TIMEOUT",
+foreach ($knob in @("FRAMAC_CACHE", "FRAMAC_CACHE_MAX", "FRAMAC_MAX_AGENTS", "FRAMAC_LOCK_TIMEOUT",
                     "FRAMAC_LOCK_STALE", "FRAMAC_WP_WALL_TIMEOUT", "FRAMAC_PARENT_WP_WALL_TIMEOUT", "FRAMAC_WP_OUT_DIR_LOCK_STALE", "FRAMAC_PROVER_WALL_BUDGET_S",
-                    "FRAMAC_FRAME_SKELETON", "FRAMAC_SPEC_KB", "FRAMAC_SPEC_KB_CURATED", "FRAMAC_NEGOTIATE_EVIDENCE", "FRAMAC_MUTATION_STUB", "FRAMAC_CANDIDATE_RANK", "FRAMAC_PROOF_CARRY", "FRAMAC_LOOP_SEEDS", "FRAMAC_REJECTION_REOPEN",
-                    "FRAMAC_HARNESS_SCOPE_V2", "FRAMAC_API_TRUST_SCHEMA", "FRAMAC_HARNESS_SMOKE", "FRAMAC_HARNESS_PROBE", "FRAMAC_FUZZ_EXPLORE_JUDGE", "FRAMAC_VERIFIER_BREAKER", "FRAMAC_JUDGE_FRONTIER", "FRAMAC_FUZZ_PLATEAU_STOP", "FRAMAC_FUZZ_CRASH_STOP",
                     "FRAMAC_RESOURCES_VERBOSE")) {
     $knobValue = [Environment]::GetEnvironmentVariable($knob)
     if ($knobValue) { $envArgs += @("-e", "$knob=$knobValue") }
@@ -668,7 +603,6 @@ if ($useBroker) {
     if ($PSBoundParameters.ContainsKey("Memory") -or $env:FRAMAC_MEMORY) { $execArgs += @("--memory", "$Memory") }
     if ($PSBoundParameters.ContainsKey("PidsLimit") -or $env:FRAMAC_PIDS_LIMIT) { $execArgs += @("--pids-limit", "$PidsLimit") }
     if ($CacheDir) { $execArgs += @("--cache-dir", $CacheDir) }
-    if ($CacheRw) { $execArgs += "--cache-rw" }
     $execArgs += @("--", $EngineName, "run") + $hardeningArgs + $labelArgs + $selinuxArgs + $envArgs + $mountArgs
     $execArgs += @("-w", "/framac-run", "--entrypoint", "/bin/bash", "$Image", "/opt/framac-pipeline/scripts/container_entry.sh")
     & $pyExe @pyPre @execArgs

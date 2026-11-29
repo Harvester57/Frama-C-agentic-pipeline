@@ -1571,7 +1571,7 @@ def unit_view(
         if path_mod:
             path_votes[path_mod][names[u]] += 1
 
-    v2 = trust.harness_scope_v2_enabled() if scope_v2 is None else scope_v2
+    v2 = True if scope_v2 is None else scope_v2
     model_tm_status = ((model.get("trust") or {}).get("threat_model") or {}).get("status")
     modules: dict[str, dict] = {}
     linked_units_of: dict[str, list[str]] = {}
@@ -1780,11 +1780,6 @@ def main() -> int:
         default=unit_split.MAX_LINES,
         help=f"Split a link unit with more lines of function bodies than this (default {unit_split.MAX_LINES})",
     )
-    parser.add_argument(
-        "--held-modules",
-        action="store_true",
-        help="Keep the path modules as the modules instead of the build's link units (step I5a's view)",
-    )
     args = parser.parse_args()
 
     model, why = load_model(args.model)
@@ -1800,7 +1795,7 @@ def main() -> int:
         args.target,
         model,
         capture,
-        units=not args.held_modules,
+        units=True,
         split_max_functions=args.split_max_functions,
         split_max_lines=args.split_max_lines,
     )

@@ -15,6 +15,7 @@ scripts/libc_gap_report.py
 scripts/wp_residual_census.py
 !templates/
 !templates/**
+templates/**/*.md
 !schemas/
 !schemas/**
 !skills/

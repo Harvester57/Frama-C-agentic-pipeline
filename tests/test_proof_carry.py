@@ -233,13 +233,10 @@ def test_a_contract_the_frame_gate_rejects_is_not_published(tmp_path, monkeypatc
     assert _publish(a, "inc")[0] is True
 
 
-def test_nothing_published_for_unproven_eva_only_or_switched_off(tmp_path, monkeypatch):
+def test_nothing_published_for_unproven_eva_only_or_cache_off(tmp_path, monkeypatch):
     a = _make_run(tmp_path / "a", C_PROVEN, HEADER_PROVEN)
     assert _publish(a, "inc", status="unproven_goals_remain") == (False, "sweep report is not all_proven")
     assert _publish(a, "inc", eva_only=True)[0] is False
-    monkeypatch.setenv("FRAMAC_PROOF_CARRY", "off")
-    assert _publish(a, "inc") == (False, "FRAMAC_PROOF_CARRY=off")
-    monkeypatch.delenv("FRAMAC_PROOF_CARRY")
     monkeypatch.setenv("FRAMAC_CACHE", "off")
     assert _publish(a, "inc") == (False, "cache disabled")
     assert not (a / "state/cache" / pc.NS).exists()
@@ -454,12 +451,12 @@ def test_miss_is_counted_and_nothing_merged(tmp_path, monkeypatch):
     assert summary["misses"] == 3 and summary["hits"] == 0 and merge.calls == []
 
 
-def test_switched_off_replay_writes_a_skipped_summary(tmp_path, monkeypatch):
+def test_cache_off_replay_writes_a_skipped_summary(tmp_path, monkeypatch):
     _seed_store(tmp_path)
     run = _make_run(tmp_path / "run2", C_FRESH, HEADER_FRESH, _planned_units())
-    monkeypatch.setenv("FRAMAC_PROOF_CARRY", "off")
+    monkeypatch.setenv("FRAMAC_CACHE", "off")
     summary = pc.replay(run, None)
-    assert summary["skipped"] is True and summary["reason"] == "FRAMAC_PROOF_CARRY=off"
+    assert summary["skipped"] is True and "cache disabled" in summary["reason"]
     assert json.loads((run / pc.SUMMARY_REL).read_text(encoding="utf-8"))["skipped"] is True
 
 

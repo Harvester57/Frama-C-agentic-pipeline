@@ -18,7 +18,7 @@ query built from the function's features, frame skeleton and loop classes.
 Used in two places: the prover brief gets a "Retrieved ACSL Knowledge" section at
 dispatch (workspace_overlay.prepare_agent, `<!-- spec-kb -->` sentinel), and
 run_wp_function.derive_wp_diagnostic_hints turns failed goals into repair-pattern
-hints from the evolved KB. FRAMAC_SPEC_KB=off disables everything (A/B runs).
+hints from the evolved KB.
 
 A third store records dead ends (`<overlay>/reports/kb/obstructions.json`, filled by
 `mine_run`): clauses the E-ACSL guardrail refuted on a corpus input, and strengthening
@@ -44,8 +44,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from framac_common import atomic_write_json, load_json_optional, run_lock, utc_now  # noqa: E402
 
-KB_ENV = "FRAMAC_SPEC_KB"
-CURATED_ENV = "FRAMAC_SPEC_KB_CURATED"
 KB_SENTINEL = "<!-- spec-kb -->"
 KB_SCHEMA = 1
 MAX_ITEM_CHARS = 1200
@@ -81,18 +79,6 @@ _ACSL_LINE_RE = re.compile(
     r"\\(?:valid|valid_read|valid_string|valid_read_string|valid_read_nstring|separated|forall|exists|at|result|old|nothing|initialized|freeable|fresh|allocable|base_addr|block_length|offset|strlen|is_NaN|is_finite|integer|true|false)"
     r"|\b(?:loop\s+invariant|loop\s+assigns|loop\s+variant|assigns|requires|ensures|assert|decreases|terminates|exits|behavior|lemma|predicate|calls)\b"
 )
-
-
-def enabled() -> bool:
-    """FRAMAC_SPEC_KB=off: no knowledge base, for A/B comparisons."""
-    return (os.environ.get(KB_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
-
-
-def curated_enabled() -> bool:
-    """FRAMAC_SPEC_KB_CURATED=off: disable the feature-matched curated ACSL pattern slot in prover briefs.
-    On by default, and off whenever FRAMAC_SPEC_KB=off disables the KB."""
-    wanted = (os.environ.get(CURATED_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
-    return wanted and enabled()
 
 
 def _keywords(text: str) -> set[str]:
@@ -473,7 +459,7 @@ def _curated_match_score(pattern_id: str, record: dict[str, Any], feats: dict[st
 
 def curated_patterns_for(record: dict[str, Any] | None, max_items: int = MAX_CURATED_ITEMS) -> list[dict[str, Any]]:
     """Feature-keyed curated ACSL patterns for one function (immune to _STOPWORDS and seed KB pool)."""
-    if not curated_enabled() or record is None or max_items <= 0:
+    if record is None or max_items <= 0:
         return []
     feats = record.get("features") or {}
     if not isinstance(feats, dict):
@@ -522,8 +508,8 @@ def load_kb(overlay: Path, references_dir: Path | None = None) -> dict:
 
 
 def kb_section_for(overlay: Path, record: dict | None, top_g: int = TOP_G) -> str:
-    """The brief's 'Retrieved ACSL Knowledge' section, or "" when disabled/empty."""
-    if not enabled() or record is None:
+    """The brief's 'Retrieved ACSL Knowledge' section, or "" when empty."""
+    if record is None:
         return ""
     curated = curated_patterns_for(record)
     items = query_kb(load_kb(overlay), function_query(record), top_g)
@@ -682,10 +668,8 @@ def mine_after_complete(run_dir: Path) -> dict:
     """
     The scheduler's step after each `complete`: mine the finished agents into the evolved KB and the
     obstruction store, so dead ends and repairs reach later briefs of other functions. Under its own
-    run lock (completes run concurrently). FRAMAC_SPEC_KB=off mines nothing.
+    run lock (completes run concurrently).
     """
-    if not enabled():
-        return {"skipped": f"{KB_ENV}=off"}
     run_dir = Path(run_dir)
     with run_lock("spec-kb", run_dir=run_dir):
         evolved = mine_run(run_dir, finished_only=True)
@@ -920,9 +904,7 @@ def _code(text: object) -> str:
 def obstructions_section_for(
     overlay: Path, function: str | None, callees: list[str] | None, extra: list[dict] | None = None
 ) -> str:
-    """The brief's 'Known Dead Ends (Do Not Repeat)' section, or "" when disabled or nothing matches."""
-    if not enabled():
-        return ""
+    """The brief's 'Known Dead Ends (Do Not Repeat)' section, or "" when nothing matches."""
     items = obstructions_for(overlay, function, callees, extra)
     if not items:
         return ""
@@ -963,8 +945,6 @@ def obstructions_section_for(
 
 def repair_hints_for_goals(res: dict, kb_dir: Path) -> list[str]:
     """Repair-pattern hints from the evolved KB for the report's failed goals."""
-    if not enabled():
-        return []
     evolved = load_json_optional(Path(kb_dir) / "evolved.json", {})
     items = [it for it in evolved.get("items") or [] if it.get("kind") == "repair"]
     if not items:

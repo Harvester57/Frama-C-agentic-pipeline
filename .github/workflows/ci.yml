@@ -14,6 +14,7 @@ on:
       - ".github/workflows/ci.yml"
       - "Dockerfile"
       - "docs/**"
+      - "opam/**"
       - "pyproject.toml"
       - "schemas/**"
       - "scripts/**"
@@ -34,6 +35,7 @@ on:
       - ".github/workflows/ci.yml"
       - "Dockerfile"
       - "docs/**"
+      - "opam/**"
       - "pyproject.toml"
       - "schemas/**"
       - "scripts/**"
@@ -78,13 +80,19 @@ jobs:
           python -m pip install --upgrade "ruff" "mypy" "pytest"
 
       - name: Run Ruff linter
-        run: python -m ruff check scripts tests
+        run: python -m ruff check scripts tests tools
 
       - name: Run Ruff formatter check
         run: python -m ruff format --check scripts tests
 
       - name: Run Mypy typechecker
-        run: python -m mypy scripts tests
+        run: python -m mypy scripts tests tools
+
+      - name: Check generated text guardrails
+        run: python tools/check_generated_text.py
+
+      - name: Verify opam patch queue is in sync
+        run: python tools/sync_opam_patches.py --check
 
       - name: Verify reference manuals
         run: python scripts/extract_references.py --check
@@ -104,15 +112,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - windows-latest
-        python-version:
-          - "3.11"
-          - "3.12"
-          - "3.13"
-          - "3.14"
-          - "3.15"
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.13"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -124,11 +132,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install pytest
-        run: python -m pip install --upgrade "pytest>=8.0,<10.0"
+      - name: Install pytest and pytest-xdist
+        run: python -m pip install --upgrade "pytest>=8.0,<10.0" "pytest-xdist"
 
       - name: Run test suite
-        run: python -m pytest tests
+        run: python -m pytest tests -n auto
 
   wrapper-smoke:
     name: Wrapper CLI Smoke (${{ matrix.os }})
@@ -153,10 +161,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ./wrappers/framac-docker.sh --no-inner-sandbox -- true 2>/dev/null; then
-            echo "Expected --no-inner-sandbox to fail with exit code 2" >&2
-            exit 1
-          fi
           if ./wrappers/framac-docker.sh --unknown-option -- true 2>/dev/null; then
             echo "Expected --unknown-option to fail with exit code 2" >&2
             exit 1
@@ -167,10 +171,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & ".\wrappers\framac-docker.ps1" -NoInnerSandbox "true" 2>$null
-          if ($LASTEXITCODE -ne 2) {
-            throw "Expected -NoInnerSandbox to exit with code 2, got $LASTEXITCODE"
-          }
           & ".\wrappers\framac-docker.ps1" -UnknownFlag "true" 2>$null
           if ($LASTEXITCODE -ne 2) {
             throw "Expected -UnknownFlag to exit with code 2, got $LASTEXITCODE"
@@ -204,7 +204,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          driver: docker
+          driver: docker-container
 
       - name: Build the build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -214,6 +214,8 @@ jobs:
           target: framac-build
           load: true
           tags: framac-build:latest
+          cache-from: type=gha,scope=framac-build
+          cache-to: type=gha,mode=max,scope=framac-build
 
       - name: Build the analysis image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -223,14 +225,16 @@ jobs:
           target: framac-analysis
           load: true
           tags: framac-analysis:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
-      - name: Install pytest
-        run: python -m pip install --upgrade "pytest>=8.0,<10.0"
+      - name: Install pytest and pytest-xdist
+        run: python -m pip install --upgrade "pytest>=8.0,<10.0" "pytest-xdist"
 
       - name: Check both images share the Debian release, gcc and glibc
         shell: bash

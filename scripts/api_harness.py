@@ -162,7 +162,6 @@ from __future__ import annotations
 import copy
 import json
 import math
-import os
 import re
 import shutil
 import struct
@@ -421,9 +420,7 @@ _NULL_WORD_RE = re.compile(r"\bNULL\b")
 _NOT_NULL_RE = re.compile(r"\b(?:not|never|cannot|can't|mustn't|non)\b[\s-]+(?:be\s+)?(?:a\s+)?NULL\b", re.IGNORECASE)
 _DEFAULT_WORD_RE = re.compile(r"\b(?:default|system|standard|built-?in)\b", re.IGNORECASE)
 
-# --- P2A schema/trust-driven API harness (FRAMAC_API_TRUST_SCHEMA, default on) -----------------------
-API_TRUST_SCHEMA_ENV = "FRAMAC_API_TRUST_SCHEMA"
-_OFF_VALUES = frozenset({"off", "0", "false", "no"})
+# --- P2A schema/trust-driven API harness -------------------------------------------------------------
 MAX_SCHEMA_INSTANCES = 4
 NO_ATTACKER_DATA_REASON = "no attacker data per the threat model"
 TRUSTED_PARAM_NO_INSTANCE_FMT = "trusted parameter {name} has no instance"
@@ -446,21 +443,6 @@ _REFCOUNT_NAME_RE = re.compile(
     r"(?:^|_)(?:addref|delref|unref|decref)(?:$|_)|(?:^|(?<=[a-z0-9_]))(?:AddRef|DelRef|Unref|DecRef)(?=[A-Z0-9_]|$)"
 )
 _CTOR_BOILERPLATE_WORDS = frozenset({"new", "init", "create", "alloc", "make", "open", "from"})
-
-
-def api_trust_schema_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether P2A schema/trust-driven `--api` upgrades are enabled (`FRAMAC_API_TRUST_SCHEMA`, default on)."""
-    src = os.environ if env is None else env
-    return (src.get(API_TRUST_SCHEMA_ENV) or "").strip().lower() not in _OFF_VALUES
-
-
-HARNESS_PROBE_ENV = "FRAMAC_HARNESS_PROBE"
-
-
-def harness_probe_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether fuzz-only per-case probe telemetry is enabled (`FRAMAC_HARNESS_PROBE`, default on; `=off` disables)."""
-    src = os.environ if env is None else env
-    return (src.get(HARNESS_PROBE_ENV) or "").strip().lower() not in _OFF_VALUES
 
 
 def _words(name: str | None) -> list[str]:
@@ -717,11 +699,7 @@ class _Case:
         self.spare = spare
         self.api = api or ApiInfo()
         self.ncalls = calls
-        self.probe_telemetry: bool = (
-            bool(probe_telemetry)
-            if probe_telemetry is not None
-            else (self.api.probe_telemetry or harness_probe_enabled())
-        )
+        self.probe_telemetry: bool = True if probe_telemetry is None else bool(probe_telemetry)
         self.probe_selector: str = probe_selector
         self.decls: list[str] = []
         self.post: list[str] = []
@@ -6234,8 +6212,8 @@ def plan(
     (`stateful_prefixes`) come last and go over the case limit first: every entry point keeps its
     single case.
     """
-    effective_trust_schema = api_trust_schema_enabled() if trust_schema is None else bool(trust_schema)
-    effective_probe_telemetry = harness_probe_enabled() if probe_telemetry is None else bool(probe_telemetry)
+    effective_trust_schema = True if trust_schema is None else bool(trust_schema)
+    effective_probe_telemetry = True if probe_telemetry is None else bool(probe_telemetry)
     max_cases = max(0, MAX_CASES - reserve)
     from module_map import ModuleMap
 
@@ -8165,8 +8143,8 @@ def generate(
 
         reports = dag_file.parent
         variadic = ensure(reports / "variadic_calls.json", model_path, reports / "build_capture.json")
-    effective_trust_schema = api_trust_schema_enabled() if trust_schema is None else bool(trust_schema)
-    effective_probe_telemetry = harness_probe_enabled() if probe_telemetry is None else bool(probe_telemetry)
+    effective_trust_schema = True if trust_schema is None else bool(trust_schema)
+    effective_probe_telemetry = True if probe_telemetry is None else bool(probe_telemetry)
     p = plan(
         dag,
         model,

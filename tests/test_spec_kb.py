@@ -93,9 +93,6 @@ def test_kb_section_for_renders_top_items_and_kill_switch(tmp_path: Path, monkey
     section = spec_kb.kb_section_for(overlay, record)
     assert "## Retrieved ACSL Knowledge" in section
     assert "Loop annotations" in section
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    assert spec_kb.kb_section_for(overlay, record) == ""
-    assert spec_kb.enabled() is False
 
 
 def _fake_run(tmp_path: Path) -> Path:
@@ -176,22 +173,6 @@ def test_repair_hints_from_evolved_kb(tmp_path: Path) -> None:
     import pytest as _pt  # noqa: F401
 
 
-def test_repair_hints_disabled_by_kill_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    run_dir = _fake_run(tmp_path)
-    kb_dir = run_dir / "workspace" / "reports" / "kb"
-    spec_kb.mine_run(run_dir, kb_dir / "evolved.json")
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    res = {
-        "status": "unproven_goals_remain",
-        "soundness": {"ok": True},
-        "unproven_by_bucket": {"step_b_loop_invariant": [{"kind": "loop_invariant"}]},
-        "unproven_goals": [
-            {"kind": "loop_invariant", "annotation": "typed_h_loop_invariant_bound_preserved", "line": 9}
-        ],
-    }
-    assert not any("Repair pattern" in h for h in derive_wp_diagnostic_hints(res, kb_dir=kb_dir))
-
-
 def test_brief_gets_kb_section_via_prepare_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import function_facts as ff
     import workspace_overlay
@@ -245,19 +226,6 @@ def test_brief_gets_kb_section_via_prepare_agent(tmp_path: Path, monkeypatch: py
     assert spec_kb.KB_SENTINEL not in brief
     assert "## Retrieved ACSL Knowledge" in brief
     assert "Loop annotations" in brief
-    # Kill-switch: the section disappears.
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    prep2 = workspace_overlay.prepare_agent(
-        run_dir=run_dir,
-        agent_id="prover_sum2",
-        role="prover",
-        module="mod",
-        function="sum_clamped",
-        c_file="mod.c",
-        header_file="mod.h",
-    )
-    brief2 = (run_dir / prep2["brief_file"]).read_text(encoding="utf-8")
-    assert "Retrieved ACSL Knowledge" not in brief2
 
 
 # ---------------------------------------------------------------------------
@@ -396,8 +364,6 @@ def test_obstructions_section_renders_both_wordings_and_honours_the_kill_switch(
     assert "Callee `parse_hdr`: `ensures \\result <= 64;` was requested by `read_pkt` and could not be proven" in text
     assert "not dispatched" not in text and "valid_read" not in text
     assert spec_kb.obstructions_section_for(overlay, "unrelated", []) == ""
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    assert spec_kb.obstructions_section_for(overlay, "parse", ["parse_hdr"]) == ""
 
 
 def test_mine_run_counts_each_agent_once(tmp_path: Path) -> None:
@@ -423,14 +389,8 @@ def test_finished_only_leaves_a_running_agent_for_later(tmp_path: Path) -> None:
     assert evolved["mined_agents"] == ["prover-1", "prover-2"] and item["harmful"] == 1
 
 
-def test_mine_after_complete_fills_both_stores_unless_switched_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mine_after_complete_fills_both_stores(tmp_path: Path) -> None:
     run_dir = _fake_run(tmp_path)
-    monkeypatch.setenv("FRAMAC_SPEC_KB", "off")
-    assert spec_kb.mine_after_complete(run_dir) == {"skipped": "FRAMAC_SPEC_KB=off"}
-    assert not (run_dir / "workspace" / "reports" / "kb").exists()
-    monkeypatch.delenv("FRAMAC_SPEC_KB")
     out = spec_kb.mine_after_complete(run_dir)
     assert out["mined_agents"] == 2 and out["evolved_items"] >= 1
     kb = run_dir / "workspace" / "reports" / "kb"
@@ -438,33 +398,8 @@ def test_mine_after_complete_fills_both_stores_unless_switched_off(
 
 
 # ---------------------------------------------------------------------------
-# Curated specification patterns (FRAMAC_SPEC_KB_CURATED)
+# Curated specification patterns
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_curated_enabled_defaults_on_and_respects_kill_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.delenv(spec_kb.CURATED_ENV, raising=False)
-    assert spec_kb.enabled() is True
-    assert spec_kb.curated_enabled() is True
-
-    for truthy in ("on", "1", "true", "yes", "enabled", "ON", ""):
-        monkeypatch.setenv(spec_kb.CURATED_ENV, truthy)
-        assert spec_kb.curated_enabled() is True, truthy
-
-    for falsy in ("off", "0", "false", "no", "disabled", "OFF"):
-        monkeypatch.setenv(spec_kb.CURATED_ENV, falsy)
-        assert spec_kb.curated_enabled() is False, falsy
-
-    # Parent kill-switch FRAMAC_SPEC_KB=off disables curated patterns both when unset and when FRAMAC_SPEC_KB_CURATED=on.
-    monkeypatch.delenv(spec_kb.CURATED_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    assert spec_kb.curated_enabled() is False
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "on")
-    assert spec_kb.curated_enabled() is False
-    record = {"features": {"pointer_len_params": True, "loops": True, "pointer_walk": True}}
-    assert spec_kb.curated_patterns_for(record) == []
 
 
 @pytest.mark.unit
@@ -516,17 +451,8 @@ def test_curated_patterns_match_features_independent_of_stopwords_and_top_g(
         },
     }
 
-    # Opt-out (FRAMAC_SPEC_KB_CURATED=off): exact legacy format, no curated slot.
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "off")
-    off_section = spec_kb.kb_section_for(overlay, record)
-    assert "Curated Specification Patterns" not in off_section
-    assert "Manual & Evolved Matches" not in off_section
-    assert off_section.count("### Manual Section ") == spec_kb.TOP_G
-
-    # Default (FRAMAC_SPEC_KB_CURATED unset): curated items appear in their own bounded slot (<= 2)
+    # Curated items appear in their own bounded slot (<= 2)
     # without evicting any of the TOP_G = 3 manual/evolved items.
-    monkeypatch.delenv(spec_kb.CURATED_ENV, raising=False)
     curated = spec_kb.curated_patterns_for(record)
     assert len(curated) == spec_kb.MAX_CURATED_ITEMS
     on_section = spec_kb.kb_section_for(overlay, record)
@@ -555,11 +481,6 @@ def test_curated_slot_renders_when_seed_has_no_overlap(tmp_path: Path, monkeypat
         ],
         "features": {"pointer_len_params": True},
     }
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "off")
-    assert spec_kb.kb_section_for(overlay, record) == ""
-
-    monkeypatch.delenv(spec_kb.CURATED_ENV, raising=False)
     section = spec_kb.kb_section_for(overlay, record)
     assert "## Retrieved ACSL Knowledge" in section
     assert "### Curated Specification Patterns (Feature-Matched)" in section
@@ -569,8 +490,6 @@ def test_curated_slot_renders_when_seed_has_no_overlap(tmp_path: Path, monkeypat
 
 @pytest.mark.unit
 def test_curated_patterns_feature_and_metadata_precision(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "on")
 
     # 1. void function with < 2 pointer formals is excluded from parser_progress;
     #    void function with >= 2 pointer formals (input byte buffer + output pointer) matches.
@@ -642,8 +561,6 @@ def test_curated_patterns_feature_and_metadata_precision(monkeypatch: pytest.Mon
 
 @pytest.mark.unit
 def test_curated_patterns_positive_real_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "on")
 
     # Genuine byte-buffer parser with length and *eaten out-parameter.
     byte_parser = {
@@ -778,8 +695,6 @@ def test_curated_patterns_positive_real_shapes(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.unit
 def test_curated_patterns_reject_scalar_loops_and_struct_methods(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "on")
 
     # QCBOR IEEE754_HalfToDouble(uint16_t): pure scalar bit-shift loop with exp-- and break.
     # function_facts.py sets arrays=True and read_only_loop=True on every pure scalar loop.
@@ -977,24 +892,6 @@ def test_curated_toggle_leaves_obstructions_active(tmp_path: Path, monkeypatch: 
         encoding="utf-8",
     )
     monkeypatch.setenv("FRAMAC_REFERENCES_HOST", str(refs))
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "off")
-    prep_off = workspace_overlay.prepare_agent(
-        run_dir=run_dir,
-        agent_id="prover_off",
-        role="prover",
-        module="mod",
-        function="parse_hdr",
-        c_file="mod.c",
-        header_file="mod.h",
-    )
-    brief_off = (run_dir / prep_off["brief_file"]).read_text(encoding="utf-8")
-    assert "## Known Dead Ends (Do Not Repeat)" in brief_off
-    assert "`len <= 64`" in brief_off
-    assert "## Retrieved ACSL Knowledge" in brief_off
-    assert "Curated Specification Patterns" not in brief_off
-
-    monkeypatch.setenv(spec_kb.CURATED_ENV, "on")
     prep_on = workspace_overlay.prepare_agent(
         run_dir=run_dir,
         agent_id="prover_on",
@@ -1009,23 +906,6 @@ def test_curated_toggle_leaves_obstructions_active(tmp_path: Path, monkeypatch: 
     assert "`len <= 64`" in brief_on
     assert "### Curated Specification Patterns (Feature-Matched)" in brief_on
     assert "curated:acsl-skills@4f913e2/parsers.md" in brief_on
-
-    # Parent FRAMAC_SPEC_KB=off kills everything even when FRAMAC_SPEC_KB_CURATED=on.
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    prep_kill = workspace_overlay.prepare_agent(
-        run_dir=run_dir,
-        agent_id="prover_kill",
-        role="prover",
-        module="mod",
-        function="parse_hdr",
-        c_file="mod.c",
-        header_file="mod.h",
-    )
-    brief_kill = (run_dir / prep_kill["brief_file"]).read_text(encoding="utf-8")
-    assert "## Known Dead Ends (Do Not Repeat)" not in brief_kill
-    assert "`len <= 64`" not in brief_kill
-    assert "Retrieved ACSL Knowledge" not in brief_kill
-    assert "Curated Specification Patterns" not in brief_kill
 
 
 @pytest.mark.unit

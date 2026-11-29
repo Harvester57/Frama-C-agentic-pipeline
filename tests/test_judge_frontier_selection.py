@@ -91,21 +91,50 @@ def _make_build_json(
 
 
 @pytest.mark.unit
-def test_frontier_100_percent_selected_with_40k_unmerged_files(tmp_path: Path) -> None:
+def test_frontier_100_percent_selected_with_40k_unmerged_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """When 40,000 unmerged grown files exist alongside a 2,500-file frontier, 100% of the
-    frontier is selected in Tier 1 ahead of unmerged mutations (and all 42,500 stay on disk).
+    frontier is selected in Tier 1 ahead of unmerged mutations (and all 42,500 stay untouched).
     """
     corpus = tmp_path / "corpus"
     corpus.mkdir()
 
-    frontier_names: set[str] = set()
-    for i in range(2500):
-        name = f"fr_{i:05d}"
-        frontier_names.add(name)
-        (corpus / name).write_bytes(b"F")
+    frontier_names: set[str] = {f"fr_{i:05d}" for i in range(2500)}
+    all_names = [*sorted(frontier_names), *(f"unmerged_{i:05d}" for i in range(40000))]
 
-    for i in range(40000):
-        (corpus / f"unmerged_{i:05d}").write_bytes(b"U")
+    class _FakeDirEntry:
+        __slots__ = ("name",)
+
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            del follow_symlinks
+            return True
+
+    class _FakeScandir:
+        def __init__(self, entries: list[_FakeDirEntry]) -> None:
+            self._entries = entries
+
+        def __enter__(self) -> Any:
+            return iter(self._entries)
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+    fake_entries = [_FakeDirEntry(n) for n in all_names]
+    real_scandir = R.os.scandir
+
+    def _fake_scandir(path: Any) -> Any:
+        if Path(path) == corpus:
+            return _FakeScandir(fake_entries)
+        return real_scandir(path)
+
+    monkeypatch.setattr(R.os, "scandir", _fake_scandir)
 
     sel = R.select_judge_inputs(
         corpus,
@@ -124,9 +153,8 @@ def test_frontier_100_percent_selected_with_40k_unmerged_files(tmp_path: Path) -
     selected_names = {p.name for p in sel["selected"]}
     assert frontier_names.issubset(selected_names)
     assert len(selected_names & frontier_names) == 2500
-    # Remaining 40,000 non-frontier files remain in tier2_pool and untouched on disk.
+    # Remaining 40,000 non-frontier files remain in tier2_pool.
     assert len(sel["tier2_pool"]) == 40000
-    assert sum(1 for p in corpus.iterdir() if p.is_file()) == 42500
 
 
 @pytest.mark.unit
@@ -299,7 +327,6 @@ def test_run_judge_two_tier_discovery_and_speed_aware_expansion(
     """
     clock = FakeClock()
     monkeypatch.setattr(R.time, "monotonic", clock.monotonic)
-    monkeypatch.delenv(R.JUDGE_FRONTIER_ENV, raising=False)
 
     harness = _write_dispatch_harness(tmp_path, 4)
     bjson, _san, _eacsl = _make_build_json(tmp_path, module="fastmod", sources=[str(harness)])
@@ -373,18 +400,12 @@ def test_run_judge_two_tier_discovery_and_speed_aware_expansion(
 
 
 @pytest.mark.unit
-def test_judge_frontier_env_rollback_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Setting `FRAMAC_JUDGE_FRONTIER=off` disables `-merge=1` frontier discovery and Tier 2
+def test_judge_frontier_explicit_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Passing `frontier_enabled=False` disables `-merge=1` frontier discovery and Tier 2
     expansion, restoring single-tier case-stratified SHA-256 selection up to `cap`.
     """
-    assert R.judge_frontier_enabled({}) is True
-    assert R.judge_frontier_enabled({R.JUDGE_FRONTIER_ENV: "on"}) is True
-    for off_val in ("off", "OFF", "0", "false", "no"):
-        assert R.judge_frontier_enabled({R.JUDGE_FRONTIER_ENV: off_val}) is False
-
     clock = FakeClock()
     monkeypatch.setattr(R.time, "monotonic", clock.monotonic)
-    monkeypatch.setenv(R.JUDGE_FRONTIER_ENV, "off")
 
     harness = _write_dispatch_harness(tmp_path, 3)
     bjson, _san, _eacsl = _make_build_json(tmp_path, module="rbmod", sources=[str(harness)])
@@ -406,7 +427,14 @@ def test_judge_frontier_env_rollback_off(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(sandbox_exec, "run_sandboxed", fake_sandbox)
     rep = R.run_judge(
-        "rbmod", bjson, corpus, profile="standard", max_corpus_inputs=15, target_replay_s=60, batch_size=5
+        "rbmod",
+        bjson,
+        corpus,
+        profile="standard",
+        max_corpus_inputs=15,
+        target_replay_s=60,
+        batch_size=5,
+        frontier_enabled=False,
     )
 
     assert merge_seen is False
@@ -802,7 +830,6 @@ def test_run_judge_records_frontier_status_merge_info_diagnostic_hints_and_stder
     """
     clock = FakeClock()
     monkeypatch.setattr(R.time, "monotonic", clock.monotonic)
-    monkeypatch.delenv(R.JUDGE_FRONTIER_ENV, raising=False)
     schema = minischema.load_schema(JUDGE_REPORT_SCHEMA)
 
     harness = _write_dispatch_harness(tmp_path, 4)
@@ -869,9 +896,10 @@ def test_run_judge_records_frontier_status_merge_info_diagnostic_hints_and_stder
     assert rep_prov["frontier_total"] == 2
     assert minischema.validate(rep_prov, schema) == []
 
-    # 5. Disabled via env -> frontier_status == "disabled".
-    monkeypatch.setenv(R.JUDGE_FRONTIER_ENV, "off")
-    rep_off = R.run_judge("jmod", bjson, corpus, profile="standard", max_corpus_inputs=10, batch_size=5)
+    # 5. Disabled explicitly -> frontier_status == "disabled".
+    rep_off = R.run_judge(
+        "jmod", bjson, corpus, profile="standard", max_corpus_inputs=10, batch_size=5, frontier_enabled=False
+    )
     assert rep_off["frontier_status"] == "disabled"
     assert "frontier_merge" not in rep_off
     assert minischema.validate(rep_off, schema) == []

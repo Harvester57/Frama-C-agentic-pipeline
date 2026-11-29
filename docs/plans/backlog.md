@@ -35,7 +35,7 @@ Mined the master archive (`/tmp/framac-src/frama-c-master`, vendored snippets in
     - `parse_eacsl_failure` reads the bare `memcpy: ...` / `printf: directive ...` messages (`eacsl_libc_error`, `eacsl_format_error`).
     - Strings libc allocated itself (`strerror`) give false stops. `--no-fuzz-libc-checks` turns both options off per module and is recorded in `reduced_checks`.
     - `stub_check.py` builds without them: its driver tests stub contracts, not libc use.
-  - [x] Stop the libc checks' false alarms on blocks libc returns (`strerror`, `gmtime`, ...). Folded into S9 of [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md) (2026-11-14). The libc shim returns a tracked copy instead of registering libc's block, which would write a shadow the runtime never mapped. Details are in [`../troubleshooting/eacsl-and-fuzzing.md`](../troubleshooting/eacsl-and-fuzzing.md).
+  - [x] Stop the libc checks' false alarms on blocks libc returns (`strerror`, `gmtime`, ...). Folded into S9 of [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md) (2026-11-14). The libc shim returns a tracked copy instead of registering libc's block, which would write a shadow the runtime never mapped. Details are in [`../troubleshooting/eacsl-and-fuzzing.md`](../troubleshooting/eacsl-and-fuzzing.md).
   - [ ] Format-string failures have no source file or line, and ASan cannot attribute them. Map `instrumented_location` back to the call in the source, for example by matching the call's text inside the named function.
   - [ ] `--temporal`: blocked by upstream Issue 15 ([`../upstream/frama-c/frama-c-eacsl-temporal-function-address-argument.md`](../upstream/frama-c/frama-c-eacsl-temporal-function-address-argument.md)); it also needs an uninstrumented entry wrapper in `fuzz_init.c`. Recheck on the next Frama-C release.
   - [ ] `-wp-auto` as a second pass over the goals still Unknown after the normal WP run (11 more libseccomp integer RTE goals of 199; 2.3× time when run over whole functions; nothing on libmnl). Measure on a full run.
@@ -45,12 +45,12 @@ Mined the master archive (`/tmp/framac-src/frama-c-master`, vendored snippets in
 
 ## 1b. Phase 1 review (2026-11-08) — open
 
-A review of Phase 1 found 17 defects (3 P1, 10 P2, 4 P3) and 4 design questions. F1–F16 come from reading the code and have not been reproduced on a target yet (F4 has since been fixed in `684052f`); F17 (E-ACSL false alarms on libc out-parameters) and D4 come from the libmnl, minmea and x509-parser runs. The list, with evidence, remediations, confirming tests and a suggested order, is in [`./phase1-review.md`](./phase1-review.md).
+A review of Phase 1 found 17 defects (3 P1, 10 P2, 4 P3) and 4 design questions. F1–F16 come from reading the code and have not been reproduced on a target yet (F4 has since been fixed in `684052f`); F17 (E-ACSL false alarms on libc out-parameters) and D4 come from the libmnl, minmea and x509-parser runs. The list, with evidence, remediations, confirming tests and a suggested order, is in [`./phase1-review.md`](./archive/phase1-review.md).
 
 - [x] Decide D1 (2026-11-08): per-engine normalized fingerprints first (option A: F1, F4, F8), then candidates grouped by statement site (option D: F5), with one bug seen at two statements linked by a cross-engine replay.
 - [x] Decide D3 (2026-11-08): extract failure parsing and identity from `run_eacsl_fuzz.py` first (option B, with D1 step 1), then split by consumer (option C: sandbox seam, builds, crash replay, coverage, guardrail).
 - [x] Decide D2 (2026-11-08): a module that fails the dynamic reach gate keeps its units out of the WP queue; the run goes on.
-- [x] Plan the fixes: [`./phase1-remediation-plan.md`](./phase1-remediation-plan.md) (steps S0–S13 and V, branch `phase1-remediation`), with the decisions on leaks (in scope), F17 (initialization wrappers) and the rest.
+- [x] Plan the fixes: [`./phase1-remediation-plan.md`](./archive/phase1-remediation-plan.md) (steps S0–S13 and V, branch `phase1-remediation`), with the decisions on leaks (in scope), F17 (initialization wrappers) and the rest.
 - [ ] Decide D4 (E-ACSL's share of each campaign) in plan step S10, after fixing F17 and checking the seeded benchmark for bugs only E-ACSL can catch.
 - [ ] Work through the plan's steps, updating its status table and each defect's status in `phase1-review.md`.
 
