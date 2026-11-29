@@ -640,3 +640,185 @@ def test_render_repro_c_undefs_main_before_entry() -> None:
         fuzzer_entry_fn="int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) { return 0; }",
     )
     assert "#ifdef main\n#undef main\n#endif\nint main(void) {" in fallback_c
+
+
+@pytest.mark.unit
+def test_render_dockerfile_uses_json_exec_form_for_apt_and_compile() -> None:
+    expected = {"engine": "sanitizers", "module": "libfoo"}
+    build_spec = {
+        "base_image": "ghcr.io/org/framac-analysis:v1.2.3@sha256:0123456789abcdef",
+        "cppflags": "-Iworkspace/work/src -DFOO=1",
+        "ldflags": "-lm -lz",
+        "sources": ["workspace/work/src/foo.c"],
+        "recipe": {
+            "command": "make -j2",
+            "packages": ["zlib1g-dev", "g++"],
+        },
+    }
+    dockerfile = repro_bundle._render_dockerfile(expected, build_spec)
+    lines = dockerfile.splitlines()
+    assert lines[0] == "FROM ghcr.io/org/framac-analysis:v1.2.3@sha256:0123456789abcdef"
+
+    run_lines = [line for line in lines if line.startswith("RUN ")]
+    assert len(run_lines) == 2
+
+    apt_argv = json.loads(run_lines[0][len("RUN ") :])
+    assert apt_argv == [
+        "/bin/sh",
+        "-c",
+        'apt-get update && apt-get install -y --no-install-recommends -- "$@" && rm -rf /var/lib/apt/lists/*',
+        "sh",
+        "zlib1g-dev",
+        "g++",
+    ]
+
+    compile_argv = json.loads(run_lines[1][len("RUN ") :])
+    assert compile_argv[0] == "clang"
+    assert "/bin/sh" not in compile_argv
+    assert "-Iworkspace/work/src" in compile_argv
+    assert "-DFOO=1" in compile_argv
+    assert "/repro/repro.c" in compile_argv
+    assert "workspace/work/src/foo.c" in compile_argv
+    assert "-lm" in compile_argv
+    assert "-lz" in compile_argv
+
+    eacsl_dockerfile = repro_bundle._render_dockerfile({"engine": "eacsl", "module": "libfoo"}, build_spec)
+    eacsl_runs = [line for line in eacsl_dockerfile.splitlines() if line.startswith("RUN ")]
+    assert len(eacsl_runs) == 2
+    eacsl_argv = json.loads(eacsl_runs[1][len("RUN ") :])
+    assert eacsl_argv[0] == "e-acsl-gcc.sh"
+    assert "/bin/sh" not in eacsl_argv
+    assert "-DFOO=1" in eacsl_argv
+    assert "-lz" in eacsl_argv
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_image",
+    [
+        "framac-analysis:latest\nRUN id",
+        "framac-analysis:latest\rRUN id",
+        "ubuntu:24.04 AS builder",
+        "--platform=linux/amd64 ubuntu:24.04",
+        "--platform=linux/amd64",
+        "AS",
+        "ubuntu:24.04\x00evil",
+        "ubuntu:24.04; id",
+        "$(id)",
+    ],
+)
+def test_render_dockerfile_rejects_invalid_base_image(bad_image: str) -> None:
+    with pytest.raises(ValueError):
+        repro_bundle._render_dockerfile(
+            {"engine": "sanitizers", "module": "libfoo"},
+            {"base_image": bad_image, "cppflags": "-I.", "ldflags": "", "sources": []},
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_packages",
+    [
+        ["zlib1g-dev\nRUN id"],
+        ["zlib1g-dev; id"],
+        ["$(id)"],
+        ["-y"],
+        ["UPPERCASE"],
+        ["pkg\x00bad"],
+        ["zlib1g-dev && id"],
+    ],
+)
+def test_render_dockerfile_rejects_invalid_apt_packages(bad_packages: list[str]) -> None:
+    with pytest.raises(ValueError):
+        repro_bundle._render_dockerfile(
+            {"engine": "sanitizers", "module": "libfoo"},
+            {
+                "base_image": "framac-analysis:latest",
+                "cppflags": "-I.",
+                "ldflags": "",
+                "sources": [],
+                "recipe": {"packages": bad_packages},
+            },
+        )
+
+
+@pytest.mark.unit
+def test_render_dockerfile_compile_exec_form_neutralizes_injection_and_rejects_malformed_flags() -> None:
+    build_spec = {
+        "base_image": "framac-analysis:latest",
+        "cppflags": "-DFOO=$(id) -DBAR='a; id'",
+        "ldflags": "-Wl,--foo;id",
+        "sources": ["src/a.c\nRUN id"],
+    }
+    dockerfile = repro_bundle._render_dockerfile({"engine": "sanitizers", "module": "libfoo"}, build_spec)
+    lines = dockerfile.splitlines()
+    assert not any(line.strip() == "RUN id" for line in lines)
+
+    run_lines = [line for line in lines if line.startswith("RUN ")]
+    assert len(run_lines) == 1
+    argv = json.loads(run_lines[0][len("RUN ") :])
+    assert argv[0] == "clang"
+    assert "-DFOO=$(id)" in argv
+    assert "-DBAR=a; id" in argv
+    assert "-Wl,--foo;id" in argv
+    assert "src/a.c\nRUN id" in argv
+
+    # Malformed shell quoting in cppflags/ldflags must fail closed.
+    with pytest.raises(ValueError):
+        repro_bundle._render_dockerfile(
+            {"engine": "sanitizers", "module": "libfoo"},
+            {"base_image": "framac-analysis:latest", "cppflags": '-Ifoo "unclosed', "ldflags": "", "sources": []},
+        )
+    with pytest.raises(ValueError):
+        repro_bundle._render_dockerfile(
+            {"engine": "sanitizers", "module": "libfoo"},
+            {"base_image": "framac-analysis:latest", "cppflags": "-I.", "ldflags": "-L'unclosed", "sources": []},
+        )
+    # NUL bytes must fail closed.
+    with pytest.raises(ValueError):
+        repro_bundle._render_dockerfile(
+            {"engine": "sanitizers", "module": "libfoo"},
+            {"base_image": "framac-analysis:latest", "cppflags": "-I.\x00", "ldflags": "", "sources": []},
+        )
+
+
+@pytest.mark.unit
+def test_render_dockerfile_multiline_build_cmd_stays_commented() -> None:
+    build_spec = {
+        "base_image": "framac-analysis:latest",
+        "cppflags": "-I.",
+        "ldflags": "",
+        "sources": [],
+        "recipe": {
+            "command": "make -j2\nRUN id\r\nCOPY /etc/passwd /tmp/p\rENV X=1",
+            "packages": [],
+        },
+    }
+    dockerfile = repro_bundle._render_dockerfile({"engine": "sanitizers", "module": "libfoo"}, build_spec)
+    lines = dockerfile.splitlines()
+    assert "# Target build recipe: make -j2" in lines
+    assert "# RUN id" in lines
+    assert "# COPY /etc/passwd /tmp/p" in lines
+    assert "# ENV X=1" in lines
+    assert not any(line.startswith("RUN id") for line in lines)
+    assert not any(line.startswith("COPY /etc/passwd") for line in lines)
+    assert not any(line.startswith("ENV X=1") for line in lines)
+
+
+@pytest.mark.unit
+def test_render_run_sh_uses_unquoted_render_sh_and_caps_tag_length() -> None:
+    run_sh = repro_bundle._render_run_sh("libfoo")
+    assert "\r" not in run_sh
+    assert "IMAGE_TAG=framac-repro-libfoo\n" in run_sh
+    assert 'IMAGE_TAG="' not in run_sh
+
+    long_mod = "a" * 200
+    long_sh = repro_bundle._render_run_sh(long_mod)
+    tag_line = next(line for line in long_sh.splitlines() if line.startswith("IMAGE_TAG="))
+    tag_val = tag_line.split("=", 1)[1]
+    assert len(tag_val) <= 128
+
+    evil_sh = repro_bundle._render_run_sh("$(id); rm -rf /\nRUN id")
+    assert "$(id)" not in evil_sh
+    assert "RUN id" not in evil_sh
+    assert "\r" not in evil_sh

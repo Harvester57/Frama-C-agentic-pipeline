@@ -259,3 +259,93 @@ def test_c5_replay_inputs_records_link_stub_abort_without_failure_or_attribution
         "caller": "api_entry",
     }
     assert attr_called is False
+
+
+def test_minimize_input_generates_lf_interest_sh_targeting_run_eacsl_fuzz(tmp_path, monkeypatch):
+    import shlex
+
+    import sandbox_exec
+
+    binary = tmp_path / "dir with space" / "fuzz_mod"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"fake-bin")
+    crash_in = tmp_path / "crash-001"
+    crash_in.write_bytes(b"payload")
+    scratch = tmp_path / "scratch dir"
+
+    evil_module = "-m $(id); id"
+    evil_fp = "--binary=/bin/sh; $(id)"
+
+    captured_interest: dict[str, bytes] = {}
+
+    def fake_run_sandboxed(cmd, **kwargs):
+        interest_path = Path(cmd[4])
+        captured_interest["bytes"] = interest_path.read_bytes()
+        return sandbox_exec.SandboxResult(
+            returncode=0, stdout="=== 1 interesting\n", stderr="", timed_out=False, sandbox="none"
+        )
+
+    monkeypatch.setattr(sandbox_exec, "run_sandboxed", fake_run_sandboxed)
+    monkeypatch.setattr(
+        crash_replay,
+        "replay_artifact",
+        lambda *a, **k: {"reproduced": True, "failure": {"kind": "x"}},
+    )
+    monkeypatch.setattr(crash_replay, "_failure_fingerprint", lambda failure: evil_fp)
+
+    res = crash_replay.minimize_input(
+        binary,
+        crash_in,
+        scratch,
+        module=evil_module,
+        fingerprint=evil_fp,
+        per_input_timeout=15,
+        tool="/usr/bin/cvise",
+    )
+    assert res["status"] == "ok"
+    raw = captured_interest["bytes"]
+    assert b"\r\n" not in raw
+    assert b"\r" not in raw
+
+    text = raw.decode("utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "#!/bin/sh"
+    assert len(lines) == 2
+    assert lines[1].endswith(' -- "$1"')
+
+    tokens = shlex.split(lines[1])
+    assert tokens[0] == "exec"
+    assert tokens[1] == "python3"
+    assert Path(tokens[2]).name == "run_eacsl_fuzz.py"
+    assert "crash_replay.py" not in text
+    assert tokens[3] == "minimize-interest"
+    assert f"--binary={binary.resolve()}" in tokens
+    assert f"--fingerprint={evil_fp}" in tokens
+    assert f"--module={evil_module}" in tokens
+    assert "--per-input-timeout=15" in tokens
+    assert f"--scratch-dir={scratch.resolve()}" in tokens
+    assert tokens[-2:] == ["--", "$1"]
+
+    # Confirm run_eacsl_fuzz.py parses the generated minimize-interest argv (including leading-'-' values).
+    seen_interest: dict[str, object] = {}
+
+    def fake_minimize_interest(bin_p, var_p, scr_p, fp, *, module, per_input_timeout):
+        seen_interest.update(
+            {
+                "binary": bin_p,
+                "variant": var_p,
+                "scratch": scr_p,
+                "fingerprint": fp,
+                "module": module,
+                "per_input_timeout": per_input_timeout,
+            }
+        )
+        return True
+
+    monkeypatch.setattr(crash_replay, "minimize_interest", fake_minimize_interest)
+    cli_argv = [*tokens[3:-1], str(crash_in)]
+    assert R.main(cli_argv) == 0
+    assert seen_interest["module"] == evil_module
+    assert seen_interest["fingerprint"] == evil_fp
+    assert seen_interest["per_input_timeout"] == 15
+    assert seen_interest["variant"] == crash_in

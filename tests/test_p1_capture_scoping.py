@@ -81,7 +81,7 @@ def _run_analyse(
 
     def fake_run_tool(cmd: list[str], cwd: Path | str | None = None, timeout: int = 120) -> tuple[int, str, str]:
         if cmd[:3] == ["nm", "-D", "--defined-only"] and nm_dynamic_map is not None:
-            target_path = Path(cmd[3])
+            target_path = Path(cmd[-1])
             rel = target_path.relative_to(tree).as_posix()
             if rel in nm_dynamic_map:
                 return 0, nm_dynamic_map[rel], ""

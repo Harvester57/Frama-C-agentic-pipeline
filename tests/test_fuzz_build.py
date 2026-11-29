@@ -239,3 +239,215 @@ def test_the_function_list_adds_the_header_entry_points_the_harness_calls(tmp_pa
 def test_the_function_list_without_a_dag_is_the_scan_of_the_sources(tmp_path):
     sources = _header_entry_run(tmp_path, with_dag=False)
     assert fuzz_build._discover_slice_functions(sources) == ["lib_decode"]
+
+
+# ---------------------------------------------------------------------------
+# P5: Flag assembly, token validation, and quoting hardening
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_source", ["@response.rsp", "-fplugin=/tmp/evil.so", "bad\nfile.c", ""])
+@pytest.mark.parametrize("is_modern", [True, False])
+def test_eacsl_rejects_unsafe_sources(tmp_path, monkeypatch, bad_source, is_modern):
+    monkeypatch.setattr(fuzz_build, "_resolve_eacsl_gcc", lambda: ("e-acsl-gcc", is_modern))
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        raise AssertionError("runner must not be called for unsafe sources")
+
+    res = fuzz_build.compile_eacsl_binary([bad_source], tmp_path / "fuzz_mod", runner=runner, use_cache=False)
+    assert res["returncode"] == 2
+    assert res["reason"] == "eacsl_argv_unsafe"
+    assert calls == []
+    assert (
+        fuzz_build._eacsl_cache_material(
+            [bad_source],
+            tmp_path / "fuzz_mod",
+            "gcc_x86_64",
+            "-I.",
+            "all",
+            True,
+            None,
+            "",
+            True,
+            False,
+            True,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("bad_source", ["@response.rsp", "-fplugin=/tmp/evil.so", "bad\nfile.c"])
+def test_clang_builders_reject_unsafe_sources(tmp_path, bad_source):
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        raise AssertionError("runner must not be called for unsafe sources")
+
+    san = fuzz_build.compile_sanitizer_binary([bad_source], tmp_path / "san_mod", runner=runner, use_cache=False)
+    cov = fuzz_build.compile_coverage_binary([bad_source], tmp_path / "cov_mod", runner=runner, use_cache=False)
+    assert san["returncode"] == 2 and san["reason"] == "clang_argv_unsafe"
+    assert cov["returncode"] == 2 and cov["reason"] == "clang_argv_unsafe"
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad_machdep", ["gcc_x86_64 -load evil.cmxs", "-evil", "", "gcc\nx86"])
+def test_eacsl_rejects_invalid_machdep(tmp_path, monkeypatch, bad_machdep):
+    monkeypatch.setattr(fuzz_build, "_resolve_eacsl_gcc", lambda: ("e-acsl-gcc", True))
+    src = tmp_path / "m.c"
+    src.write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        raise AssertionError("runner must not be called for invalid machdep")
+
+    res = fuzz_build.compile_eacsl_binary(
+        [str(src)], tmp_path / "fuzz_mod", machdep=bad_machdep, runner=runner, use_cache=False
+    )
+    assert res["returncode"] == 2
+    assert res["reason"] == "eacsl_argv_unsafe"
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_fns",
+    [
+        ["ok_fn", "bad -load evil.cmxs"],
+        ["123invalid"],
+        ["a,b"],
+        ["fn\n-load"],
+    ],
+)
+def test_eacsl_rejects_invalid_target_fns(tmp_path, monkeypatch, bad_fns):
+    monkeypatch.setattr(fuzz_build, "_resolve_eacsl_gcc", lambda: ("e-acsl-gcc", True))
+    src = tmp_path / "m.c"
+    src.write_text("int ok_fn(void) { return 0; }\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        raise AssertionError("runner must not be called for invalid target_fns")
+
+    res = fuzz_build.compile_eacsl_binary(
+        [str(src)], tmp_path / "fuzz_mod", functions=bad_fns, runner=runner, use_cache=False
+    )
+    assert res["returncode"] == 2
+    assert res["reason"] == "eacsl_argv_unsafe"
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("cppflags", "ldflags"),
+    [
+        ('-I"unterminated', ""),
+        ("-I.", '-L"unterminated'),
+        ("-I'unterminated", ""),
+    ],
+)
+def test_malformed_quotes_in_cppflags_and_ldflags_are_handled(tmp_path, monkeypatch, cppflags, ldflags):
+    monkeypatch.setattr(fuzz_build, "_resolve_eacsl_gcc", lambda: ("e-acsl-gcc", True))
+    src = tmp_path / "m.c"
+    src.write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        raise AssertionError("runner must not be called for malformed quotes")
+
+    eacsl = fuzz_build.compile_eacsl_binary(
+        [str(src)], tmp_path / "fuzz_mod", cppflags=cppflags, ldflags_extra=ldflags, runner=runner, use_cache=False
+    )
+    san = fuzz_build.compile_sanitizer_binary(
+        [str(src)], tmp_path / "san_mod", cppflags=cppflags, ldflags_extra=ldflags, runner=runner, use_cache=False
+    )
+    cov = fuzz_build.compile_coverage_binary(
+        [str(src)], tmp_path / "cov_mod", cppflags=cppflags, ldflags_extra=ldflags, runner=runner, use_cache=False
+    )
+    assert eacsl["returncode"] == 2 and eacsl["reason"] == "eacsl_argv_unsafe"
+    assert san["returncode"] == 2 and san["reason"] == "clang_argv_unsafe"
+    assert cov["returncode"] == 2 and cov["reason"] == "clang_argv_unsafe"
+    assert calls == []
+
+
+def test_eacsl_lpthread_token_check_handles_quoted_and_split_forms(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_build, "_resolve_eacsl_gcc", lambda: ("e-acsl-gcc", True))
+    mat_quoted = fuzz_build._eacsl_cache_material(
+        ["m.c"],
+        tmp_path / "fuzz_mod",
+        "gcc_x86_64",
+        "-I.",
+        "all",
+        True,
+        None,
+        '"-lpthread"',
+        True,
+        False,
+        True,
+        concurrency=True,
+    )
+    assert mat_quoted is not None
+    assert mat_quoted["ldflags"].split().count("-lpthread") == 1
+
+    mat_split = fuzz_build._eacsl_cache_material(
+        ["m.c"],
+        tmp_path / "fuzz_mod",
+        "gcc_x86_64",
+        "-I.",
+        "all",
+        True,
+        None,
+        "-l pthread",
+        True,
+        False,
+        True,
+        concurrency=True,
+    )
+    assert mat_split is not None
+    assert mat_split["ldflags"].split().count("-lpthread") == 1
+
+    mat_bad = fuzz_build._eacsl_cache_material(
+        ["m.c"],
+        tmp_path / "fuzz_mod",
+        "gcc_x86_64",
+        "-I.",
+        "all",
+        True,
+        None,
+        '"-lpthread',
+        True,
+        False,
+        True,
+        concurrency=True,
+    )
+    assert mat_bad is None
+
+
+def test_copied_library_globals_passes_double_dash_to_readelf(monkeypatch):
+    seen: list[list[str]] = []
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/readelf" if name == "readelf" else None)
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return type("P", (), {"returncode": 0, "stdout": "0000 0000 R_X86_64_COPY 0000 environ@GLIBC_2.2.5 + 0\n"})()
+
+    monkeypatch.setattr(fuzz_build.subprocess, "run", fake_run)
+    got = fuzz_build.copied_library_globals(Path("-weird-binary"))
+    assert got == ["environ"]
+    assert seen == [["/usr/bin/readelf", "-rW", "--", "-weird-binary"]]
+
+
+def test_clang_command_logging_uses_shlex_join(tmp_path):
+    out_dir = tmp_path / "dir with space"
+    out_bin = out_dir / "san_mod"
+
+    def runner(cmd, **kwargs):
+        return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    res = fuzz_build.compile_sanitizer_binary(["a.c"], out_bin, "-I.", True, "", runner=runner, use_cache=False)
+    assert res["returncode"] == 0
+    assert f"'{out_bin}'" in res["command"]
+    log_text = Path(res["compile_log"]).read_text(encoding="utf-8")
+    assert f"'{out_bin}'" in log_text

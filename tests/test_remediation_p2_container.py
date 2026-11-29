@@ -66,6 +66,7 @@ NOT_FORWARDED = {
     "FRAMAC_RESERVE_MEMORY",
     # test hooks and internal plumbing
     "FRAMAC_AST_DUMP_OUT",
+    "FRAMAC_DESTDIR",  # internal per-install env var set by build_capture.py:try_install for {destdir} substitution
     "FRAMAC_P0_DUMP_OUT",
     "FRAMAC_P0_ALIAS_OUT",
     "FRAMAC_P0_ALIAS_TIMEOUT",

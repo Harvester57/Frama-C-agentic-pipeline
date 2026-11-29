@@ -23,6 +23,7 @@ from pathlib import Path
 import fuzz_build
 import sandbox_exec
 from fingerprint import normalize_file
+from flag_validation import serialize_shell_flags, validate_path_arg
 from framac_common import utc_now
 from fuzz_common import (
     DEFAULT_PER_INPUT_TIMEOUT_S,
@@ -236,6 +237,10 @@ def in_function_includes(sources: list[str], cppflags: str = "") -> list[str]:
     """
     out: list[str] = []
     probed: set[str] = set()
+    try:
+        cpp_tokens = shlex.split(cppflags)
+    except ValueError:
+        return out
     for src in sources:
         try:
             text = Path(src).read_text(encoding="utf-8", errors="replace")
@@ -248,8 +253,12 @@ def in_function_includes(sources: list[str], cppflags: str = "") -> list[str]:
             if name in probed:
                 continue
             probed.add(name)
+            try:
+                validated_name = validate_path_arg(name)
+            except ValueError:
+                continue
             probe = subprocess.run(
-                ["clang", "-E", "-x", "c", *shlex.split(cppflags), "-include", name, "-o", os.devnull, "-"],
+                ["clang", "-E", "-x", "c", *cpp_tokens, "-include", validated_name, "-o", os.devnull, "-"],
                 input="",
                 capture_output=True,
                 text=True,
@@ -257,7 +266,7 @@ def in_function_includes(sources: list[str], cppflags: str = "") -> list[str]:
                 check=False,
             )
             if probe.returncode == 0:
-                out.append(name)
+                out.append(validated_name)
     return out
 
 
@@ -461,9 +470,21 @@ def coverage_report(
     if not files and not known_files:
         report.update(status="no_inputs", reason="the corpus has no inputs: nothing was measured")
         return report
+    try:
+        base_cpp_tokens = shlex.split(cppflags)
+    except ValueError as exc:
+        report.update(status="compile_error", reason=f"invalid cppflags: {exc}")
+        return report
     pre_included: list[str] = []
     while True:
-        flags = " ".join([cppflags, *(f"-include {shlex.quote(h)}" for h in pre_included)])
+        try:
+            flag_tokens = list(base_cpp_tokens)
+            for h in pre_included:
+                flag_tokens.extend(["-include", validate_path_arg(h)])
+            flags = serialize_shell_flags(flag_tokens)
+        except ValueError as exc:
+            report.update(status="compile_error", reason=f"invalid pre-included header: {exc}")
+            return report
         built = fuzz_build.build_coverage_binary(
             sources, out_bin, flags, ldflags, use_cache=use_cache, dag_path=dag_path, link_module=link_module
         )

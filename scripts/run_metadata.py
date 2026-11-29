@@ -250,6 +250,8 @@ def validate_build_recipe(recipe: dict) -> list[str]:
         errors.append("build.command: a non-empty shell command is required")
     if "\x00" in str(recipe.get("command") or ""):
         errors.append("build.command: contains a NUL byte")
+    if "\x00" in str(recipe.get("install_command") or ""):
+        errors.append("build.install_command: contains a NUL byte")
     workdir = recipe.get("workdir") or "."
     if workdir != "." and not is_safe_relative_path(workdir):
         errors.append(f"build.workdir: {workdir!r} must be a relative path inside the target")

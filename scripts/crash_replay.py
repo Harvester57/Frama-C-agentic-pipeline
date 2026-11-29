@@ -54,6 +54,7 @@ from resources import (
     FUZZ_RSS_LIMIT_MB,
 )
 from sandbox_exec import Limits, SandboxUnavailable
+from shell_templates import render_sh
 
 
 def replay_artifact(
@@ -938,19 +939,24 @@ def minimize_input(
     work.mkdir(parents=True, exist_ok=True)
     variant = work / input_path.name
     shutil.copyfile(input_path, variant)
-    script_path = Path(__file__).resolve()
+    script_path = Path(__file__).resolve().with_name("run_eacsl_fuzz.py")
     interest = work / "interest.sh"
-    interest.write_text(
-        "#!/bin/sh\n"
-        f"exec python3 {shlex.quote(str(script_path))} minimize-interest"
-        f" --binary {shlex.quote(str(binary.resolve()))}"
-        f" --fingerprint {shlex.quote(fingerprint or '')}"
-        f" --module {shlex.quote(module)}"
-        f" --per-input-timeout {int(per_input_timeout)}"
-        f" --scratch-dir {shlex.quote(str(scratch.resolve()))}"
-        ' "$1"\n',
-        encoding="utf-8",
+    binary_arg = f"--binary={binary.resolve()}"
+    fingerprint_arg = f"--fingerprint={fingerprint or ''}"
+    module_arg = f"--module={module}"
+    timeout_s = int(per_input_timeout)
+    scratch_arg = f"--scratch-dir={scratch.resolve()}"
+    interest_text = render_sh(
+        t"#!/bin/sh\n"
+        t"exec python3 {str(script_path)} minimize-interest"
+        t" {binary_arg}"
+        t" {fingerprint_arg}"
+        t" {module_arg}"
+        t" --per-input-timeout={timeout_s:int}"
+        t" {scratch_arg}"
+        t' -- "$1"\n'
     )
+    interest.write_text(interest_text, encoding="utf-8", newline="\n")
     interest.chmod(0o755)
     # --not-c: inputs are raw fuzzer bytes, not C sources, so skip the parsability check.
     cmd = [tool, "--not-c", "-n", str(max(1, int(jobs))), str(interest), str(variant)]

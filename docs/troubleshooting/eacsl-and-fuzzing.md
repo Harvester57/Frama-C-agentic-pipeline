@@ -468,3 +468,8 @@ Entries from package C of [`../plans/metacsl-exploitation-plan.md`](../plans/met
   - make sure an E-ACSL replay happens, or is reported as skipped;
   - refuse `clean` (or downgrade it to `inconclusive`) when the campaign status is `fuzzer_error` or it timed out before fuzzing;
   - say so in the breaker brief.
+
+### Symptom: `crash_replay.py` Generates `interest.sh` Invoking `crash_replay.py minimize-interest` (Non-Existent CLI) With Unquoted Option/Argument Interpolation
+- **Seen on:** 2026-11-29 string-interpolation security audit ([`../plans/archive/string-interpolation-hardening-plan.md`](../plans/archive/string-interpolation-hardening-plan.md), Package `P1`).
+- **Cause:** pipeline bug in [`../../scripts/crash_replay.py`](../../scripts/crash_replay.py). `minimize_input` rendered `interest.sh` by invoking `crash_replay.py minimize-interest` instead of [`../../scripts/run_eacsl_fuzz.py`](../../scripts/run_eacsl_fuzz.py) (where the `minimize-interest` CLI subcommand lives), interpolated option values without `--opt=val` protection or safe shell quoting, and did not force LF line endings (`newline="\n"`).
+- **Fix:** **fixed (uncommitted)** in [`../../scripts/crash_replay.py`](../../scripts/crash_replay.py): `interest.sh` is now rendered with PEP 750 `render_sh` from [`../../scripts/shell_templates.py`](../../scripts/shell_templates.py), targets `run_eacsl_fuzz.py minimize-interest`, passes `--module=...` and `--fingerprint=...` to prevent leading-`-` option confusion, and writes with `newline="\n"`. Regression test: `test_minimize_input_generates_lf_interest_sh_targeting_run_eacsl_fuzz` in [`../../tests/test_crash_replay.py`](../../tests/test_crash_replay.py).

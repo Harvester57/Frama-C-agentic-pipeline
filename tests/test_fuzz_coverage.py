@@ -707,3 +707,60 @@ def test_report_keeps_a_module_whose_coverage_failed_or_is_unreadable(tmp_path):
     text = "\n".join(fuzz_reach_lines(loaded))
     assert "| `bad` | `unreadable` | 0 / 0 | 0 / 0 | 0 / 0 |" in text
     assert "| `good` | `compile_error` |" in text
+
+
+# ---------------------------------------------------------------------------
+# P5: pre_included validation and shell flag serialization
+# ---------------------------------------------------------------------------
+
+
+def test_in_function_includes_rejects_response_file_and_flag_headers(tmp_path, monkeypatch):
+    src = tmp_path / "evil.c"
+    src.write_text(
+        'int f(void) {\n#include "@response.rsp"\n#include "-fplugin=evil.so"\n#include <malloc.h>\nreturn 0; }\n',
+        encoding="utf-8",
+    )
+    probed: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        probed.append(list(cmd))
+        return R.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(R.subprocess, "run", fake_run)
+    got = R.in_function_includes([str(src)], "-Iinc")
+    assert got == ["malloc.h"]
+    assert len(probed) == 1
+    assert "@response.rsp" not in probed[0]
+    assert "-fplugin=evil.so" not in probed[0]
+
+
+def test_in_function_includes_handles_malformed_cppflags(tmp_path, monkeypatch):
+    src = tmp_path / "a.c"
+    src.write_text("int f(void) {\n#include <malloc.h>\nreturn 0; }\n", encoding="utf-8")
+
+    def fail_run(*a, **k):
+        raise AssertionError("clang must not be called with malformed cppflags")
+
+    monkeypatch.setattr(R.subprocess, "run", fail_run)
+    assert R.in_function_includes([str(src)], '-I"unterminated') == []
+
+
+@pytest.mark.parametrize("bad_header", ["@response.rsp", "-fplugin=evil.so", "bad\nheader.h"])
+def test_coverage_report_rejects_unsafe_pre_included_headers(tmp_path, monkeypatch, bad_header):
+    report, flags = _truncated_then_ok(tmp_path, monkeypatch, [bad_header])
+    assert report["status"] == "compile_error"
+    assert len(flags) == 1  # only the initial build ran; never rebuilt with the unsafe header
+
+
+def test_coverage_report_handles_malformed_cppflags(tmp_path, monkeypatch):
+    _corpus(tmp_path, b"a")
+    monkeypatch.setattr(fuzz_build, "compile_coverage_binary", _no_compile)
+    report = _report(tmp_path, cppflags='-I"unterminated')
+    assert report["status"] == "compile_error"
+    assert "cppflags" in report["reason"]
+
+
+def test_coverage_report_serializes_pre_included_paths_with_spaces(tmp_path, monkeypatch):
+    report, flags = _truncated_then_ok(tmp_path, monkeypatch, ["dir/my header.h"])
+    assert report["status"] == "ok"
+    assert flags == ["-Iinc", "-Iinc -include 'dir/my header.h'"]

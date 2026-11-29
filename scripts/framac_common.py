@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from fingerprint import normalize_file
+from flag_validation import serialize_shell_flags, validate_path_arg
 
 # Canonical status buckets used across Eva and WP parsing.
 STATUS_VALID = "valid"
@@ -716,6 +717,8 @@ def scratch_first_cppflags(cppflags: str, run_dir: Path, work_dir: Path) -> str:
     def spell(token: str) -> str:
         if token in written:
             return written[token]
+        if any(ch in token for ch in ("'", "\n", "\r", "\x00")):
+            raise ValueError(f"newly inserted cppflag token cannot be safely embedded in single quotes: {token!r}")
         return token if shlex.quote(token) == token else '"' + re.sub(r'(["\\$`])', r"\\\1", token) + '"'
 
     return " ".join(spell(token) for token in scratch_first_flags(tokens, run_dir, work_dir))
@@ -823,6 +826,14 @@ def is_pre_c99_std(flag: str) -> bool:
     return flag in PRE_C99_STD_FLAGS
 
 
+def _has_include_dir(tokens: Sequence[str], directory: str) -> bool:
+    joined = f"-I{directory}"
+    for i, tok in enumerate(tokens):
+        if tok == joined or (tok == "-I" and i + 1 < len(tokens) and tokens[i + 1] == directory):
+            return True
+    return False
+
+
 def augment_framac_cppflags(cppflags: str) -> str:
     """
     Prepend the run's stub overlay (`-I<workspace/stubs>`, when it exists), then
@@ -840,24 +851,28 @@ def augment_framac_cppflags(cppflags: str) -> str:
     from target_env import with_include_flags
 
     base = with_include_flags((cppflags or "-I.").strip(), nostdinc=True)
+    base_tokens = shlex.split(base) if base else []
+    prefix: list[str] = []
     overlay = stub_overlay_dir()
-    overlay_flag = [f"-I{overlay.as_posix()}"] if overlay is not None and f"-I{overlay.as_posix()}" not in base else []
+    if overlay is not None:
+        overlay_posix = validate_path_arg(overlay.as_posix())
+        if not _has_include_dir(base_tokens, overlay_posix):
+            prefix.append(f"-I{overlay_posix}")
     fc_stubs = resolve_fc_stubs_dir()
     if fc_stubs is None:
-        return " ".join([*overlay_flag, base]) if base else " ".join(overlay_flag)
-    stubs_posix = fc_stubs.as_posix()
-    compat_hdr = (fc_stubs / "fc_compat_types.h").as_posix()
-    prefix: list[str] = list(overlay_flag)
-    if f"-I{stubs_posix}" not in base:
+        return serialize_shell_flags([*prefix, *base_tokens])
+    stubs_posix = validate_path_arg(fc_stubs.as_posix())
+    compat_file = fc_stubs / "fc_compat_types.h"
+    compat_hdr = validate_path_arg(compat_file.as_posix())
+    if not _has_include_dir(base_tokens, stubs_posix):
         prefix.append(f"-I{stubs_posix}")
-    if "fc_compat_types.h" not in base and (fc_stubs / "fc_compat_types.h").is_file():
-        prefix.append(f"-include {compat_hdr}")
-    if base:
-        prefix.append(base)
+    if not any("fc_compat_types.h" in tok for tok in base_tokens) and compat_file.is_file():
+        prefix.extend(["-include", compat_hdr])
+    tokens: list[str] = [*prefix, *base_tokens]
     wrapper = framac_cpp_wrapper()
-    if wrapper and "-wrapper" not in base.split():
-        prefix.append(f"-wrapper {wrapper}")
-    return " ".join(prefix)
+    if wrapper and "-wrapper" not in base_tokens:
+        tokens.extend(["-wrapper", validate_path_arg(wrapper)])
+    return serialize_shell_flags(tokens)
 
 
 # ---------------------------------------------------------------------------

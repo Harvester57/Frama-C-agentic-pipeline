@@ -88,6 +88,7 @@ from eva_shards import (  # noqa: E402
     timed_out_profile,
     timed_out_run_s,
 )
+from flag_validation import validate_c_ident  # noqa: E402
 from framac_common import (  # noqa: E402
     EVA_REPORT_MAX_BYTES,
     ArtifactError,
@@ -101,6 +102,8 @@ from framac_common import (  # noqa: E402
 )
 from module_map import ModuleMap, load_sidecars  # noqa: E402
 from security_props import meta_engines  # noqa: E402
+from shell_templates import RawMake, make_var_assign  # noqa: E402
+from shell_templates import mk_quote as mk_quote  # noqa: E402
 from tiers import is_deferred  # noqa: E402
 from workspace_overlay import harness_module_for_function, infer_prover_wp_flags  # noqa: E402
 
@@ -146,8 +149,8 @@ P3_FUZZ_MAX_CAP_MULTIPLIER = 3
 MIN_FUZZ_BUDGET_S = 30
 MIN_FUZZ_WALL_S = 30
 DEFAULT_EVA_SLEVEL = 100
-MODULE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}$")
-FUNCTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+MODULE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\Z", re.ASCII)
+FUNCTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z", re.ASCII)
 
 
 def sublinear_unit_cap(profile: str, cases: int) -> int:
@@ -307,25 +310,22 @@ def union_flags(flag_lists: list[list[str]]) -> list[str]:
     return out
 
 
-def mk_quote(value: str) -> str:
-    """
-    One shell word, written so that make passes it through unchanged: shlex.quote, then `$` as
-    `$$` and `#` (a make comment) behind an odd number of backslashes. Line breaks cannot be
-    written into a makefile at all.
-    """
+_MAKE_PREREQ_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./+-]{0,255}\Z", re.ASCII)
+_SEED_SCOPE_ERROR = RawMake("$(error scope_paths in run-metadata.json cannot be passed through make)")
+
+
+def _validate_make_prereq_path(value: str) -> str:
+    """Validate a Make prerequisite path (relative POSIX path with no whitespace or Make/shell metacharacters)."""
+    if not isinstance(value, str) or _MAKE_PREREQ_PATH_RE.fullmatch(value) is None or not is_safe_relative_path(value):
+        raise ValueError(f"{value!r} is not a prerequisite-safe relative path")
+    return value
+
+
+def _make_cli_var(name: str, value: str) -> str:
+    """Format a `NAME=VALUE` Make CLI override with `$` escaped to `$$` (rejects LF/CR/NUL)."""
     if any(c in value for c in "\n\r\0"):
-        raise ValueError(f"{value!r} contains a line break or NUL and cannot be written to a makefile")
-    quoted = shlex.quote(value).replace("$", "$$")
-    # make halves a run of backslashes before `#`; an odd count leaves a literal `#`.
-    return re.sub(r"(\\*)#", lambda m: "\\" * (2 * len(m.group(1)) + 1) + "#", quoted)
-
-
-def _assign(name: str, value: str) -> str:
-    return f"{name} := {value}" if value else f"{name} :="
-
-
-def _opt(value: Any) -> str:
-    return "" if value is None else mk_quote(str(value))
+        raise ValueError(f"Make variable {name} value {value!r} contains a line break or NUL")
+    return f"{name}={value.replace('$', '$$')}"
 
 
 # ---------------------------------------------------------------------------
@@ -553,7 +553,7 @@ class Plan:
     dag_modules: dict[str, dict]
     sidecars: set[str]
     params_doc: dict
-    seed_scope_args: str | None  # None: a scope path cannot be written to the makefile
+    seed_scope_args: list[str] | None  # None: a scope path cannot be written to the makefile
     # Every module the plan considers, with the DAG record it runs under: each harness module whose
     # unit is a DAG module (a sub-module's record carries its own tier and run flags), plus each DAG
     # module without any harness. Under a DAG without link units (an old run directory or a test fixture:
@@ -863,12 +863,20 @@ def _plan_module(plan: Plan, name: str, dag_mod: dict) -> ModulePlan:
             reason = dag_mod.get("fuzz_engine_reason")
             engine_reason = str(reason) if reason else "the call-graph DAG chose it"
 
+    raw_entry_fn = sidecar.get("entry_fn")
+    if isinstance(raw_entry_fn, str) and raw_entry_fn:
+        if not FUNCTION_RE.fullmatch(raw_entry_fn):
+            raise _Excluded(f"entry_fn {raw_entry_fn!r} is not a valid C identifier")
+        entry_fn: str | None = raw_entry_fn
+    else:
+        entry_fn = None
+
     mod = ModulePlan(
         name=name,
         tier=str(dag_mod.get("tier") or "unclassified"),
         fuzz=fuzz,
         eva=eva,
-        entry_fn=sidecar.get("entry_fn") if isinstance(sidecar.get("entry_fn"), str) else None,
+        entry_fn=entry_fn,
         sources=sources,
         source_origin=origin,
         base_cppflags=base,
@@ -1011,7 +1019,14 @@ def _plan_tuning(plan: Plan, mod: ModulePlan) -> None:
             by_fn = base.get("unknown_obligations_by_function")
             if isinstance(by_fn, dict) and by_fn:
                 ranked = sorted(by_fn.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-                overlay["slevel-function"] = [f"{fn}:{PERFN_SLEVEL}" for fn, _ in ranked[:PERFN_MAX_FUNCTIONS]]
+                valid_fns: list[str] = []
+                for fn, _ in ranked:
+                    try:
+                        valid_fns.append(validate_c_ident(fn))
+                    except TypeError, ValueError:
+                        mod.warnings.append(f"{TUNING_WARNING_PREFIX}ignoring non-identifier perfn function key {fn!r}")
+                if valid_fns:
+                    overlay["slevel-function"] = [f"{fn}:{PERFN_SLEVEL}" for fn in valid_fns[:PERFN_MAX_FUNCTIONS]]
         options = mod.rung_options(overlay)
         if rung.name in wanted and options != plain:
             mod.tune_rungs[rung.name] = options
@@ -1232,7 +1247,10 @@ def build_plan(run_dir: Path | str = ".", templates_dir: Path | str | None = Non
     scope_paths = meta.get("scope_paths")
     scope = [s for s in scope_paths if isinstance(s, str)] if isinstance(scope_paths, list) else []
     try:
-        seed_scope_args: str | None = " ".join(mk_quote(f"--scope={s}") for s in scope)
+        raw_scope_args = [f"--scope={s}" for s in scope]
+        for arg in raw_scope_args:
+            mk_quote(arg)
+        seed_scope_args: list[str] | None = raw_scope_args
     except ValueError as exc:
         seed_scope_args = None
         errors.append(f"run-metadata.json scope_paths: {exc}")
@@ -1458,8 +1476,8 @@ include $(S)/../templates/pipeline.mk
 """
 
 
-def _option_words(options: dict) -> str:
-    return " ".join(mk_quote(f"--eva-option={format_option(k, options[k])}") for k in sorted(options))
+def _option_args(options: dict) -> list[str]:
+    return [f"--eva-option={format_option(k, options[k])}" for k in sorted(options)]
 
 
 def _eva_tuning_lines(mod: ModulePlan) -> list[str]:
@@ -1467,78 +1485,139 @@ def _eva_tuning_lines(mod: ModulePlan) -> list[str]:
     tuned = mod.tuned
     effective = merge_options(mod.base_options, tuned.get("options") or {}) if tuned else mod.base_options
     loops = [loop_ref_from_json(item) for item in (tuned.get("loops") or [])] if tuned else []
-    loop_words = [mk_quote(f"--loop-unroll={ref.to_arg()}") for ref in sorted(loops)]
+    loop_args = [f"--loop-unroll={ref.to_arg()}" for ref in sorted(loops)]
     if loops:
-        loop_words.append(mk_quote(f"--mirror-root=workspace/eva/{n}/tune/mirrors/{mirror_id(loops)}"))
+        loop_args.append(f"--mirror-root=workspace/eva/{n}/tune/mirrors/{mirror_id(loops)}")
+    if mod.entry_fn:
+        if not FUNCTION_RE.fullmatch(mod.entry_fn):
+            raise ValueError(f"entry_fn {mod.entry_fn!r} is not a valid C identifier")
+        entry_fn_line = make_var_assign(t"ENTRY_FN_{n:ident} := {mod.entry_fn:word}")
+    else:
+        entry_fn_line = make_var_assign(t"ENTRY_FN_{n:ident} :=")
+    eff_opts = _option_args(effective)
+    base_opts = _option_args(mod.base_options)
+    rungs = list(mod.tune_rungs)
     lines = [
-        _assign(f"ENTRY_FN_{n}", mk_quote(mod.entry_fn) if mod.entry_fn else ""),
-        _assign(f"EVA_OPTIONS_{n}", _option_words(effective)),
-        _assign(f"EVA_LOOPS_{n}", " ".join(loop_words)),
-        _assign(f"EVA_BASE_OPTIONS_{n}", _option_words(mod.base_options)),
-        _assign(f"EVA_TUNE_DIGEST_{n}", mk_quote(mod.settings_digest)),
-        _assign(f"EVA_TUNE_TIMEOUT_{n}", _opt(mod.tune_timeout)),
-        _assign(f"EVA_LOOP_UNROLL_{n}", mk_quote(str(mod.loop_unroll))),
-        _assign(f"EVA_TUNE_RUNGS_{n}", " ".join(mod.tune_rungs)),
-        _assign(f"EVA_TUNE_SKIP_{n}", mk_quote(mod.tune_skip) if mod.tune_skip else ""),
-        _assign(f"EVA_REPLAY_{n}", "1" if mod.eva_replay else ""),
+        entry_fn_line,
+        make_var_assign(t"EVA_OPTIONS_{n:ident} := {eff_opts:words}")
+        if eff_opts
+        else make_var_assign(t"EVA_OPTIONS_{n:ident} :="),
+        make_var_assign(t"EVA_LOOPS_{n:ident} := {loop_args:words}")
+        if loop_args
+        else make_var_assign(t"EVA_LOOPS_{n:ident} :="),
+        make_var_assign(t"EVA_BASE_OPTIONS_{n:ident} := {base_opts:words}")
+        if base_opts
+        else make_var_assign(t"EVA_BASE_OPTIONS_{n:ident} :="),
+        make_var_assign(t"EVA_TUNE_DIGEST_{n:ident} := {mod.settings_digest:word}"),
+        make_var_assign(t"EVA_TUNE_TIMEOUT_{n:ident} := {str(mod.tune_timeout):word}")
+        if mod.tune_timeout is not None
+        else make_var_assign(t"EVA_TUNE_TIMEOUT_{n:ident} :="),
+        make_var_assign(t"EVA_LOOP_UNROLL_{n:ident} := {str(mod.loop_unroll):word}"),
+        make_var_assign(t"EVA_TUNE_RUNGS_{n:ident} := {rungs:ident}")
+        if rungs
+        else make_var_assign(t"EVA_TUNE_RUNGS_{n:ident} :="),
+        make_var_assign(t"EVA_TUNE_SKIP_{n:ident} := {mod.tune_skip:word}")
+        if mod.tune_skip
+        else make_var_assign(t"EVA_TUNE_SKIP_{n:ident} :="),
+        make_var_assign(t"EVA_REPLAY_{n:ident} := 1")
+        if mod.eva_replay
+        else make_var_assign(t"EVA_REPLAY_{n:ident} :="),
         # Only when the base run needed the recursion retry: other modules get the modules.mk they always got.
-        *([_assign(f"EVA_TUNE_RECURSION_FALLBACK_{n}", "1")] if mod.tune_recursion_fallback else []),
+        *([make_var_assign(t"EVA_TUNE_RECURSION_FALLBACK_{n:ident} := 1")] if mod.tune_recursion_fallback else []),
     ]
     for rung, options in mod.tune_rungs.items():
-        lines.append(_assign(f"EVA_RUNG_OPTIONS_{n}__{rung}", _option_words(options)))
-    lines.append(_assign(f"EVA_SHARDS_{n}", " ".join(str(i) for i in range(len(mod.shards)))))
+        rung_opts = _option_args(options)
+        lines.append(
+            make_var_assign(t"EVA_RUNG_OPTIONS_{n:ident}__{rung:ident} := {rung_opts:words}")
+            if rung_opts
+            else make_var_assign(t"EVA_RUNG_OPTIONS_{n:ident}__{rung:ident} :=")
+        )
+    shard_ids = [str(i) for i in range(len(mod.shards))]
+    lines.append(
+        make_var_assign(t"EVA_SHARDS_{n:ident} := {shard_ids:ident}")
+        if shard_ids
+        else make_var_assign(t"EVA_SHARDS_{n:ident} :=")
+    )
     for i, cases in enumerate(mod.shards):
-        flags = mk_quote(shlex.join([*mod.cppflags, *shard_cppflags(cases)]))
-        lines.append(_assign(f"EVA_SHARD_CPPFLAGS_{n}__{i}", flags))
+        idx = str(i)
+        shard_flags = [*mod.cppflags, *shard_cppflags(cases)]
+        lines.append(make_var_assign(t"EVA_SHARD_CPPFLAGS_{n:ident}__{idx:ident} := {shard_flags:shjoin}"))
     return lines
 
 
 def _module_block(mod: ModulePlan) -> list[str]:
     n, p = mod.name, mod.params
+    fuzz_security_lines = (
+        [make_var_assign(t"FUZZ_SECURITY_PROPS_{n:ident} := {_validate_make_prereq_path(mod.fuzz_security):word}")]
+        if mod.fuzz_security
+        else []
+    )
     return [
         f"# {n}",
-        _assign(f"SOURCES_{n}", " ".join(mk_quote(s) for s in mod.sources)),
-        _assign(f"CPPFLAGS_{n}", mk_quote(shlex.join(mod.cppflags))),
-        _assign(f"LDFLAGS_{n}", mk_quote(shlex.join(mod.ldflags))),
-        _assign(f"EVA_SLEVEL_{n}", mk_quote(str(p["eva_slevel"]))),
-        _assign(f"EVA_MLEVEL_{n}", mk_quote(str(p["eva_mlevel"])) if p["eva_mlevel"] else ""),
-        _assign(f"EVA_TAINT_{n}", "1" if p["eva_taint"] else ""),
+        make_var_assign(t"SOURCES_{n:ident} := {mod.sources:words}")
+        if mod.sources
+        else make_var_assign(t"SOURCES_{n:ident} :="),
+        make_var_assign(t"CPPFLAGS_{n:ident} := {mod.cppflags:shjoin}"),
+        make_var_assign(t"LDFLAGS_{n:ident} := {mod.ldflags:shjoin}"),
+        make_var_assign(t"EVA_SLEVEL_{n:ident} := {str(p['eva_slevel']):word}"),
+        make_var_assign(t"EVA_MLEVEL_{n:ident} := {str(p['eva_mlevel']):word}")
+        if p["eva_mlevel"]
+        else make_var_assign(t"EVA_MLEVEL_{n:ident} :="),
+        make_var_assign(t"EVA_TAINT_{n:ident} := 1") if p["eva_taint"] else make_var_assign(t"EVA_TAINT_{n:ident} :="),
         # Only with MetAcsl on for Eva: a run without it gets the modules.mk it always got.
-        *([_assign(f"EVA_SECURITY_PROPS_{n}", mk_quote(mod.eva_security[0]))] if mod.eva_security else []),
-        _assign(f"EVA_TIMEOUT_{n}", _opt(p["eva_timeout"])),
-        _assign(f"EVA_RECURSION_FALLBACK_{n}", "1" if p["eva_recursion_fallback"] else ""),
+        *([make_var_assign(t"EVA_SECURITY_PROPS_{n:ident} := {mod.eva_security[0]:word}")] if mod.eva_security else []),
+        make_var_assign(t"EVA_TIMEOUT_{n:ident} := {str(p['eva_timeout']):word}")
+        if p["eva_timeout"] is not None
+        else make_var_assign(t"EVA_TIMEOUT_{n:ident} :="),
+        make_var_assign(t"EVA_RECURSION_FALLBACK_{n:ident} := 1")
+        if p["eva_recursion_fallback"]
+        else make_var_assign(t"EVA_RECURSION_FALLBACK_{n:ident} :="),
         *_eva_tuning_lines(mod),
-        _assign(f"FUZZ_BUDGET_{n}", mk_quote(str(p["fuzz_budget"]))),
-        _assign(f"FUZZ_MAX_TIME_{n}", _opt(p["fuzz_max_time"])),
-        _assign(f"FUZZ_DICT_{n}", _opt(p["fuzz_dict"])),
-        _assign(f"FUZZ_NO_RTE_INIT_{n}", "" if p["fuzz_rte_initialized"] else "1"),
-        _assign(f"FUZZ_NO_LIBC_CHECKS_{n}", "" if p.get("fuzz_libc_checks", True) else "1"),
-        _assign(f"FUZZ_ENGINE_{n}", mk_quote(str(p.get("fuzz_engine") or "auto"))),
+        make_var_assign(t"FUZZ_BUDGET_{n:ident} := {str(p['fuzz_budget']):word}"),
+        make_var_assign(t"FUZZ_MAX_TIME_{n:ident} := {str(p['fuzz_max_time']):word}")
+        if p["fuzz_max_time"] is not None
+        else make_var_assign(t"FUZZ_MAX_TIME_{n:ident} :="),
+        make_var_assign(t"FUZZ_DICT_{n:ident} := {str(p['fuzz_dict']):word}")
+        if p["fuzz_dict"] is not None
+        else make_var_assign(t"FUZZ_DICT_{n:ident} :="),
+        make_var_assign(t"FUZZ_NO_RTE_INIT_{n:ident} :=")
+        if p["fuzz_rte_initialized"]
+        else make_var_assign(t"FUZZ_NO_RTE_INIT_{n:ident} := 1"),
+        make_var_assign(t"FUZZ_NO_LIBC_CHECKS_{n:ident} :=")
+        if p.get("fuzz_libc_checks", True)
+        else make_var_assign(t"FUZZ_NO_LIBC_CHECKS_{n:ident} := 1"),
+        make_var_assign(t"FUZZ_ENGINE_{n:ident} := {str(p.get('fuzz_engine') or 'auto'):word}"),
         # Only with MetAcsl on for E-ACSL: a run without it gets the modules.mk it always got.
-        *([_assign(f"FUZZ_SECURITY_PROPS_{n}", mk_quote(mod.fuzz_security))] if mod.fuzz_security else []),
+        *fuzz_security_lines,
     ]
 
 
 def render_modules_mk(plan: Plan) -> str:
     if plan.seed_scope_args is None:
         # Fails the `seed` recipe only, when it expands the variable.
-        scope_line = "SEED_SCOPE_ARGS = $(error scope_paths in run-metadata.json cannot be passed through make)"
+        scope_line = make_var_assign(t"SEED_SCOPE_ARGS = {_SEED_SCOPE_ERROR}")
+    elif plan.seed_scope_args:
+        scope_line = make_var_assign(t"SEED_SCOPE_ARGS := {plan.seed_scope_args:words}")
     else:
-        scope_line = _assign("SEED_SCOPE_ARGS", plan.seed_scope_args)
+        scope_line = make_var_assign(t"SEED_SCOPE_ARGS :=")
+    mods = list(plan.modules)
+    fuzz_mods = plan.fuzz_modules
+    eva_mods = plan.eva_modules
+    probe_args = ("--probe-secs", "5")
     lines = [
         "# Generated by pipeline_make.py gen from the callgraph DAG, the harness sidecars, params.json",
         "# and run-metadata.json; do not edit (`pipeline_make.py run` regenerates it). Every value is",
         "# a shell word (shlex.quote) with $ and # escaped for make.",
         # PROFILE is for the reader of modules.mk: recipes take the profile through the values it set
         # (FUZZ_BUDGET_<mod>, ...), never directly.
-        _assign("PROFILE", plan.profile),
-        _assign("HARNESS_SMOKE", "1"),
-        _assign("HARNESS_PROBE", "1"),
-        _assign("HARNESS_PROBE_ARGS", "--probe-secs 5"),
-        _assign("FUZZ_EXPLORE_JUDGE", "1"),
-        _assign("MODULES", " ".join(plan.modules)),
-        _assign("FUZZ_MODULES", " ".join(plan.fuzz_modules)),
-        _assign("EVA_MODULES", " ".join(plan.eva_modules)),
+        make_var_assign(t"PROFILE := {plan.profile:ident}"),
+        make_var_assign(t"HARNESS_SMOKE := 1"),
+        make_var_assign(t"HARNESS_PROBE := 1"),
+        make_var_assign(t"HARNESS_PROBE_ARGS := {probe_args:words}"),
+        make_var_assign(t"FUZZ_EXPLORE_JUDGE := 1"),
+        make_var_assign(t"MODULES := {mods:ident}") if mods else make_var_assign(t"MODULES :="),
+        make_var_assign(t"FUZZ_MODULES := {fuzz_mods:ident}") if fuzz_mods else make_var_assign(t"FUZZ_MODULES :="),
+        make_var_assign(t"EVA_MODULES := {eva_mods:ident}") if eva_mods else make_var_assign(t"EVA_MODULES :="),
         scope_line,
     ]
     for mod in plan.modules.values():
@@ -2232,7 +2311,7 @@ def run_targets(
             outputs = {n: _node_output(n, plan) for n in nodes}
             before = {out: _output_state(run_dir, out) for out in outputs.values() if out}
             eff_makefile = str(priv_makefile) if priv_makefile is not None else MAKEFILE
-            make_vars = [f"S={SCRIPTS_DIR.as_posix()}"]
+            make_vars = [_make_cli_var("S", SCRIPTS_DIR.as_posix())]
             if any(t in expanded_module_targets for t in runnable):
                 make_vars.append("MODULE_STAGES_DONE=1")
             cmd = [

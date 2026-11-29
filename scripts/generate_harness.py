@@ -29,6 +29,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from flag_validation import serialize_shell_flags, validate_path_arg  # noqa: E402
 from framac_common import (  # noqa: E402
     ArtifactError,
     atomic_write_json,
@@ -150,7 +151,7 @@ _WORKSPACE_PREFIXES = (
 )
 
 
-_C_IDENT_JUNK = re.compile(r"\W")  # a module name in a C identifier
+_C_IDENT_JUNK = re.compile(r"\W", re.ASCII)  # a module name in a C identifier
 
 
 def resolve_template_dir() -> Path:
@@ -177,8 +178,22 @@ def _normalize_run_rel_dir(dir_str: str) -> str:
 def _append_cppflag(cppflags: str, flag: str) -> str:
     existing = _split_cppflags(cppflags)
     if flag not in existing:
-        return f"{cppflags} {shlex.quote(flag)}".strip()
-    return cppflags.strip()
+        existing.append(flag)
+    return serialize_shell_flags(existing)
+
+
+def _restore_unquoted_macro_tokens(tokens: list[str], dag_flag: str) -> list[str] | None:
+    name, eq, value = dag_flag[2:].partition("=")
+    if not (dag_flag.startswith("-D") and eq and any(q in value for q in "\"'")):
+        return None
+    try:
+        unquoted = "".join(shlex.split(value))
+    except ValueError:
+        return None
+    stripped = f"-D{name}={unquoted}"
+    if stripped == dag_flag or stripped not in tokens:
+        return None
+    return [dag_flag if t == stripped else t for t in tokens]
 
 
 def _restore_unquoted_macro(cppflags: str, dag_flag: str) -> str | None:
@@ -190,18 +205,8 @@ def _restore_unquoted_macro(cppflags: str, dag_flag: str) -> str | None:
     `bindtextdomain("sudoers", /usr/share/locale)`. None when the caller gives no such token (its own
     other value for the macro is not rewritten here) or the DAG flag has no quotes.
     """
-    name, eq, value = dag_flag[2:].partition("=")
-    if not (dag_flag.startswith("-D") and eq and any(q in value for q in "\"'")):
-        return None
-    try:
-        unquoted = "".join(shlex.split(value))
-    except ValueError:
-        return None
-    tokens = _split_cppflags(cppflags)
-    stripped = f"-D{name}={unquoted}"
-    if stripped == dag_flag or stripped not in tokens:
-        return None
-    return " ".join(shlex.quote(dag_flag if t == stripped else t) for t in tokens)
+    restored = _restore_unquoted_macro_tokens(_split_cppflags(cppflags), dag_flag)
+    return serialize_shell_flags(restored) if restored is not None else None
 
 
 def _normalize_header_include(header_include: str | None, cppflags: str) -> tuple[str | None, str]:
@@ -934,6 +939,7 @@ def _preprocess_driver(driver: str, cppflags: str) -> str | None:
     """`gcc -E` of the target fuzzer with the harness flags (and the run snapshot's), or None when it fails."""
     from target_env import with_include_flags
 
+    safe_driver = validate_path_arg(driver)
     try:
         flags = shlex.split(with_include_flags(cppflags))
     except ValueError:
@@ -942,7 +948,7 @@ def _preprocess_driver(driver: str, cppflags: str) -> str | None:
         return None
     try:
         proc = subprocess.run(
-            ["gcc", "-E", *flags, driver],
+            ["gcc", "-E", *flags, safe_driver],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -963,9 +969,10 @@ def target_fuzzer_definitions(driver: str, cppflags: str) -> tuple[set[str], str
     """
     from c_definitions import extract_functions_from_code
 
-    path = Path(driver)
+    safe_driver = validate_path_arg(driver)
+    path = Path(safe_driver)
     if not path.is_file():
-        path = Path("workspace/work") / driver
+        path = Path("workspace/work") / safe_driver
     pre = _preprocess_driver(path.as_posix(), cppflags)
     method = "preprocessed"
     text = _driver_own_text(pre, path.as_posix()) if pre is not None else None
@@ -1712,11 +1719,61 @@ _C_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _ENUM_BODY_RE = re.compile(r"\benum\b[^{;]*\{[^{}]*\}", re.DOTALL)
 
 
+def _normalize_windows_cppflags_backslashes(flags: str) -> str:
+    """Convert Windows path backslashes to `/` without corrupting POSIX shell escapes."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(flags)
+    while i < n:
+        ch = flags[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                nxt = flags[i + 1]
+                if nxt in ('"', "\\", "$", "`"):
+                    out.append(ch)
+                    out.append(nxt)
+                    i += 2
+                    continue
+                out.append("/")
+                i += 1
+                continue
+            out.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = flags[i + 1]
+            if nxt in ('"', "'", "\\", "$", "`", " ", "\t", "\n"):
+                out.append(ch)
+                out.append(nxt)
+                i += 2
+                continue
+            out.append("/")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _split_cppflags(cppflags: str) -> list[str]:
     flags = cppflags or ""
     if os.name == "nt":
         # shlex (POSIX mode) treats backslashes as escapes; Windows paths use them as separators.
-        flags = flags.replace("\\", "/")
+        flags = _normalize_windows_cppflags_backslashes(flags)
     return shlex.split(flags)
 
 
@@ -2265,7 +2322,7 @@ def _normalize_cppflags_dirs(cppflags: str) -> str:
             continue
         out.append(norm_tok)
     # Quoted so a value such as -DLOG_PATH="log.txt" keeps its quotes through later shlex splits.
-    return " ".join(shlex.quote(t) for t in out) or "-I."
+    return serialize_shell_flags(out) or "-I."
 
 
 def _dag_module_info(dag: dict, module_name: str, unit: str | None = None) -> dict | None:
@@ -2307,7 +2364,8 @@ def _merge_dag_module_cppflags(module_name: str, out_dir: Path, cppflags: str, u
         mod_info = _dag_module_info(dag, module_name, unit)
         if not isinstance(mod_info, dict):
             continue
-        caller_has_std = any(t.startswith("-std=") and not is_pre_c99_std(t) for t in _split_cppflags(cppflags))
+        tokens = _split_cppflags(cppflags)
+        caller_has_std = any(t.startswith("-std=") and not is_pre_c99_std(t) for t in tokens)
         for raw_flag in mod_info.get("cppflags") or []:
             if not isinstance(raw_flag, str) or not raw_flag.strip():
                 continue
@@ -2327,17 +2385,24 @@ def _merge_dag_module_cppflags(module_name: str, out_dir: Path, cppflags: str, u
                 continue
             if norm_flag.startswith("-std=") and (is_pre_c99_std(norm_flag) or caller_has_std):
                 continue
-            restored = _restore_unquoted_macro(cppflags, norm_flag)
-            cppflags = restored if restored is not None else _append_cppflag(cppflags, norm_flag)
+            if norm_flag.startswith("-I") and len(norm_flag) > 2:
+                validate_path_arg(norm_flag[2:])
+            restored = _restore_unquoted_macro_tokens(tokens, norm_flag)
+            if restored is not None:
+                tokens = restored
+            elif norm_flag not in tokens:
+                tokens.append(norm_flag)
         # The unit's force-included files (`-include config.h` in the build): without them the
         # harness compiles different code than the build does.
-        tokens = _split_cppflags(cppflags)
         forced = {tokens[i + 1] for i, t in enumerate(tokens[:-1]) if t in ("-include", "-imacros")}
         for raw in mod_info.get("force_includes") or []:
-            path = _normalize_run_rel_dir(str(raw))
-            if isinstance(raw, str) and raw.strip() and path not in forced:
-                cppflags = f"{cppflags} -include {path}".strip()
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            path = validate_path_arg(_normalize_run_rel_dir(raw))
+            if path not in forced:
+                tokens.extend(["-include", path])
                 forced.add(path)
+        cppflags = serialize_shell_flags(tokens) or "-I."
         break
     return cppflags
 
@@ -2392,7 +2457,7 @@ def _drop_pre_c99_std(module_name: str, cppflags: str) -> str:
         "cppflags: the harness and E-ACSL's printed code need C99 or later",
         file=sys.stderr,
     )
-    return " ".join(shlex.quote(t) for t in tokens if not is_pre_c99_std(t)) or "-I."
+    return serialize_shell_flags([t for t in tokens if not is_pre_c99_std(t)]) or "-I."
 
 
 FEATURE_MACROS_WHY = (
@@ -3267,13 +3332,14 @@ def _generate_module_harness(
         raw_sa = (sa_inc or "").replace("\\", "/").strip()
         if not raw_sa:
             continue
-        norm_sa = _normalize_run_rel_dir(raw_sa)
+        norm_sa = validate_path_arg(_normalize_run_rel_dir(raw_sa))
         sa_parent = _normalize_run_rel_dir(Path(norm_sa).parent.as_posix())
         if sa_parent not in ("", "."):
-            norm_cppflags = _append_cppflag(norm_cppflags, f"-I{sa_parent}")
+            norm_cppflags = _append_cppflag(norm_cppflags, f"-I{validate_path_arg(sa_parent)}")
         existing_tokens = _split_cppflags(norm_cppflags)
         if norm_sa not in existing_tokens:
-            norm_cppflags = f"{norm_cppflags} -include {norm_sa}".strip()
+            existing_tokens.extend(["-include", norm_sa])
+            norm_cppflags = serialize_shell_flags(existing_tokens)
         if norm_sa not in norm_static_includes:
             norm_static_includes.append(norm_sa)
 
@@ -3521,8 +3587,10 @@ def _generate_module_harness(
 
     if has_main_def:
         main_flag = f"-Dmain=__framac_module_main_{_C_IDENT_JUNK.sub('_', module_name)}"
-        if "-Dmain=" not in norm_cppflags:
-            norm_cppflags = f"{norm_cppflags} {main_flag}".strip() if norm_cppflags else main_flag
+        existing_tokens = _split_cppflags(norm_cppflags)
+        if not any(t.startswith("-Dmain=") for t in existing_tokens):
+            existing_tokens.append(main_flag)
+            norm_cppflags = serialize_shell_flags(existing_tokens)
 
     harness_content = (
         rendered_tpl.replace("{{MODULE_NAME}}", module_name)

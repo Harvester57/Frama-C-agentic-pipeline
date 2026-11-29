@@ -181,8 +181,85 @@ MEMORY_WRITERS = frozenset(
     }
 )
 TEXT_SINKS = frozenset({"log", "terminal"})
-_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
-_STATE_RE = re.compile(r"^(?P<root>[A-Za-z_]\w*)(?P<path>(?:(?:\.|->)[A-Za-z_]\w*)*)$")
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+_STATE_RE = re.compile(r"^(?P<root>[A-Za-z_]\w*)(?P<path>(?:(?:\.|->)[A-Za-z_]\w*)*)\Z", re.ASCII)
+
+# Comment delimiters, statement terminators, and control characters forbidden in single-line ACSL fields.
+_ACSL_BREAKOUT_RE = re.compile(r"/\*|\*/|//|[;\r\n\0]")
+_ACSL_COMMENT_OR_CTRL_RE = re.compile(r"/\*|\*/|//|[\r\0]")
+_QUANTIFIER_BINDER_RE = re.compile(r"\\(?:forall|exists)\s+[A-Za-z_][A-Za-z0-9_\s,*]*?;")
+
+_TPL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_TPL_IDENT_LIST_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\Z")
+_TPL_TARGETS_RE = re.compile(
+    r"^(?:\\ALL"
+    r"|\{(?:[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)?\}"
+    r"|\\diff\(\\ALL,\s*\{[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\}\))\Z"
+)
+_TPL_LVALUE_RE = re.compile(
+    r"^(?:\\formal\([A-Za-z_][A-Za-z0-9_]*\)|\([A-Za-z_][A-Za-z0-9_]*\)|[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:(?:\.|->)[A-Za-z_][A-Za-z0-9_]*)*\Z"
+)
+_TPL_ORDER_RE = re.compile(r"^(?:<=|>=)\Z")
+_TPL_LENGTH_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*|\$\{length\})\Z")
+_TPL_REGION_RE = re.compile(r"^[A-Za-z0-9_ ()\[\]{}$*+/.<>=!&|%^~?:,\\-]+\Z")
+_TPL_EXPR_RE = re.compile(r"^[A-Za-z0-9_ ()\[\]{}$*+/.<>=!&|%^~?:,\\'\"-]+\Z")
+
+_TEMPLATE_KEY_CATEGORY: dict[str, str] = {
+    "name": "ident",
+    "callee": "ident",
+    "function": "ident",
+    "sink": "ident",
+    "param": "ident",
+    "gate": "ident_list",
+    "protects": "ident_list",
+    "sinks": "ident_list",
+    "targets": "targets",
+    "lvalue": "lvalue",
+    "lv": "lvalue",
+    "state": "lvalue",
+    "order": "order",
+    "length": "length",
+    "region": "region",
+    "arg": "expr",
+    "result": "expr",
+    "success": "expr",
+    "count": "expr",
+    "predicate": "pred",
+}
+
+_CATEGORY_REGEX: dict[str, re.Pattern[str]] = {
+    "ident": _TPL_IDENT_RE,
+    "ident_list": _TPL_IDENT_LIST_RE,
+    "targets": _TPL_TARGETS_RE,
+    "lvalue": _TPL_LVALUE_RE,
+    "order": _TPL_ORDER_RE,
+    "length": _TPL_LENGTH_RE,
+    "region": _TPL_REGION_RE,
+    "expr": _TPL_EXPR_RE,
+}
+
+
+def _validate_template_value(key: str, value: str, *, single_line_pred: bool) -> None:
+    cat = _TEMPLATE_KEY_CATEGORY.get(key)
+    if cat is None:
+        raise ValueError(f"unknown template key {key!r}")
+    if not isinstance(value, str):
+        raise ValueError(f"template value for {key!r} must be str")
+    if cat == "pred":
+        if not value.strip() or _ACSL_COMMENT_OR_CTRL_RE.search(value):
+            raise ValueError(f"invalid template value for {key!r} (pred): {value!r}")
+        if single_line_pred and "\n" in value:
+            raise ValueError(f"invalid multi-line template value for {key!r} (pred): {value!r}")
+        if ";" in _QUANTIFIER_BINDER_RE.sub("", value):
+            raise ValueError(f"invalid semicolon in template value for {key!r} (pred): {value!r}")
+        return
+    if _ACSL_BREAKOUT_RE.search(value):
+        raise ValueError(f"invalid breakout sequence in template value for {key!r} ({cat}): {value!r}")
+    if cat in ("region", "expr") and not value.strip():
+        raise ValueError(f"empty template value for {key!r} ({cat})")
+    if not _CATEGORY_REGEX[cat].fullmatch(value):
+        raise ValueError(f"invalid template value for {key!r} ({cat}): {value!r}")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -227,7 +304,11 @@ class _Templates:
     def render(self, template: str, variant: str, /, **values: str) -> str:
         if template not in self.cache:
             self.cache[template] = load_template(template, self.directory)
-        return string.Template(self.cache[template][variant]).substitute(values)
+        raw = self.cache[template][variant]
+        single_line_pred = "/*@ check " in raw
+        for key, value in values.items():
+            _validate_template_value(key, value, single_line_pred=single_line_pred)
+        return string.Template(raw).substitute(values)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -359,7 +440,7 @@ class _Model:
             ref_text = f"${{arg{i}}}"
             if p.get("kind") in ("pointer", "const_pointer"):
                 kind = _RESTRICT_RE.sub("", types[i]).strip() if i < len(types) else ""
-                if not kind.endswith("*") and "(" not in kind:
+                if _ACSL_BREAKOUT_RE.search(kind) or (not kind.endswith("*") and "(" not in kind):
                     return None
                 if "(" not in kind and "[" not in kind:
                     if _VOID_POINTER_RE.fullmatch(kind):
@@ -435,7 +516,7 @@ class _Model:
 
 
 def _ident(text: str) -> str:
-    return re.sub(r"\W", "_", text)
+    return re.sub(r"\W", "_", text, flags=re.ASCII)
 
 
 def _params_open(sig: str) -> int:
@@ -526,7 +607,7 @@ def _call_token(expr: str | None) -> tuple[str, bool] | None:
 # into a generated annotation like secrets[].size. `;` would close the meta-property and open another
 # clause; \result is refused by MetAcsl in a \postcond and becomes a silent \true under \tguard;
 # proof:deduce and proof:axiom (in \flags) assume a property instead of checking it (package R).
-_PREDICATE_RE = re.compile(r"^[A-Za-z0-9_ ()\[\]*+/.<>=!&|%^~?:,\\-]+$")
+_PREDICATE_RE = re.compile(r"^[A-Za-z0-9_ ()\[\]*+/.<>=!&|%^~?:,\\-]+\Z")
 _PREDICATE_BANNED = ("/*", "*/", "//", ";", "\\result", "\\flags", "proof:", "\\tguard", "\\inter", "\\in_file")
 # Names a predicate may use that are neither globals nor parameters.
 _ACSL_WORDS = frozenset(
@@ -566,12 +647,7 @@ def _balanced(text: str, start: int) -> str:
     return text[start + 1 :]
 
 
-def meta_text_problems(acsl: str) -> list[str]:
-    """
-    What no generated property may hold, whatever a template or a threat model says (constraints of
-    package R, docs/plans/metacsl-exploitation-plan.md): \\inter or \\in_file in \\targets (the set is
-    computed here and listed), the proof:deduce and proof:axiom flags, \\result under \\tguard.
-    """
+def _check_acsl_problems(acsl: str) -> list[str]:
     out: list[str] = []
     for flag in ("proof:deduce", "proof:axiom"):
         if re.search(re.escape(flag).replace(":", r"\s*:\s*"), acsl):
@@ -584,6 +660,29 @@ def meta_text_problems(acsl: str) -> list[str]:
     for m in re.finditer(r"\\tguard\s*\(", acsl):
         if "\\result" in _balanced(acsl, m.end() - 1):
             out.append("\\result under \\tguard (it does not type there, so the property is a silent \\true)")
+    return out
+
+
+def meta_text_problems(acsl: str, init_checks: Iterable[dict] | None = None) -> list[str]:
+    """
+    What no generated property may hold, whatever a template or a threat model says (constraints of
+    package R, docs/plans/metacsl-exploitation-plan.md): \\inter or \\in_file in \\targets (the set is
+    computed here and listed), the proof:deduce and proof:axiom flags, \\result under \\tguard.
+    Also checks `init_checks` when provided (including inner comment/newline breakout).
+    """
+    out = _check_acsl_problems(acsl)
+    for item in init_checks or ():
+        check_text = str(item.get("check") or "")
+        for prob in _check_acsl_problems(check_text):
+            if prob not in out:
+                out.append(prob)
+        inner = check_text.strip()
+        if inner.startswith("/*@") and inner.endswith("*/"):
+            inner = inner[3:-2]
+        if re.search(r"/\*|\*/|//|[\r\n\0]", inner):
+            msg = "comment or newline breakout in init_checks"
+            if msg not in out:
+                out.append(msg)
     return out
 
 
@@ -879,7 +978,7 @@ class _Gen:
 
     def _add(self, kind: str, name: str, acsl: str, instances: set[str], **extra: Any) -> dict:
         layer, cls = KINDS[kind]
-        problems = meta_text_problems(acsl)
+        problems = meta_text_problems(acsl, extra.get("init_checks"))
         if problems:
             self.warnings.append(
                 f"{WARNING_PREFIX.get(kind, kind)} property {name}: not generated, its text holds {'; '.join(problems)}"
@@ -1107,6 +1206,11 @@ class _Gen:
                 if transition:
                     unchecked.append(
                         {**where, "reason": f"an initializer call of {callee}: a transition needs the state before it"}
+                    )
+                    continue
+                if any(_ACSL_BREAKOUT_RE.search(term) for term in contract["terms"]):
+                    unchecked.append(
+                        {**where, "reason": f"an initializer call of {callee}: its `assigns` holds an unsafe term"}
                     )
                     continue
                 regions = []
@@ -3023,8 +3127,17 @@ _GENERATED_TAINT_RE = re.compile(
     r"/\*@ (?:taint [^\n]*?; |assert L6_no_leak_[A-Za-z0-9_]+: " + TAINT_TAG + r": [^\n]*?; "
     r"|check (?:" + "|".join(sorted(NAME_PREFIX.values())) + r")[A-Za-z0-9_]+: [^\n]*?; )\*/ "
 )
-# Argument text an assertion may repeat: no call, assignment or increment.
-_ARG_UNSAFE_RE = re.compile(r"[A-Za-z_]\w*\s*\(|(?<![=!<>])=(?!=)|\+\+|--")
+# Argument text an assertion may repeat: no call, assignment, increment, comment delimiter,
+# statement terminator, line break, or NUL byte.
+_ARG_UNSAFE_RE = re.compile(r"[A-Za-z_]\w*\s*\(|(?<![=!<>])=(?!=)|\+\+|--|/\*|\*/|//|[;\r\n\0]")
+_STAGE2_PLACEHOLDER_RE = re.compile(r"\$\{(arg\d+|arg|length|result|predicate)\}")
+
+
+def _sub_placeholders(template: str, mapping: dict[str, str]) -> str:
+    """Single-pass Stage-2 placeholder substitution so earlier values cannot be re-expanded."""
+    return _STAGE2_PLACEHOLDER_RE.sub(lambda m: mapping.get(m.group(1), m.group(0)), template)
+
+
 _STATEMENT_STOP = frozenset({";", "{", "}"})
 # Code-check operations (written whatever --eva-taint says): a local's wipe (M6), a gate's failure (M7),
 # a wrapper sink's hand-off (`checked_at`), a property's check at a call placed in an initializer (package E).
@@ -3189,12 +3302,15 @@ def _init_check_inserts(
         problem = "no initializer call found on that line (a macro?)" if hit is None else hit["problem"]
         text = ""
         if hit is not None and problem is None:
-            text = op["check"]
-            for n in sorted({int(x) for x in re.findall(r"\$\{arg(\d+)\}", text)}):
+            raw_check = op["check"]
+            repl: dict[str, str] = {}
+            for n in sorted({int(x) for x in re.findall(r"\$\{arg(\d+)\}", raw_check)}):
                 if n >= len(hit["args"]) or _ARG_UNSAFE_RE.search(hit["args"][n]):
                     problem = "an argument the check cannot repeat"
                     break
-                text = text.replace(f"${{arg{n}}}", f"({hit['args'][n]})")
+                repl[f"arg{n}"] = f"({hit['args'][n]})"
+            if problem is None:
+                text = _sub_placeholders(raw_check, repl)
         if hit is None or problem is not None:
             skipped.append(f"{where}:{op['line']}: {name}, initializer call of {op['callee']}: {problem}")
             if unplaced is not None:
@@ -3389,7 +3505,7 @@ def _return_check_inserts(
                 + ("no returned value" if not expr else "a returned expression the check cannot repeat")
             )
             continue
-        out.append((tok.start, op["check"].replace("${result}", expr) + " "))
+        out.append((tok.start, _sub_placeholders(op["check"], {"result": expr}) + " "))
         if placed is not None:
             placed.append({"file": where, "line": tok.line, "function": f"{where}#{name}", "property": op["property"]})
     return out
@@ -3462,9 +3578,9 @@ def _handoff_check_inserts(
                     regions = []
                     break
                 if length is None:
-                    regions.append(op["object"].replace("${arg}", texts[0]))
+                    regions.append(_sub_placeholders(op["object"], {"arg": texts[0]}))
                 else:
-                    regions.append(op["bytes"].replace("${arg}", texts[0]).replace("${length}", texts[1]))
+                    regions.append(_sub_placeholders(op["bytes"], {"arg": texts[0], "length": texts[1]}))
             start = _statement_start(tokens, i)
             if not regions or start is None:
                 skipped.append(
@@ -3473,7 +3589,7 @@ def _handoff_check_inserts(
                 )
                 continue
             predicate = " && ".join(dict.fromkeys(regions))
-            out.append((tokens[start].start, op["check"].replace("${predicate}", predicate) + " "))
+            out.append((tokens[start].start, _sub_placeholders(op["check"], {"predicate": predicate}) + " "))
             count += 1
             if placed is not None:
                 placed.append(

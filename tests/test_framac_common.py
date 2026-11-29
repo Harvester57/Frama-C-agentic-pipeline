@@ -453,3 +453,99 @@ def test_wp_model_allowlist_and_experimental_assumption(model, accepted, assumpt
     assert (wp_model_assumption(model) is not None) is assumption
     if wp_model_unsound(model):
         assert problem == WP_UNSOUND_MODEL_ISSUE
+
+
+def test_augment_framac_cppflags_quotes_spaces_and_metacharacters(monkeypatch, tmp_path):
+    import framac_common
+
+    overlay = tmp_path / "stubs dir; echo pwn"
+    overlay.mkdir(parents=True)
+    stubs = tmp_path / "fc stubs"
+    stubs.mkdir(parents=True)
+    compat = stubs / "fc_compat_types.h"
+    compat.write_text("/* compat */", encoding="utf-8")
+
+    monkeypatch.setenv("FRAMAC_STUB_OVERLAY_DIR", str(overlay))
+    monkeypatch.setattr(framac_common, "resolve_fc_stubs_dir", lambda: stubs)
+    monkeypatch.setattr(framac_common, "framac_cpp_wrapper", lambda: None)
+
+    augmented = framac_common.augment_framac_cppflags("-Iworkspace/include")
+    tokens = shlex.split(augmented)
+    assert f"-I{overlay.as_posix()}" in tokens
+    assert f"-I{stubs.as_posix()}" in tokens
+    inc_idx = tokens.index("-include")
+    assert tokens[inc_idx + 1] == compat.as_posix()
+
+    # Idempotent when called again on the already-quoted string.
+    again = framac_common.augment_framac_cppflags(augmented)
+    again_tokens = shlex.split(again)
+    assert again_tokens.count(f"-I{overlay.as_posix()}") == 1
+    assert again_tokens.count(f"-I{stubs.as_posix()}") == 1
+    assert again_tokens.count(compat.as_posix()) == 1
+
+
+def test_augment_framac_cppflags_wrapper_uses_token_membership(monkeypatch, tmp_path):
+    import framac_common
+
+    stubs = tmp_path / "fc_stubs"
+    stubs.mkdir(parents=True)
+    monkeypatch.setenv("FRAMAC_STUB_OVERLAY_DIR", str(tmp_path / "missing"))
+    monkeypatch.setattr(framac_common, "resolve_fc_stubs_dir", lambda: stubs)
+    monkeypatch.setattr(framac_common, "framac_cpp_wrapper", lambda: "/opt/fc_cpp_wrapper.py")
+
+    # Quoted value containing "-wrapper" is not a -wrapper flag token.
+    augmented = framac_common.augment_framac_cppflags('-DMSG="use -wrapper here"')
+    tokens = shlex.split(augmented)
+    assert "-wrapper" in tokens
+    assert tokens[tokens.index("-wrapper") + 1] == "/opt/fc_cpp_wrapper.py"
+
+    # Real -wrapper token is not duplicated.
+    already = framac_common.augment_framac_cppflags("-I. -wrapper /custom/wrap.py")
+    already_tokens = shlex.split(already)
+    assert already_tokens.count("-wrapper") == 1
+    assert "/opt/fc_cpp_wrapper.py" not in already_tokens
+
+
+def test_scratch_first_cppflags_rejects_single_quote_and_newline_in_new_tokens(monkeypatch, scratch_tree):
+    import framac_common
+
+    run_dir, work = scratch_tree
+    (work / "o'brien").mkdir()
+    with pytest.raises(ValueError):
+        scratch_first_cppflags('-I"workspace/work/o\'brien"', run_dir, work)
+
+    monkeypatch.setattr(
+        framac_common,
+        "scratch_first_flags",
+        lambda tokens, _run_dir, _work_dir: ["-Iagents/a1/scratch/work/bad\ndir", *tokens],
+    )
+    with pytest.raises(ValueError):
+        scratch_first_cppflags("-Iworkspace/work/inc", run_dir, work)
+
+
+def test_target_env_link_flags_rejects_comma_and_whitespace_in_lib_dir(tmp_path):
+    import json
+
+    import target_env
+
+    snap = tmp_path / "snapshot"
+    lib_file = snap / "root" / "usr" / "lib" / "foo,bar" / "libevil.so"
+    lib_file.parent.mkdir(parents=True)
+    lib_file.write_text("x", encoding="utf-8")
+    (snap / "manifest.json").write_text(
+        json.dumps({"digest": "d1", "files": {"/usr/lib/foo,bar/libevil.so": "h1"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="','"):
+        target_env.link_flags(snap)
+
+    snap_ws = tmp_path / "snapshot_ws"
+    lib_ws = snap_ws / "root" / "usr" / "lib" / "with space" / "libevil.so"
+    lib_ws.parent.mkdir(parents=True)
+    lib_ws.write_text("x", encoding="utf-8")
+    (snap_ws / "manifest.json").write_text(
+        json.dumps({"digest": "d2", "files": {"/usr/lib/with space/libevil.so": "h2"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="whitespace"):
+        target_env.link_flags(snap_ws)

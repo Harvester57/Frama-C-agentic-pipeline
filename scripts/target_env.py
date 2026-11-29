@@ -41,6 +41,8 @@ import shlex
 from collections.abc import Iterable
 from pathlib import Path
 
+from flag_validation import validate_wl_value
+
 SNAPSHOT_REL = "workspace/snapshot"
 CONTAINER_SNAPSHOT_DIR = f"/framac-run/{SNAPSHOT_REL}"
 # The build's generated headers and C sources, by tree-relative path, inside the snapshot directory.
@@ -226,7 +228,8 @@ def link_flags(d: Path | None = None) -> list[str]:
         return []
     out: list[str] = []
     for lib_dir in dirs:
-        out += ["-L", lib_dir, f"-Wl,-rpath,{lib_dir}", f"-Wl,-rpath-link,{lib_dir}"]
+        safe_dir = validate_wl_value(lib_dir)
+        out += ["-L", safe_dir, f"-Wl,-rpath,{safe_dir}", f"-Wl,-rpath-link,{safe_dir}"]
     return [*out, "-Wl,--disable-new-dtags"]
 
 

@@ -1632,7 +1632,7 @@ def dpkg_owners(paths: Iterable[str]) -> dict[str, str]:
     queries = sorted({v for vs in wanted.values() for v in vs})
     found: dict[str, str] = {}
     for batch in itertools.batched(queries, 200, strict=False):
-        _, out, _ = run_tool(["dpkg", "-S", *batch], timeout=TOOL_TIMEOUT_S)
+        _, out, _ = run_tool(["dpkg", "-S", "--", *batch], timeout=TOOL_TIMEOUT_S)
         found.update(parse_dpkg_s(out))
     result: dict[str, str] = {}
     for p, vs in wanted.items():
@@ -1697,7 +1697,7 @@ def shared_closure(start: Iterable[Path], ldconfig: dict[str, str]) -> dict[str,
         if key in seen:
             continue
         seen.add(key)
-        rc, out, _ = run_tool(["readelf", "-d", key])
+        rc, out, _ = run_tool(["readelf", "-d", "--", key])
         if rc != 0:
             continue
         for soname in parse_needed(out):
@@ -2343,10 +2343,12 @@ def run_sandboxed_shell(
     command: str, cwd: Path, scratch: Path, timeout: int, env: dict[str, str], wrap: list[str]
 ) -> Any:
     """`sh -c command` (optionally under `wrap`, e.g. bear) through sandbox_exec.py: a SandboxResult."""
-    from sandbox_exec import Limits, run_sandboxed
+    import sandbox_exec
 
-    limits = Limits(cpu_seconds=timeout, processes=2048, file_size_mb=2048, open_files=4096)
-    return run_sandboxed([*wrap, "sh", "-c", command], [scratch], timeout, cwd=cwd, limits=limits, extra_env=env)
+    limits = sandbox_exec.Limits(cpu_seconds=timeout, processes=2048, file_size_mb=2048, open_files=4096)
+    return sandbox_exec.run_sandboxed(
+        [*wrap, "sh", "-c", command], [scratch], timeout, cwd=cwd, limits=limits, extra_env=env
+    )
 
 
 def build_env(recipe: dict, jobs: int) -> dict[str, str]:
@@ -2379,9 +2381,9 @@ def compile_symbols(
         obj = Path(absolute(entry["object"], tree))
     if not obj.is_file():
         return {}, f"no object file {entry['object']} after the build"
-    rc, out, err = run_tool(["nm", "--defined-only", "-l", str(obj)], timeout=TOOL_TIMEOUT_S)
+    rc, out, err = run_tool(["nm", "--defined-only", "-l", "--", str(obj)], timeout=TOOL_TIMEOUT_S)
     if rc != 0:
-        rc, out, err = run_tool(["nm", "--defined-only", str(obj)], timeout=TOOL_TIMEOUT_S)
+        rc, out, err = run_tool(["nm", "--defined-only", "--", str(obj)], timeout=TOOL_TIMEOUT_S)
     return (parse_nm(out), None) if rc == 0 else ({}, _probe_error("nm", rc, err))
 
 
@@ -2408,27 +2410,85 @@ def function_ids(entry: dict, syms: dict[str, tuple[str, str | None]], tree: str
     return out
 
 
+def _substitute_destdir(command: str) -> str:
+    """Replace `{destdir}` with `$FRAMAC_DESTDIR` respecting POSIX shell quoting context."""
+    placeholder = "{destdir}"
+    out: list[str] = []
+    i = 0
+    n = len(command)
+    quote: str | None = None
+    while i < n:
+        ch = command[i]
+        if quote is None:
+            if ch == "\\" and i + 1 < n:
+                out.append(command[i : i + 2])
+                i += 2
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                out.append(ch)
+                i += 1
+                continue
+            if command.startswith(placeholder, i):
+                out.append('"$FRAMAC_DESTDIR"')
+                i += len(placeholder)
+                continue
+        elif quote == '"':
+            if ch == "\\" and i + 1 < n:
+                out.append(command[i : i + 2])
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+                out.append(ch)
+                i += 1
+                continue
+            if command.startswith(placeholder, i):
+                after = command[i + len(placeholder) : i + len(placeholder) + 1]
+                out.append("${FRAMAC_DESTDIR}" if after and (after.isalnum() or after == "_") else "$FRAMAC_DESTDIR")
+                i += len(placeholder)
+                continue
+        else:
+            if ch == "'":
+                quote = None
+                out.append(ch)
+                i += 1
+                continue
+            if command.startswith(placeholder, i):
+                out.append("'\"$FRAMAC_DESTDIR\"'")
+                i += len(placeholder)
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def try_install(tree: Path, scratch: Path, recipe: dict, timeout: int) -> tuple[list[Path], str]:
     """Headers a `make install DESTDIR=` (or `cmake --install`) stages, or ([], why not)."""
+    import sandbox_exec
+
     staging = scratch / "install"
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     command = recipe.get("install_command")
     cwd = tree / recipe["workdir"]
-    if command:
-        command = command.replace("{destdir}", shlex.quote(str(staging)))
-    else:
-        caches = sorted(tree.rglob("CMakeCache.txt"))
-        makefile = next((cwd / n for n in ("GNUmakefile", "Makefile", "makefile") if (cwd / n).is_file()), None)
-        if caches:
-            command = f"cmake --install {shlex.quote(str(caches[0].parent))} --prefix {shlex.quote(str(staging))}"
-        elif makefile and re.search(r"^install\s*:", makefile.read_text(encoding="utf-8", errors="replace"), re.M):
-            command = f"make install DESTDIR={shlex.quote(str(staging))}"
-        else:
-            return [], "no install target"
+    env = dict(recipe.get("env") or {})
+    limits = sandbox_exec.Limits(cpu_seconds=timeout, processes=2048, file_size_mb=2048, open_files=4096)
     try:
-        res = run_sandboxed_shell(command, cwd, scratch, timeout, dict(recipe.get("env") or {}), [])
+        if command:
+            env["FRAMAC_DESTDIR"] = str(staging)
+            res = run_sandboxed_shell(_substitute_destdir(command), cwd, scratch, timeout, env, [])
+        else:
+            caches = sorted(tree.rglob("CMakeCache.txt"))
+            makefile = next((cwd / n for n in ("GNUmakefile", "Makefile", "makefile") if (cwd / n).is_file()), None)
+            if caches:
+                argv = ["cmake", "--install", str(caches[0].parent.resolve()), "--prefix", str(staging)]
+            elif makefile and re.search(r"^install\s*:", makefile.read_text(encoding="utf-8", errors="replace"), re.M):
+                argv = ["make", "install", f"DESTDIR={staging}"]
+            else:
+                return [], "no install target"
+            res = sandbox_exec.run_sandboxed(argv, [scratch], timeout, cwd=cwd, limits=limits, extra_env=env)
     except Exception as exc:  # noqa: BLE001 - the fallback must never fail the capture
         return [], f"install failed: {exc}"
     if res.returncode != 0:
@@ -2735,7 +2795,7 @@ def analyse(report: dict, cap: dict, tree: Path, scratch: Path, recipe: dict, ti
                     embedded = {api[n] for n in declared_in([tree / h for h in headers], set(api), flags)}
         elif u["kind"] == "shared_lib":
             binary = unit_binary_path(tree, name, u) or (tree / name)
-            rc, out, _ = run_tool(["nm", "-D", "--defined-only", str(binary)])
+            rc, out, _ = run_tool(["nm", "-D", "--defined-only", "--", str(binary)])
             nm_syms = parse_nm(out) if rc == 0 else {}
             exported = {s for s, (typ, _) in nm_syms.items() if typ in FUNCTION_TYPES}
             entries_ = {i for n, i in globals_.items() if n in exported}

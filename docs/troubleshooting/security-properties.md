@@ -108,3 +108,14 @@ Issues encountered in threat-model security property generation (`security_props
 - **Open pipeline gap:** not fixed.
   - Suggested change: let an `output_sinks` item name a field path for the data and its length (for example `"data": "pMe->UB.ptr"`, `"length": "pMe->data_len"`), and render `\initialized(data + (0 .. length - 1))`.
   - At the same time, warn when the only clause for a struct-pointer parameter is `object`, since it then checks the struct and not what the struct points to.
+
+### Symptom: Stage-2 `apply_taint` / In-Code Check Splicing Allows ACSL Comment/Newline Breakout and Cross-Placeholder Expansion
+- **Seen on:** 2026-11-29 string-interpolation security audit ([`../plans/archive/string-interpolation-hardening-plan.md`](../plans/archive/string-interpolation-hardening-plan.md), Package `P2`).
+- **Cause:** pipeline bug in [`../../scripts/security_props.py`](../../scripts/security_props.py).
+  - Stage-2 `apply_taint` spliced sliced target C expressions (`_call_args`, `_return_check_inserts`) into `/*@ check ... */` and `/*@ assert ... */` annotations without rejecting `/*`, `*/`, `//`, `;`, `\r`, `\n`, or `\0`, allowing comment/newline breakout from target expressions such as `send(buf /* */ , len)` or `return /* */ 0;`.
+  - Chained `.replace()` calls expanded placeholders sequentially, so an earlier argument containing `${length}` or `${arg1}` could be re-expanded by later substitutions.
+  - Stage-1 `_Templates.render()` lacked a per-key syntactic validator table, used `$` instead of `\Z` in `_STATE_RE` and `_PREDICATE_RE`, omitted `re.ASCII` on `_ident()`, did not check `assigns` terms or `arg_refs` cast `kind` for comment/newline tokens, and omitted `init_checks` from `meta_text_problems()`.
+- **Fix:** **fixed (uncommitted)** in [`../../scripts/security_props.py`](../../scripts/security_props.py):
+  - Stage-2 rejects unsafe characters (`/*`, `*/`, `//`, `;`, `\r`, `\n`, `\0`) via `_ARG_UNSAFE_RE` and substitutes placeholders in a single pass via `_sub_placeholders`.
+  - Stage-1 enforces `\Z` and `re.ASCII`, validates every `_Templates.render()` substitution value by category (banning comment delimiters and newlines in non-block fields), validates `assigns` terms and `arg_refs` cast `kind`, and includes `init_checks` in `meta_text_problems()`.
+  - Tests in [`../../tests/test_security_props.py`](../../tests/test_security_props.py): `test_stage2_rejects_comment_and_newline_breakout_in_call_args_and_returns`, `test_stage2_single_pass_prevents_cross_placeholder_expansion`, `test_stage1_trailing_newline_and_ascii_ident`, `test_templates_render_validates_every_placeholder_category`, `test_arg_refs_assigns_terms_and_meta_text_problems_init_checks`, and `test_direct_generate_with_unvalidated_dicts_blocks_injection`.

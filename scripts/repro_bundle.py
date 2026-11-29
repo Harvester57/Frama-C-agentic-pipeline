@@ -42,6 +42,7 @@ from generate_harness import (
     dispatch_selector_width,
 )
 from sandbox_exec import Limits, SandboxUnavailable
+from shell_templates import render_sh
 
 STATUS_SAME_CRASH = "SAME_CRASH"
 STATUS_DIFFERENT_CRASH = "DIFFERENT_CRASH"
@@ -70,6 +71,9 @@ _GENERIC_KINDS = frozenset(
 )
 _HARNESS_NAME_RE = re.compile(r"^harness_(.+)\.[cC]$")
 _STD_HEADERS = frozenset({"<stdint.h>", "<stddef.h>", "<stdlib.h>", "<string.h>"})
+_APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+\Z", re.ASCII)
+_OCI_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*\Z", re.ASCII)
+_DOCKER_TAG_MAX_LEN = 128
 
 
 def _write_lf_text(path: Path, text: str) -> None:
@@ -984,44 +988,100 @@ def try_reproducer(
         }
 
 
+def _validate_base_image(base_image: str) -> str:
+    if (
+        not base_image
+        or any(c.isspace() for c in base_image)
+        or "\0" in base_image
+        or base_image.startswith("-")
+        or base_image.upper() == "AS"
+        or _OCI_IMAGE_RE.fullmatch(base_image) is None
+    ):
+        raise ValueError(f"invalid OCI base image reference: {base_image!r}")
+    return base_image
+
+
+def _validate_apt_packages(packages: list[str]) -> list[str]:
+    for pkg in packages:
+        if _APT_PACKAGE_RE.fullmatch(pkg) is None:
+            raise ValueError(f"invalid apt package name: {pkg!r}")
+    return packages
+
+
 def _render_dockerfile(expected: dict[str, Any], build_spec: dict[str, Any]) -> str:
-    base_image = str(build_spec.get("base_image") or DEFAULT_BASE_IMAGE)
+    base_image = _validate_base_image(str(build_spec.get("base_image") or DEFAULT_BASE_IMAGE))
     engine = str(expected.get("engine") or "sanitizers")
     cppflags = str(build_spec.get("cppflags") or "-I.")
     ldflags = str(build_spec.get("ldflags") or "")
     sources = [str(s) for s in compile_inputs([str(x) for x in (build_spec.get("sources") or [])])]
     recipe = build_spec.get("recipe") if isinstance(build_spec.get("recipe"), dict) else None
 
+    if "\0" in cppflags or "\0" in ldflags:
+        raise ValueError("cppflags and ldflags must not contain NUL")
+    for src in sources:
+        if "\0" in src:
+            raise ValueError(f"source path must not contain NUL: {src!r}")
+    try:
+        cpp_tokens = shlex.split(cppflags) if cppflags else []
+        ld_tokens = shlex.split(ldflags) if ldflags else []
+    except ValueError as exc:
+        raise ValueError(f"malformed cppflags/ldflags for Dockerfile: {exc}") from exc
+
     lines: list[str] = [
         f"FROM {base_image}",
         "WORKDIR /repro",
     ]
     if recipe:
-        packages = [str(p) for p in (recipe.get("packages") or []) if str(p).strip()]
+        packages = _validate_apt_packages([str(p) for p in (recipe.get("packages") or []) if str(p).strip()])
         if packages:
-            pkg_str = " ".join(shlex.quote(p) for p in packages)
-            lines += [
-                "RUN apt-get update && apt-get install -y --no-install-recommends "
-                f"{pkg_str} && rm -rf /var/lib/apt/lists/*",
+            apt_argv = [
+                "/bin/sh",
+                "-c",
+                'apt-get update && apt-get install -y --no-install-recommends -- "$@" && rm -rf /var/lib/apt/lists/*',
+                "sh",
+                *packages,
             ]
+            lines.append(f"RUN {json.dumps(apt_argv)}")
         build_cmd = str(recipe.get("command") or "").strip()
         if build_cmd:
-            lines.append(f"# Target build recipe: {build_cmd}")
+            if "\0" in build_cmd:
+                raise ValueError("build recipe command must not contain NUL")
+            cmd_lines = build_cmd.splitlines()
+            lines.append(f"# Target build recipe: {cmd_lines[0]}")
+            for extra_line in cmd_lines[1:]:
+                lines.append(f"# {extra_line}")
 
     lines.append("COPY repro.c /repro/repro.c")
-    src_args = " ".join(shlex.quote(s) for s in sources)
     if engine == "eacsl":
-        compile_cmd = (
-            f"e-acsl-gcc.sh -c --rte=all -o /repro/repro /repro/repro.c {src_args} {cppflags} {ldflags}".strip()
-        )
+        compile_argv = [
+            "e-acsl-gcc.sh",
+            "-c",
+            "--rte=all",
+            "-o",
+            "/repro/repro",
+            "/repro/repro.c",
+            *sources,
+            *cpp_tokens,
+            *ld_tokens,
+        ]
     else:
-        compile_cmd = (
-            "clang -g -O1 -fcommon -fsanitize=address,undefined -fno-sanitize-recover=all "
-            f"{cppflags} /repro/repro.c {src_args} -o /repro/repro {ldflags}"
-        ).strip()
+        compile_argv = [
+            "clang",
+            "-g",
+            "-O1",
+            "-fcommon",
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all",
+            *cpp_tokens,
+            "/repro/repro.c",
+            *sources,
+            "-o",
+            "/repro/repro",
+            *ld_tokens,
+        ]
 
     lines += [
-        f"RUN {compile_cmd}",
+        f"RUN {json.dumps(compile_argv)}",
         'ENV ASAN_OPTIONS="abort_on_error=1:allocator_may_return_null=1"',
         'ENV UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"',
         'CMD ["/repro/repro"]',
@@ -1031,19 +1091,17 @@ def _render_dockerfile(expected: dict[str, Any], build_spec: dict[str, Any]) -> 
 
 
 def _render_run_sh(module: str) -> str:
-    tag = re.sub(r"[^a-z0-9._-]+", "-", f"framac-repro-{module.lower()}").strip("-") or "framac-repro"
-    return "\n".join(
-        [
-            "#!/usr/bin/env bash",
-            "set -euo pipefail",
-            "",
-            'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
-            f'IMAGE_TAG="{tag}"',
-            "",
-            'docker build -t "${IMAGE_TAG}" "${SCRIPT_DIR}"',
-            'docker run --rm --network=none "${IMAGE_TAG}"',
-            "",
-        ]
+    raw_tag = re.sub(r"[^a-z0-9._-]+", "-", f"framac-repro-{module.lower()}", flags=re.ASCII).strip(".-")
+    tag = raw_tag[:_DOCKER_TAG_MAX_LEN].rstrip(".-") or "framac-repro"
+    return render_sh(
+        t"#!/usr/bin/env bash\n"
+        t"set -euo pipefail\n"
+        t"\n"
+        t'SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"\n'
+        t"IMAGE_TAG={tag}\n"
+        t"\n"
+        t'docker build -t "${{IMAGE_TAG}}" "${{SCRIPT_DIR}}"\n'
+        t'docker run --rm --network=none "${{IMAGE_TAG}}"\n'
     )
 
 
@@ -1302,7 +1360,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(res, indent=2))
             return int(res["exit_code"])
-    except ArtifactError as exc:
+    except (ArtifactError, ValueError) as exc:
         print(json.dumps({"status": "error", "error": str(exc)}), file=sys.stderr)
         return 2
 

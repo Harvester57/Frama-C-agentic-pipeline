@@ -1653,5 +1653,202 @@ def test_analyse_and_cmd_run_semantic_flags_warnings_schema_and_snapshot_digest(
     assert flagged_rep["snapshot"]["digest"] == clean_rep["snapshot"]["digest"]
 
 
+# ------------------------------------------------------------ string interpolation hardening (P3)
+
+
+@pytest.mark.unit
+class TestTryInstallHardening:
+    def test_auto_cmake_invokes_run_sandboxed_directly_without_shell(self, tmp_path, monkeypatch):
+        import sandbox_exec
+
+        tree = tmp_path / "my tree"
+        build_dir = tree / "build dir"
+        build_dir.mkdir(parents=True)
+        (build_dir / "CMakeCache.txt").write_text("# cmake cache\n", encoding="utf-8")
+        scratch = tmp_path / "my scratch"
+        calls: list[dict] = []
+
+        def fake_run_sandboxed(argv, writable, timeout_s, cwd=None, limits=None, extra_env=None):
+            calls.append(
+                {
+                    "argv": list(argv),
+                    "writable": list(writable),
+                    "timeout_s": timeout_s,
+                    "cwd": cwd,
+                    "extra_env": dict(extra_env or {}),
+                }
+            )
+            inc = scratch / "install" / "include"
+            inc.mkdir(parents=True, exist_ok=True)
+            (inc / "api.h").write_text("int api(void);\n", encoding="utf-8")
+            return argparse.Namespace(returncode=0, timed_out=False, stdout="", stderr="")
+
+        monkeypatch.setattr(sandbox_exec, "run_sandboxed", fake_run_sandboxed)
+        recipe = {"workdir": ".", "env": {"FOO": "bar"}, "install_command": None}
+        headers, reason = bc.try_install(tree, scratch, recipe, 60)
+
+        assert reason == "install"
+        assert [h.name for h in headers] == ["api.h"]
+        assert len(calls) == 1
+        argv = calls[0]["argv"]
+        assert argv == ["cmake", "--install", str(build_dir.resolve()), "--prefix", str(scratch / "install")]
+        assert "sh" not in argv and "-c" not in argv
+        assert calls[0]["extra_env"] == {"FOO": "bar"}
+
+    def test_auto_make_invokes_run_sandboxed_directly_without_shell(self, tmp_path, monkeypatch):
+        import sandbox_exec
+
+        tree = tmp_path / "my tree"
+        tree.mkdir(parents=True)
+        (tree / "Makefile").write_text("all:\n\t@true\ninstall:\n\t@true\n", encoding="utf-8")
+        scratch = tmp_path / "my scratch"
+        calls: list[dict] = []
+
+        def fake_run_sandboxed(argv, writable, timeout_s, cwd=None, limits=None, extra_env=None):
+            calls.append({"argv": list(argv), "extra_env": dict(extra_env or {})})
+            inc = scratch / "install" / "usr" / "include"
+            inc.mkdir(parents=True, exist_ok=True)
+            (inc / "lib.h").write_text("void f(void);\n", encoding="utf-8")
+            return argparse.Namespace(returncode=0, timed_out=False, stdout="", stderr="")
+
+        monkeypatch.setattr(sandbox_exec, "run_sandboxed", fake_run_sandboxed)
+        recipe = {"workdir": ".", "env": {"CC": "gcc"}, "install_command": None}
+        headers, reason = bc.try_install(tree, scratch, recipe, 60)
+
+        assert reason == "install"
+        assert [h.name for h in headers] == ["lib.h"]
+        assert len(calls) == 1
+        argv = calls[0]["argv"]
+        assert argv == ["make", "install", f"DESTDIR={scratch / 'install'}"]
+        assert "sh" not in argv and "-c" not in argv
+        assert calls[0]["extra_env"] == {"CC": "gcc"}
+
+    @pytest.mark.parametrize(
+        ("install_cmd", "expected_sh_cmd"),
+        [
+            ("make install DESTDIR={destdir}", 'make install DESTDIR="$FRAMAC_DESTDIR"'),
+            ('make install DESTDIR="{destdir}"', 'make install DESTDIR="$FRAMAC_DESTDIR"'),
+            ('cp -r include "{destdir}/include"', 'cp -r include "$FRAMAC_DESTDIR/include"'),
+            ('cp -r include "{destdir}_hdrs"', 'cp -r include "${FRAMAC_DESTDIR}_hdrs"'),
+            ("make install DESTDIR='{destdir}'", "make install DESTDIR=''\"$FRAMAC_DESTDIR\"''"),
+        ],
+    )
+    def test_install_command_passes_framac_destdir_in_env(self, tmp_path, monkeypatch, install_cmd, expected_sh_cmd):
+        import sandbox_exec
+
+        tree = tmp_path / "tree"
+        tree.mkdir(parents=True)
+        scratch = tmp_path / "dir with spaces; $(id)"
+        calls: list[dict] = []
+
+        def fake_run_sandboxed(argv, writable, timeout_s, cwd=None, limits=None, extra_env=None):
+            calls.append({"argv": list(argv), "extra_env": dict(extra_env or {})})
+            return argparse.Namespace(returncode=0, timed_out=False, stdout="", stderr="")
+
+        monkeypatch.setattr(sandbox_exec, "run_sandboxed", fake_run_sandboxed)
+        recipe = {
+            "workdir": ".",
+            "env": {"FRAMAC_DESTDIR": "/should-be-overridden", "KEEP": "1"},
+            "install_command": install_cmd,
+        }
+        _, reason = bc.try_install(tree, scratch, recipe, 60)
+
+        assert reason == "install staged no header"
+        assert len(calls) == 1
+        assert calls[0]["argv"] == ["sh", "-c", expected_sh_cmd]
+        assert str(scratch) not in calls[0]["argv"][2]
+        assert calls[0]["extra_env"]["FRAMAC_DESTDIR"] == str(scratch / "install")
+        assert calls[0]["extra_env"]["KEEP"] == "1"
+
+
+@pytest.mark.unit
+class TestBuildRecipeInstallValidation:
+    def test_validate_build_recipe_rejects_nul_in_install_command(self):
+        errors = run_metadata.validate_build_recipe(
+            {"command": "make", "workdir": ".", "install_command": "make install\x00", "origin": "user"}
+        )
+        assert any("install_command" in e and "NUL" in e for e in errors), errors
+        with pytest.raises(ArtifactError, match="install_command"):
+            run_metadata.normalize_build_recipe({"command": "make", "install_command": "make install\x00"})
+
+
+@pytest.mark.unit
+class TestDoubleDashTerminators:
+    def test_dpkg_owners_passes_double_dash_before_leading_dash_paths(self, monkeypatch):
+        cmds: list[list[str]] = []
+
+        def fake_run_tool(cmd, cwd=None, timeout=bc.TOOL_TIMEOUT_S):
+            cmds.append(list(cmd))
+            return 0, "", ""
+
+        monkeypatch.setattr(bc, "run_tool", fake_run_tool)
+        bc.dpkg_owners(["-evil.h", "/usr/include/a.h"])
+        assert len(cmds) == 1
+        assert cmds[0][:3] == ["dpkg", "-S", "--"]
+        assert "-evil.h" in cmds[0][3:]
+
+    def test_shared_closure_passes_double_dash_before_leading_dash_path(self, monkeypatch):
+        cmds: list[list[str]] = []
+
+        def fake_run_tool(cmd, cwd=None, timeout=bc.TOOL_TIMEOUT_S):
+            cmds.append(list(cmd))
+            return 0, "", ""
+
+        monkeypatch.setattr(bc, "run_tool", fake_run_tool)
+        bc.shared_closure([Path("-evil.so")], {})
+        assert cmds == [["readelf", "-d", "--", "-evil.so"]]
+
+    def test_compile_symbols_passes_double_dash_to_nm_and_fallback(self, tmp_path, monkeypatch):
+        obj = tmp_path / "-evil.o"
+        obj.write_bytes(b"\x7fELF")
+        cmds: list[list[str]] = []
+
+        def fake_run_tool(cmd, cwd=None, timeout=bc.TOOL_TIMEOUT_S):
+            cmds.append(list(cmd))
+            if len(cmds) == 1:
+                return 1, "", "nm: -l failed"
+            return 0, "0000000000000000 T fn\n", ""
+
+        monkeypatch.setattr(bc, "run_tool", fake_run_tool)
+        entry = {"implicit": False, "object": "-evil.o", "source": "a.c", "cwd": "."}
+        syms, err = bc.compile_symbols(entry, tmp_path.as_posix(), tmp_path, 0)
+        assert err is None and "fn" in syms
+        expected_obj = str(Path(bc.absolute("-evil.o", tmp_path.as_posix())))
+        assert cmds == [
+            ["nm", "--defined-only", "-l", "--", expected_obj],
+            ["nm", "--defined-only", "--", expected_obj],
+        ]
+
+    def test_shared_lib_analyse_passes_double_dash_to_nm_dynamic(self, tmp_path, monkeypatch):
+        tree = tmp_path / "tree"
+        tree.mkdir()
+        (tree / "a.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
+        (tree / "-evil.so").write_bytes(b"\x7fELF")
+        t_posix = tree.as_posix()
+        execs = [
+            _cc(t_posix, "-fPIC", "-c", "-o", "a.o", "a.c"),
+            _cc(t_posix, "-shared", "-o", "-evil.so", "a.o"),
+        ]
+        cap = bc.classify_executions(execs, t_posix)
+        nm_cmds: list[list[str]] = []
+
+        def fake_run_tool(cmd, cwd=None, timeout=bc.TOOL_TIMEOUT_S):
+            if cmd and cmd[0] == "nm":
+                nm_cmds.append(list(cmd))
+                return 0, "0000000000000000 T f\n", ""
+            return 0, "", ""
+
+        monkeypatch.setattr(bc, "compile_deps", lambda c, t: ([c["object"]], None))
+        monkeypatch.setattr(bc, "compile_symbols", lambda c, t, tmp, i: ({"f": ("T", None)}, None))
+        monkeypatch.setattr(bc, "try_install", lambda *a: ([], "no install target"))
+        monkeypatch.setattr(bc, "build_snapshot", lambda *a, **k: {"files": 0})
+        monkeypatch.setattr(bc, "run_tool", fake_run_tool)
+        report: dict = {"warnings": [], "build": {}, "target": str(tmp_path / "target")}
+        bc.analyse(report, cap, tree, tmp_path / "scratch", {}, 60, 1)
+        assert len(nm_cmds) == 1
+        assert nm_cmds[0][:4] == ["nm", "-D", "--defined-only", "--"]
+        assert nm_cmds[0][4].endswith("-evil.so")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

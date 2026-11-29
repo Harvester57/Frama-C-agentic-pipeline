@@ -3219,3 +3219,319 @@ def test_initializer_checks_acceptance_in_the_image(tmp_path, violate):
             assert report["status"] == "all_proven", detail
         for csv_path in (run / "workspace" / "wp").glob("*.csv"):
             csv_path.unlink()
+
+
+# ---------------------------------------------------------------------------------------------------
+# String interpolation hardening (Package P2)
+# ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_stage2_rejects_comment_and_newline_breakout_in_call_args_and_returns(tmp_path):
+    """
+    Stage-2 apply_taint must never splice target C expressions holding comment delimiters (`/*`,
+    `*/`, `//`), `;`, `\\r`, `\\n`, or `\\0` into `/*@ check ... */` or `/*@ assert ... */`.
+    """
+    work = tmp_path / "work"
+    work.mkdir()
+    src = (
+        "int send(const char *buf, int len);\n"
+        "int auth_ok;\n"
+        "int caller_taint(const char *buf, int len) {\n"
+        "    send(buf /* */ , len);\n"
+        "    send(buf // comment\n"
+        "        , len);\n"
+        "    send(buf, len);\n"
+        "    return 0;\n"
+        "}\n"
+        "int caller_init(const char *buf, int len) {\n"
+        "    int rc = send(buf /* */ , len);\n"
+        "    return rc;\n"
+        "}\n"
+        "int gate_fn(int x) {\n"
+        "    if (x) return /* */ 0;\n"
+        "    return 1;\n"
+        "}\n"
+        "int wrapper_fn(const char *buf, int len) {\n"
+        "    send(buf /* */ , len);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    (work / "a.c").write_text(src, encoding="utf-8", newline="\n")
+    props = {
+        "properties": [
+            {
+                "name": "L6_no_leak_key",
+                "instances": ["a.c#caller_taint"],
+                "taint": {
+                    "sources": [],
+                    "checks": [{"function": "a.c#caller_taint", "sink": "send", "args": [[0, 1]]}],
+                },
+            },
+            {
+                "name": "L5_sanitized_send",
+                "instances": ["a.c#caller_init"],
+                "init_checks": [
+                    {
+                        "function": "a.c#caller_init",
+                        "callee": "send",
+                        "line": 11,
+                        "at": "before",
+                        "check": "/*@ check L5_sanitized_send: \\initialized(((char *)${arg0}) + (0 .. ${arg1} - 1)); */",
+                    }
+                ],
+            },
+            {
+                "name": "L4_auth_state_gate_fn_on_failure",
+                "instances": ["a.c#gate_fn"],
+                "code": {
+                    "returns": True,
+                    "check": "/*@ check L4_auth_state_gate_fn_on_failure: (${result}) != (0) ==> auth_ok == \\at(auth_ok, Pre); */",
+                },
+            },
+            {
+                "name": "L5_sanitized_wrapper_fn",
+                "instances": ["a.c#wrapper_fn"],
+                "code": {
+                    "handoff": [{"callee": "send", "member": False, "args": [[0, 1]], "sites": 1}],
+                    "check": "/*@ check L5_sanitized_wrapper_fn: ${predicate}; */",
+                    "bytes": "\\initialized((${arg}) + (0 .. (${length}) - 1))",
+                    "object": "\\initialized(${arg})",
+                },
+            },
+        ]
+    }
+    applied = sp.apply_taint(props, work, taint=True)
+    out = (work / "a.c").read_text(encoding="utf-8")
+    # Every injected annotation must still tokenize cleanly as pure C + ACSL with no broken comment.
+    tokens = tokenize_c_acsl(out, path="a.c")
+    assert tokens
+    # The comment-bearing calls/returns were skipped, while the clean `send(buf, len)` and `return 1` were placed.
+    assert "/*@ assert L6_no_leak_key: eva_taint: !\\tainted(((unsigned char const *)(buf))[0 .. (len) - 1]); */" in out
+    assert "/*@ check L4_auth_state_gate_fn_on_failure: (1) != (0) ==>" in out
+    assert "buf /* */" not in "".join(t.text for t in tokens if t.kind == "acsl_block")
+    assert "/* */ 0" not in "".join(t.text for t in tokens if t.kind == "acsl_block")
+    assert any("caller_init" in s for s in applied["skipped"])
+    assert any("gate_fn return" in s for s in applied["skipped"])
+    assert any("send call" in s for s in applied["skipped"])
+    assert len(applied["init_unplaced"]) == 1
+
+
+@pytest.mark.unit
+def test_stage2_single_pass_prevents_cross_placeholder_expansion(tmp_path):
+    """
+    Argument text containing `${length}` or `${arg1}` must not be re-expanded by a later replacement.
+    """
+    work = tmp_path / "work"
+    work.mkdir()
+    src = (
+        "int send(const char *buf, int len);\n"
+        "int wrapper(int len) {\n"
+        '    send("${length}", len);\n'
+        "    return 0;\n"
+        "}\n"
+        "int init_caller(int len) {\n"
+        '    int rc = send("${arg1}", len);\n'
+        "    return rc;\n"
+        "}\n"
+    )
+    (work / "b.c").write_text(src, encoding="utf-8", newline="\n")
+    props = {
+        "properties": [
+            {
+                "name": "L5_sanitized_wrapper",
+                "instances": ["b.c#wrapper"],
+                "code": {
+                    "handoff": [{"callee": "send", "member": False, "args": [[0, 1]], "sites": 1}],
+                    "check": "/*@ check L5_sanitized_wrapper: ${predicate}; */",
+                    "bytes": "\\initialized((${arg}) + (0 .. (${length}) - 1))",
+                    "object": "\\initialized(${arg})",
+                },
+            },
+            {
+                "name": "L5_sanitized_send",
+                "instances": ["b.c#init_caller"],
+                "init_checks": [
+                    {
+                        "function": "b.c#init_caller",
+                        "callee": "send",
+                        "line": 7,
+                        "at": "before",
+                        "check": "/*@ check L5_sanitized_send: \\initialized(((char *)${arg0}) + (0 .. ${arg1} - 1)); */",
+                    }
+                ],
+            },
+        ]
+    }
+    applied = sp.apply_taint(props, work, taint=False)
+    assert not applied["skipped"], applied
+    out = (work / "b.c").read_text(encoding="utf-8")
+    assert '/*@ check L5_sanitized_wrapper: \\initialized(("${length}") + (0 .. (len) - 1)); */' in out
+    assert '/*@ check L5_sanitized_send: \\initialized(((char *)("${arg1}")) + (0 .. (len) - 1)); */' in out
+
+
+@pytest.mark.unit
+def test_stage1_trailing_newline_and_ascii_ident():
+    """Trailing newlines in states/predicates must be rejected (`\\Z`), and `_ident` must be ASCII-only."""
+    assert sp._STATE_RE.match("auth_ok")
+    assert sp._STATE_RE.match("auth_ok\n") is None
+    assert sp._STATE_RE.match("s->ok\n") is None
+    assert sp.predicate_problem("x > 0") is None
+    assert sp.predicate_problem("x > 0\n") is not None
+    assert sp._ident("café_key") == "caf__key"
+
+
+@pytest.mark.unit
+def test_templates_render_validates_every_placeholder_category():
+    """`_Templates.render()` rejects malformed values per placeholder category and unknown keys."""
+    t = sp._Templates()
+    # Valid baseline renders succeed.
+    assert "L4_auth_state_g" in t.render("l4_auth_state", "global", name="L4_auth_state_g", gate="g", state="auth_ok")
+    assert "\\forall integer i;" in t.render(
+        "l6_wiped",
+        "property",
+        name="L6_wiped_k",
+        function="f",
+        predicate="\\fguard(\\forall integer i; 0 <= i < 4 ==> k[i] == 0)",
+    )
+    # Invalid ident
+    with pytest.raises(ValueError, match="name"):
+        t.render("l4_auth_state", "global", name="bad name", gate="g", state="auth_ok")
+    with pytest.raises(ValueError, match="param"):
+        t.render("l5_sanitized", "text", param="msg */ ; /*")
+    # Invalid ident_list
+    with pytest.raises(ValueError, match="gate"):
+        t.render(
+            "l4_auth_state", "global", name="L4_auth_state_g", gate="g}, \\flags(proof:axiom), {g", state="auth_ok"
+        )
+    # Invalid targets
+    with pytest.raises(ValueError, match="targets"):
+        t.render("l3_asset", "writers", name="L3_writers_a", targets="\\inter({a}, {b})", predicate="\\true")
+    # Invalid lvalue
+    with pytest.raises(ValueError, match="state"):
+        t.render("l4_auth_state", "global", name="L4_auth_state_g", gate="g", state="auth_ok; \\true")
+    # Invalid order
+    with pytest.raises(ValueError, match="order"):
+        t.render("l4_invariant", "monotonic", name="L4_invariant_m", targets="\\ALL", lvalue="x", order="== 0; //")
+    # Invalid region / expr (comment delimiters, semicolons, newlines, NUL)
+    for bad in ("x /* */", "x */", "x // y", "x; y", "x\ny", "x\ry", "x\0y"):
+        with pytest.raises(ValueError):
+            t.render("l6_no_leak", "reading", name="L6_no_leak_k", sinks="s", region=bad)
+        with pytest.raises(ValueError):
+            t.render("l6_wiped", "array", count=bad, lv="k")
+    # Invalid predicate (comment breakout, bare semicolon, newline in single-line check)
+    with pytest.raises(ValueError, match="predicate"):
+        t.render("l4_invariant", "weak", name="L4_invariant_p", targets="\\ALL", predicate="x > 0 */ ; /*")
+    with pytest.raises(ValueError, match="predicate"):
+        t.render("l4_invariant", "weak", name="L4_invariant_p", targets="\\ALL", predicate="x > 0; \\true")
+    with pytest.raises(ValueError, match="predicate"):
+        t.render("l4_call_rule", "init_call", name="L4_call_f", predicate="x > 0\n&& y > 0")
+
+
+@pytest.mark.unit
+def test_arg_refs_assigns_terms_and_meta_text_problems_init_checks(tmp_path):
+    """
+    `arg_refs` rejects comment/newline breakouts in cast types; `_init_write_checks` rejects unsafe
+    `assigns` terms; `meta_text_problems` checks `init_checks` too.
+    """
+    m = model(
+        {
+            "a.c#f": fn(
+                "f",
+                formals=[{"name": "p", "kind": "pointer"}],
+                signature="void(char /* */ *)",
+            )
+        }
+    )
+    assert sp._Model(m).arg_refs("f") is None
+
+    # Unsafe assigns term in a header contract is not spliced into init_checks.
+    hdr = tmp_path / "ext.h"
+    hdr.write_text("/*@ assigns *p // comment\n; */\nint ext_w(int *p);\n", encoding="utf-8", newline="\n")
+    m2 = model(
+        {
+            "a.c#caller": fn(
+                "caller",
+                external_calls=["ext_w"],
+                call_sites=[{"callee": "ext_w", "line": 4, "literals": {}, "initializer": True}],
+            )
+        },
+        global_variables={"auth_ok": {"name": "auth_ok", "file": "a.c", "type": "int"}},
+        external_formals={"ext_w": [{"name": "p", "kind": "pointer"}]},
+        external_decls={"ext_w": {"decl": "ext.h:3", "signature": "int(int *)"}},
+    )
+    doc = sp.generate(
+        m2,
+        threat(assets=[{"name": "auth", "lvalue": "auth_ok", "writers": [], "description": "d"}]),
+        roots=[tmp_path],
+    )
+    prop = by_name(doc)["L3_writers_auth"]
+    assert "init_checks" not in prop
+    assert any(u["callee"] == "ext_w" for u in prop.get("unchecked") or [])
+
+    # meta_text_problems inspects init_checks as well.
+    ok_acsl = "/*@ meta \\prop, \\name(P), \\targets(\\ALL), \\context(\\calling), \\true; */"
+    bad_init = [{"check": "/*@ check P: \\flags(proof:deduce) x == 0; */"}]
+    assert any("proof:deduce" in p for p in sp.meta_text_problems(ok_acsl, init_checks=bad_init))
+    breakout_init = [{"check": "/*@ check P: x /* */ == 0; */"}]
+    assert sp.meta_text_problems(ok_acsl, init_checks=breakout_init)
+
+
+@pytest.mark.unit
+def test_direct_generate_with_unvalidated_dicts_blocks_injection():
+    """
+    Calling `generate()` directly with unvalidated threat-model dicts must never emit broken ACSL.
+    """
+    m = model(
+        {
+            "a.c#login": fn(
+                "login",
+                formals=[{"name": "x", "kind": "value"}],
+                writes={"pointer": 0, "params": [], "globals": ["auth_ok"]},
+            ),
+            "a.c#admin": fn("admin"),
+            "a.c#derive": fn("derive", formals=[{"name": "key", "kind": "pointer"}, {"name": "len", "kind": "value"}]),
+        },
+        edges=[("a.c#derive", "a.c#admin")],
+        global_variables={"auth_ok": {"name": "auth_ok", "file": "a.c", "type": "int"}},
+    )
+    # Trailing newline in state/predicate is rejected cleanly with warnings (no property emitted).
+    doc = sp.generate(
+        m,
+        threat(
+            auth_gates=[{"function": "login", "state": "auth_ok\n", "protects": ["admin"], "description": "d"}],
+            invariants=[{"name": "inv", "variant": "weak", "predicate": "auth_ok >= 0\n", "description": "d"}],
+        ),
+    )
+    assert doc["properties"] == []
+    # Comment breakout in `success` or `size` is stopped by `_Templates.render()` ValueError.
+    with pytest.raises(ValueError):
+        sp.generate(
+            m,
+            threat(
+                auth_gates=[
+                    {
+                        "function": "login",
+                        "state": "auth_ok",
+                        "success": "0 */ ; /*",
+                        "protects": ["admin"],
+                        "description": "d",
+                    }
+                ]
+            ),
+        )
+    with pytest.raises(ValueError):
+        sp.generate(
+            m,
+            threat(
+                secrets=[
+                    {
+                        "name": "key",
+                        "kind": "parameter",
+                        "function": "derive",
+                        "size": "len */ ; /*",
+                        "description": "d",
+                    }
+                ]
+            ),
+        )

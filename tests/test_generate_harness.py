@@ -402,3 +402,106 @@ def test_generate_harness_cli_preserves_link_unit_c11_std_in_sidecar(
     meta = json.loads((out_dir / "harness_libmod_a.json").read_text(encoding="utf-8"))
     flags = gh._split_cppflags(meta["cppflags"])
     assert "-std=c11" in flags and "-std=gnu90" not in flags
+
+
+def test_merge_dag_module_cppflags_quotes_and_validates_force_includes(tmp_path: Path) -> None:
+    import shlex
+
+    harnesses = tmp_path / "workspace" / "harnesses"
+    harnesses.mkdir(parents=True)
+    _write_json(
+        tmp_path / "workspace" / "reports" / "callgraph_dag.json",
+        {
+            "module_kind": "link_unit",
+            "modules": {
+                "libmod_a": {
+                    "cppflags": ["-Iworkspace/work/src"],
+                    "force_includes": [
+                        "workspace/work/my dir/cfg.h",
+                        "workspace/work/a;b/sec.h",
+                    ],
+                }
+            },
+        },
+    )
+    merged = gh._merge_dag_module_cppflags("libmod_a", harnesses, "-I.")
+    tokens = shlex.split(merged)
+    pairs = [(tokens[i], tokens[i + 1]) for i in range(len(tokens) - 1) if tokens[i] == "-include"]
+    assert ("-include", "workspace/work/my dir/cfg.h") in pairs
+    assert ("-include", "workspace/work/a;b/sec.h") in pairs
+
+    for bad in ("@evil.rsp", "-fplugin=evil.so", "bad\nfile.h"):
+        _write_json(
+            tmp_path / "workspace" / "reports" / "callgraph_dag.json",
+            {
+                "module_kind": "link_unit",
+                "modules": {"libmod_a": {"force_includes": [bad]}},
+            },
+        )
+        with pytest.raises(ValueError):
+            gh._merge_dag_module_cppflags("libmod_a", harnesses, "-I.")
+
+
+def test_static_analysis_includes_quotes_spaces_and_metacharacters(tmp_path: Path) -> None:
+    import shlex
+
+    src = tmp_path / "workspace" / "work" / "src" / "mod.c"
+    src.parent.mkdir(parents=True)
+    src.write_text("int parse_buf(const unsigned char *p, unsigned long n) { return (int)n; }\n", encoding="utf-8")
+    out_dir = tmp_path / "workspace" / "harnesses"
+
+    sa_inc = "workspace/work/my dir/sa;1.h"
+    gh.generate_module_harness(
+        module_name="mod",
+        sources=[str(src)],
+        header_include="none",
+        entry_fn="parse_buf",
+        max_input_size=256,
+        cppflags="-I.",
+        out_dir=out_dir,
+        auto_prelude=False,
+        static_analysis_includes=[sa_inc],
+    )
+    meta = json.loads((out_dir / "harness_mod.json").read_text(encoding="utf-8"))
+    tokens = shlex.split(meta["cppflags"])
+    assert "-Iworkspace/work/my dir" in tokens
+    inc_idx = tokens.index("-include")
+    assert tokens[inc_idx + 1] == sa_inc
+
+    with pytest.raises(ValueError):
+        gh.generate_module_harness(
+            module_name="mod",
+            sources=[str(src)],
+            header_include="none",
+            entry_fn="parse_buf",
+            max_input_size=256,
+            cppflags="-I.",
+            out_dir=out_dir,
+            auto_prelude=False,
+            static_analysis_includes=["@evil.rsp"],
+        )
+
+
+@pytest.mark.parametrize("bad_driver", ["@evil.rsp", "-fplugin=evil.so", "driver\n.c"])
+def test_preprocess_driver_rejects_response_file_and_option_injection(bad_driver: str) -> None:
+    with pytest.raises(ValueError):
+        gh._preprocess_driver(bad_driver, "-I.")
+    with pytest.raises(ValueError):
+        gh.target_fuzzer_definitions(bad_driver, "-I.")
+
+
+def test_c_ident_junk_replaces_non_ascii_word_chars() -> None:
+    assert gh._C_IDENT_JUNK.sub("_", "mod_é_α-1") == "mod_____1"
+    assert gh._C_IDENT_JUNK.sub("_", "mod_é_α") == "mod____"
+
+
+def test_split_cppflags_windows_preserves_escaped_quotes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gh.os, "name", "nt")
+    assert gh._split_cppflags(r"-DNAME=\"foo\" -IC:\Users\dev\inc") == [
+        '-DNAME="foo"',
+        "-IC:/Users/dev/inc",
+    ]
+    assert gh._split_cppflags(r'-DSTR="a\"b" "-IC:\my dir\inc"') == [
+        '-DSTR=a"b',
+        "-IC:/my dir/inc",
+    ]

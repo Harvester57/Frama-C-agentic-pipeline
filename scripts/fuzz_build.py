@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,12 @@ from eacsl_toolchain import (
 )
 from failure_identity import SECURITY_META_SUFFIX, is_harness_fuzz_function, meta_sidecar_path
 from fingerprint import normalize_file
+from flag_validation import (
+    serialize_shell_flags,
+    validate_c_ident,
+    validate_machdep,
+    validate_path_arg,
+)
 from framac_common import compile_inputs, load_json_optional, scan_undeclared_functions
 from fuzz_common import (
     BUILD_TIMEOUT_S,
@@ -98,6 +105,46 @@ def _decode(data) -> str:
     if data is None:
         return ""
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
+
+
+def _split_flag_tokens(raw: str, *, label: str = "flags") -> list[str]:
+    """Split a shell-quoted flag string into tokens, raising UnsafePassthroughError on malformed quotes."""
+    try:
+        return shlex.split(raw or "", posix=True)
+    except ValueError as exc:
+        raise UnsafePassthroughError(f"unparseable {label} {raw!r}: {exc}") from exc
+
+
+def _has_lpthread_token(tokens: Sequence[str]) -> bool:
+    return "-lpthread" in tokens or any(
+        tokens[i] == "-l" and i + 1 < len(tokens) and tokens[i + 1] == "pthread" for i in range(len(tokens))
+    )
+
+
+def _build_eacsl_ld_tokens(fuzzer_flag: bool, has_pthread: bool, ldflags_extra: str) -> list[str]:
+    extra_tokens = _split_flag_tokens(ldflags_extra, label="ldflags")
+    ld_tokens: list[str] = []
+    if fuzzer_flag:
+        ld_tokens.append("-fsanitize=fuzzer")
+    if has_pthread and not _has_lpthread_token(extra_tokens):
+        ld_tokens.append("-lpthread")
+    ld_tokens.extend(extra_tokens)
+    return ld_tokens
+
+
+def _serialize_eacsl_passthrough(tokens: Sequence[str]) -> str:
+    """Validate tokens against control characters and serialize once at the e-acsl-gcc boundary."""
+    try:
+        return normalize_passthrough(serialize_shell_flags(tokens))
+    except UnsafePassthroughError:
+        raise
+    except ValueError as exc:
+        raise UnsafePassthroughError(str(exc)) from exc
+
+
+def _validate_sources(sources: Sequence[str]) -> list[str]:
+    """Validate source path arguments (rejects empty paths, control chars, leading '@' and leading '-')."""
+    return [validate_path_arg(str(s)) for s in sources]
 
 
 def _harness_header_entries(sources: list[str]) -> list[str]:
@@ -274,18 +321,17 @@ def _eacsl_cache_material(
     has_pthread = concurrency if concurrency is not None else slice_has_pthread(sources)
     eacsl_bin, is_modern = _resolve_eacsl_gcc()
     try:
+        validated_sources = _validate_sources(sources)
+        validated_machdep = validate_machdep(machdep)
+        validated_fns = (
+            [validate_c_ident(f) for f in sorted({f.strip() for f in functions if f.strip()})] if functions else None
+        )
         flags = build_eacsl_flag_sets(
             cppflags, fuzzer=fuzzer_flag, concurrency=has_pthread, full_mtracking=uses_full_mtracking(is_modern)
         )
-        ld_parts = []
-        if fuzzer_flag:
-            ld_parts.append("-fsanitize=fuzzer")
-        if has_pthread and "-lpthread" not in ldflags_extra.split():
-            ld_parts.append("-lpthread")
-        if ldflags_extra:
-            ld_parts.append(ldflags_extra)
-        ldflags = normalize_passthrough(" ".join(ld_parts))
-    except UnsafePassthroughError:
+        ld_tokens = _build_eacsl_ld_tokens(fuzzer_flag, has_pthread, ldflags_extra)
+        ldflags = _serialize_eacsl_passthrough(ld_tokens)
+    except ValueError:
         return None
     return {
         "kind": "eacsl",
@@ -294,16 +340,16 @@ def _eacsl_cache_material(
             generate_errno_shim_source([f[1] for f in ERRNO_SHIM_FUNCTIONS]).encode("utf-8")
         ).hexdigest(),
         "eacsl_gcc": [eacsl_bin, is_modern],
-        "sources": [str(s) for s in sources],
+        "sources": validated_sources,
         "out_bin": out_bin.as_posix(),
-        "machdep": machdep,
+        "machdep": validated_machdep,
         "cppflags": cppflags,
         "frontend": flags["frontend"],
         "backend": flags["backend"],
         "ldflags": ldflags,
         "rte": rte_flags,
         "fuzzer": fuzzer_flag,
-        "functions": sorted({f.strip() for f in functions if f.strip()}) if functions else None,
+        "functions": validated_fns,
         "variadic_translation": variadic_translation,
         "warn_unsigned_downcast": warn_unsigned_downcast,
         "rte_initialized": rte_initialized,
@@ -398,7 +444,11 @@ def copied_library_globals(binary: Path) -> list[str] | None:
         return None
     try:
         proc = subprocess.run(
-            [readelf, "-rW", str(binary)], capture_output=True, text=True, timeout=READELF_TIMEOUT_S, check=False
+            [readelf, "-rW", "--", str(binary)],
+            capture_output=True,
+            text=True,
+            timeout=READELF_TIMEOUT_S,
+            check=False,
         )
     except OSError, subprocess.SubprocessError:
         return None
@@ -879,6 +929,29 @@ def compile_eacsl_binary(
         concurrency=concurrency,
         libc_checks=libc_checks,
     )
+    try:
+        _validate_sources(sources)
+        validate_machdep(machdep)
+    except ValueError:
+        res = _compile_eacsl_binary_uncached(
+            sources,
+            out_bin,
+            machdep,
+            cppflags,
+            rte_flags,
+            fuzzer_flag,
+            functions,
+            ldflags_extra,
+            variadic_translation,
+            warn_unsigned_downcast,
+            rte_initialized,
+            runner,
+            target_fns=[],
+            concurrency=concurrency,
+            libc_checks=libc_checks,
+        )
+        res["cache"] = {"hit": False, "key": None}
+        return res
     cppflags, source_dirs = with_capture_include_dirs(cppflags, sources)
     cppflags = target_env.with_include_flags(cppflags)
     ldflags_extra = target_env.with_link_flags(ldflags_extra)
@@ -1113,8 +1186,9 @@ def _compile_eacsl_binary_uncached(
     }
 
     def _record(cmd: list[str], rc: int, out: str, err: str) -> None:
-        commands.append(" ".join(cmd))
-        log_parts.append(f"Command: {' '.join(cmd)}\nReturncode: {rc}\n--- STDOUT ---\n{out}\n--- STDERR ---\n{err}\n")
+        rendered = shlex.join(cmd)
+        commands.append(rendered)
+        log_parts.append(f"Command: {rendered}\nReturncode: {rc}\n--- STDOUT ---\n{out}\n--- STDERR ---\n{err}\n")
         result["stdout"] = out[-16000:]
         result["stderr"] = err[-16000:]
 
@@ -1148,18 +1222,14 @@ def _compile_eacsl_binary_uncached(
     eacsl_bin, is_modern = _resolve_eacsl_gcc()
     full_mtracking = uses_full_mtracking(is_modern)
     try:
+        sources = _validate_sources(sources)
+        machdep = validate_machdep(machdep)
         flags = build_eacsl_flag_sets(
             cppflags, fuzzer=fuzzer_flag, concurrency=has_pthread, full_mtracking=full_mtracking
         )
-        ld_parts = []
-        if fuzzer_flag:
-            ld_parts.append("-fsanitize=fuzzer")
-        if has_pthread and "-lpthread" not in ldflags_extra.split():
-            ld_parts.append("-lpthread")
-        if ldflags_extra:
-            ld_parts.append(ldflags_extra)
-        ldflags = normalize_passthrough(" ".join(ld_parts))
-    except UnsafePassthroughError as exc:
+        ld_tokens = _build_eacsl_ld_tokens(fuzzer_flag, has_pthread, ldflags_extra)
+        ldflags = _serialize_eacsl_passthrough(ld_tokens)
+    except ValueError as exc:
         result["stderr"] = str(exc)
         log_parts.append(f"Refusing to call e-acsl-gcc: {exc}\n")
         return _finish(2, "eacsl_argv_unsafe")
@@ -1192,6 +1262,12 @@ def _compile_eacsl_binary_uncached(
         )
     if target_fns is None:
         target_fns = _discover_slice_functions(sources, functions, cppflags=cppflags, runner=runner)
+    try:
+        target_fns = [validate_c_ident(fn) for fn in target_fns]
+    except ValueError as exc:
+        result["stderr"] = str(exc)
+        log_parts.append(f"Refusing to call e-acsl-gcc: {exc}\n")
+        return _finish(2, "eacsl_argv_unsafe")
 
     meta_file: str | None = None
     if security_meta:
@@ -1206,20 +1282,26 @@ def _compile_eacsl_binary_uncached(
             why_not = "no target function is listed: without -e-acsl-functions the harness's own code is checked too"
         else:
             why_not = None
-            meta_file = str(security_meta["meta_file"])
+            try:
+                meta_file = validate_path_arg(str(security_meta["meta_file"]))
+            except ValueError as exc:
+                result["stderr"] = str(exc)
+                log_parts.append(f"Refusing to call e-acsl-gcc: {exc}\n")
+                return _finish(2, "eacsl_argv_unsafe")
         result["security_meta"] = {"meta_file": str(security_meta["meta_file"]), "applied": why_not is None}
         if why_not:
             result["security_meta"]["reason"] = why_not
             log_parts.append(f"MetAcsl properties not loaded: {why_not}.\n")
 
     if not is_modern:
+        cflag_parts = [p for p in (flags["backend"], flags["frontend"]) if p]
         cmd = [
             eacsl_bin,
             "--no-constfold",
             "--compiler=clang",
             f"--machdep={machdep}",
             f"--rte={rte_flags}",
-            f"--cflag={flags['backend']} {flags['frontend']}",
+            f"--cflag={' '.join(cflag_parts)}",
             "-o",
             str(out_bin),
             "-O",
@@ -1248,28 +1330,30 @@ def _compile_eacsl_binary_uncached(
     else:
 
         def _stage1(fns: list[str]) -> tuple[list[str], int, str, str]:
-            fc_flags = ["-rte", f"-machdep {machdep}", *EACSL_FC_EXTRA_FLAGS]
+            validated_fns = [validate_c_ident(fn) for fn in fns]
+            fc_groups = ["-rte", f"-machdep {machdep}", *EACSL_FC_EXTRA_FLAGS]
             if has_pthread:
-                fc_flags.append("-e-acsl-concurrency")
+                fc_groups.append("-e-acsl-concurrency")
             if rte_initialized:
-                fc_flags.append(EACSL_RTE_INITIALIZED_FLAG)
+                fc_groups.append(EACSL_RTE_INITIALIZED_FLAG)
             if warn_unsigned_downcast:
-                fc_flags.append("-warn-unsigned-downcast")
+                fc_groups.append("-warn-unsigned-downcast")
             if not variadic_translation:
                 # Kernel option since Frama-C 34; the old Variadic plug-in spelling
                 # -variadic-no-translation is rejected as unknown.
-                fc_flags.append("-no-variadic-translation")
-            if fns:
-                fn_csv = ",".join(fns)
-                fc_flags.append(f"-rte-select {fn_csv}")
-                fc_flags.append(f"-e-acsl-functions {fn_csv}")
+                fc_groups.append("-no-variadic-translation")
+            if validated_fns:
+                fn_csv = ",".join(validated_fns)
+                fc_groups.append(f"-rte-select {fn_csv}")
+                fc_groups.append(f"-e-acsl-functions {fn_csv}")
             # MetAcsl properties (security_meta): their stage first, the RTE flags behind it. Never
             # without a function list, which is what keeps the harness's own code unchecked.
             stage_options: list[str] = []
             meta_sources: list[str] = []
-            if meta_file and fns:
-                fc_flags, stage_options = meta_stage_flags(fc_flags)
+            if meta_file and validated_fns:
+                fc_groups, stage_options = meta_stage_flags(fc_groups)
                 meta_sources = [meta_file]
+            fc_tokens = [tok for group in fc_groups for tok in shlex.split(group, posix=True)]
             # Pass --no-constfold so Frama-C's CIL constant folder does not zero-fold
             # hoisted block-scope `static const` arrays indexed by variables.
             cmd1 = [
@@ -1281,7 +1365,7 @@ def _compile_eacsl_binary_uncached(
                 "-G",
                 "clang",
                 "-F",
-                " ".join(fc_flags),
+                serialize_shell_flags(fc_tokens),
                 "-E",
                 flags["frontend"],
                 "-o",
@@ -1491,12 +1575,16 @@ def _compile_eacsl_binary_uncached(
             )
             if env_keep["status"] == "built":
                 try:
-                    ldflags = normalize_passthrough(
-                        f"{ldflags} {shlex.quote(Path(env_keep['object']).as_posix())} {env_keep['wrap_flags']}"
-                    )
-                except UnsafePassthroughError as exc:
+                    env_keep_tokens = [
+                        *ld_tokens,
+                        validate_path_arg(Path(env_keep["object"]).as_posix()),
+                        *_split_flag_tokens(env_keep["wrap_flags"], label="environ keep wrap_flags"),
+                    ]
+                    _serialize_eacsl_passthrough(env_keep_tokens)
+                except ValueError as exc:
                     log_parts.append(f"Refusing to link environ keep shim: {exc}\n")
                     return _finish(2, "eacsl_argv_unsafe")
+                ld_tokens = env_keep_tokens
                 result["environ_keep"] = {"status": "built", "object": env_keep["object"]}
             elif env_keep["status"] == "error":
                 result["environ_keep"] = {"status": "failed", "reason": env_keep.get("reason")}
@@ -1510,12 +1598,16 @@ def _compile_eacsl_binary_uncached(
         )
         if shim["status"] == "built":
             try:
-                ldflags = normalize_passthrough(
-                    f"{ldflags} {shlex.quote(Path(shim['object']).as_posix())} {shim['wrap_flags']}"
-                )
-            except UnsafePassthroughError as exc:
+                shim_tokens = [
+                    *ld_tokens,
+                    validate_path_arg(Path(shim["object"]).as_posix()),
+                    *_split_flag_tokens(shim["wrap_flags"], label="errno shim wrap_flags"),
+                ]
+                _serialize_eacsl_passthrough(shim_tokens)
+            except ValueError as exc:
                 log_parts.append(f"Refusing to link errno shim: {exc}\n")
                 return _finish(2, "eacsl_argv_unsafe")
+            ld_tokens = shim_tokens
             result["errno_shim"] = {
                 "status": "built",
                 "wrapped": shim["wrapped"],
@@ -1566,11 +1658,16 @@ def _compile_eacsl_binary_uncached(
         # segfaulted registering it (sudo run-1). The linker decides which symbols, for every library.
         position: dict[str, object] = {"pie": False}
 
-        def _stage2(link: str) -> tuple[list[str], int, str, str]:
-            backend = flags["backend"]
+        backend_base_tokens = _split_flag_tokens(flags["backend"], label="backend flags")
+
+        def _stage2(link_tokens: list[str]) -> tuple[list[str], int, str, str]:
+            backend_tokens = list(backend_base_tokens)
+            stage_link_tokens = list(link_tokens)
             if not position["pie"]:
-                backend = f"{backend} {EACSL_NON_PIE_COMPILE}"
-                link = f"{link} {EACSL_NON_PIE_LINK}".strip()
+                backend_tokens.append(EACSL_NON_PIE_COMPILE)
+                stage_link_tokens.append(EACSL_NON_PIE_LINK)
+            backend = _serialize_eacsl_passthrough(backend_tokens)
+            link = _serialize_eacsl_passthrough(stage_link_tokens) if stage_link_tokens else ""
             cmd2 = [
                 eacsl_bin,
                 "-C",
@@ -1590,8 +1687,8 @@ def _compile_eacsl_binary_uncached(
             cmd2.append(str(instrumented_c))
             return (cmd2, *_run_tool(cmd2, runner))
 
-        link_used = ldflags
-        cmd2, rc, out, err = _stage2(link_used)
+        link_tokens_used = list(ld_tokens)
+        cmd2, rc, out, err = _stage2(link_tokens_used)
         _record(cmd2, rc, out, err)
         non_pie_error = _NON_PIE_LINK_ERROR_RE.search(out + "\n" + err) if rc != 0 else None
         if non_pie_error:
@@ -1603,7 +1700,7 @@ def _compile_eacsl_binary_uncached(
                 f"Position-dependent link failed ({position['fallback_reason']}); linking a PIE: library-owned "
                 "globals the slice registers (environ, __progname, ...) will crash __e_acsl_globals_init.\n"
             )
-            cmd2, rc, out, err = _stage2(link_used)
+            cmd2, rc, out, err = _stage2(link_tokens_used)
             _record(cmd2, rc, out, err)
         result["position_dependent"] = {
             "pie": position["pie"],
@@ -1623,12 +1720,16 @@ def _compile_eacsl_binary_uncached(
                 log_parts.append(f"Variadic fallback generation failed: {fb.get('reason')}\n")
                 return _finish(rc, "eacsl_variadic_fallbacks_failed")
             try:
-                link_with_fallbacks = normalize_passthrough(f"{ldflags} {shlex.quote(Path(fb['object']).as_posix())}")
-            except UnsafePassthroughError as exc:
+                link_tokens_with_fallbacks = [
+                    *ld_tokens,
+                    validate_path_arg(Path(fb["object"]).as_posix()),
+                ]
+                _serialize_eacsl_passthrough(link_tokens_with_fallbacks)
+            except ValueError as exc:
                 log_parts.append(f"Refusing to link fallback object: {exc}\n")
                 return _finish(2, "eacsl_argv_unsafe")
-            link_used = link_with_fallbacks
-            cmd2, rc, out, err = _stage2(link_used)
+            link_tokens_used = link_tokens_with_fallbacks
+            cmd2, rc, out, err = _stage2(link_tokens_used)
             _record(cmd2, rc, out, err)
         if rc != 0 and share_args and _PATCHED_STDIO_ERROR_RE.search(out + "\n" + err):
             # The patched runtime itself does not compile (a Frama-C whose e_acsl_stdio.c still has the
@@ -1640,7 +1741,7 @@ def _compile_eacsl_binary_uncached(
                 "reason": "the patched e_acsl_stdio.c did not compile",
             }
             log_parts.append("Runtime patch format_runtime dropped: the patched e_acsl_stdio.c did not compile.\n")
-            cmd2, rc, out, err = _stage2(link_used)
+            cmd2, rc, out, err = _stage2(link_tokens_used)
             _record(cmd2, rc, out, err)
         if rc != 0:
             kill_kind = _detect_stage_kill(rc, out, err)
@@ -1678,36 +1779,64 @@ def _compile_clang_binary(
     The include directories of the build's own compiles of `sources` that `cppflags` lacks are appended
     and listed in `source_include_dirs` (`with_capture_include_dirs`), as for the E-ACSL build.
     """
-    sources = compile_inputs(sources)
     out_bin = Path(out_bin)
     compile_log = out_bin.with_suffix(log_suffix)
+
+    def _reject_clang_args(exc: Exception) -> dict:
+        out_bin.parent.mkdir(parents=True, exist_ok=True)
+        compile_log.write_text(f"Refusing to call clang: {exc}\nReturncode: 2\n", encoding="utf-8", newline="\n")
+        return {
+            "engine": engine,
+            "returncode": 2,
+            "reason": "clang_argv_unsafe",
+            "command": "",
+            "binary": str(out_bin),
+            "instrumented_source": None,
+            "compile_log": str(compile_log),
+            "stdout": "",
+            "stderr": str(exc),
+            "cache": {"hit": False, "key": None},
+        }
+
+    try:
+        _validate_sources(sources)
+        sources = _validate_sources(compile_inputs(sources))
+    except ValueError as exc:
+        return _reject_clang_args(exc)
     cppflags, source_dirs = with_capture_include_dirs(cppflags, sources)
     cppflags = target_env.with_include_flags(cppflags)
     ldflags_extra = target_env.with_link_flags(ldflags_extra)
+    try:
+        cpp_tokens = shlex.split(cppflags)
+        ld_tokens = shlex.split(ldflags_extra)
+    except ValueError as exc:
+        return _reject_clang_args(exc)
     cmd = [
         "clang",
         "-g",
         "-O1",
         "-fcommon",
         *instrument_flags,
-        *shlex.split(cppflags),
+        *cpp_tokens,
         *sources,
         "-o",
         str(out_bin),
-        *shlex.split(ldflags_extra),
+        *ld_tokens,
     ]
 
     def _build() -> dict:
         out_bin.parent.mkdir(parents=True, exist_ok=True)
         rc, stdout, stderr = _run_tool(cmd, runner or subprocess.run)
+        rendered_cmd = shlex.join(cmd)
         compile_log.write_text(
-            f"Command: {' '.join(cmd)}\nReturncode: {rc}\n--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}\n",
+            f"Command: {rendered_cmd}\nReturncode: {rc}\n--- STDOUT ---\n{stdout}\n--- STDERR ---\n{stderr}\n",
             encoding="utf-8",
+            newline="\n",
         )
         return {
             "engine": engine,
             "returncode": rc,
-            "command": " ".join(cmd),
+            "command": rendered_cmd,
             "binary": str(out_bin),
             "instrumented_source": None,
             "compile_log": str(compile_log),
@@ -1729,7 +1858,7 @@ def _compile_clang_binary(
             "eacsl-build",
             material,
             sources=sources,
-            dep_flags=shlex.split(cppflags),
+            dep_flags=cpp_tokens,
             build=_build,
             outputs=lambda res: {"binary": out_bin, "compile.log": compile_log},
             ok=lambda res: res.get("returncode") == 0,

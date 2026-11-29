@@ -2267,3 +2267,144 @@ def test_pipeline_mk_lists_every_staged_target_and_shares_the_facts_recipe():
     assert "\tdefine" not in mk and "\ndefine FACTS_RECIPE\n" in mk
     for rule in ("$(FACTS_TARGETS): facts-%:", "$(MODULE_TARGETS): module-%:"):
         assert "\t$(call FACTS_RECIPE,$*)" in mk.split(rule, 1)[1].split("\n\n", 1)[0]
+
+
+# ---------------------------------------------------------------------------
+# P6: Typed Make variable assignments & defense-in-depth validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        "foo; id",
+        "123bad",
+        "a b",
+        "$(shell id)",
+        "foo\nbar",
+        "foo-bar",
+        "caf\u00e9",
+    ],
+)
+def test_entry_fn_rejects_non_identifier_in_plan_and_render(tmp_path, bad_entry):
+    sidecars = {**SIDECARS, "cfg": {**SIDECARS["cfg"], "entry_fn": bad_entry}}
+    plan = pm.build_plan(_make_run(tmp_path, sidecars=sidecars), templates_dir=ACSL)
+    assert "cfg" not in plan.modules
+    assert "cfg" in plan.excluded
+    assert "entry_fn" in plan.excluded["cfg"]
+
+    # Direct rendering of a ModulePlan with a non-identifier entry_fn also fails closed.
+    valid_plan = pm.build_plan(_make_run(tmp_path / "valid"), templates_dir=ACSL)
+    mod = valid_plan.modules["cfg"]
+    mod.entry_fn = bad_entry
+    with pytest.raises(ValueError, match="entry_fn"):
+        pm._eva_tuning_lines(mod)
+
+
+@pytest.mark.unit
+def test_perfn_rejects_non_identifier_function_keys(tmp_path):
+    run = _make_run(tmp_path, params=SNMP_PARAMS)
+    base_dir = run / pm.TUNE_REPORT_DIR / "snmp"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    row = {
+        "directory": "workspace/work/src/snmp",
+        "file": "ber.c",
+        "line": 1,
+        "kind": "mem_access",
+        "status": "Unknown",
+        "status_bucket": "unknown",
+        "annotation": "\\valid(p)",
+    }
+
+    # Mixed valid + invalid keys: invalid keys are rejected and warned, valid key survives.
+    write_json(
+        base_dir / "base.json",
+        {
+            "status": "ok",
+            "input_digest": "d" * 64,
+            "elapsed_s": 12.0,
+            "unknown_obligations_by_function": {
+                "bad;id": [row, row, row],
+                "foo:999": [row, row],
+                "123bad": [row, row],
+                "a b": [row],
+                "caf\u00e9": [row],
+                "ber_decode_len": [row],
+            },
+        },
+    )
+    plan = pm.build_plan(run, templates_dir=ACSL)
+    snmp = plan.modules["snmp"]
+    assert snmp.tune_rungs["perfn"]["slevel-function"] == ["ber_decode_len:1000"]
+    assert any("non-identifier perfn" in w for w in snmp.warnings)
+
+    # Only invalid keys: perfn rung is omitted entirely.
+    write_json(
+        base_dir / "base.json",
+        {
+            "status": "ok",
+            "input_digest": "d" * 64,
+            "elapsed_s": 12.0,
+            "unknown_obligations_by_function": {
+                "bad;id": [row],
+                "$(shell id)": [row],
+            },
+        },
+    )
+    plan_only_bad = pm.build_plan(run, templates_dir=ACSL)
+    assert "perfn" not in plan_only_bad.modules["snmp"].tune_rungs
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_prereq",
+    [
+        "workspace/reports/security props.json",
+        "workspace/reports/a:b.json",
+        "workspace/reports/a;id.json",
+        "$(shell id)",
+        "../escape.json",
+        "/abs/security_props.json",
+        "workspace/reports/a#b.json",
+        "-flag.json",
+        "workspace/reports/a\nb.json",
+    ],
+)
+def test_fuzz_security_props_rejects_prerequisite_unsafe_values(tmp_path, bad_prereq):
+    plan = pm.build_plan(_make_run(tmp_path), templates_dir=ACSL)
+    mod = plan.modules["cfg"]
+    mod.fuzz_security = bad_prereq
+    with pytest.raises(ValueError, match="prerequisite-safe"):
+        pm._module_block(mod)
+
+
+@pytest.mark.unit
+def test_fuzz_security_props_accepts_safe_relative_path(tmp_path):
+    plan = pm.build_plan(_make_run(tmp_path), templates_dir=ACSL)
+    mod = plan.modules["cfg"]
+    mod.fuzz_security = pm.SECURITY_PROPS_JSON
+    block = pm._module_block(mod)
+    assert f"FUZZ_SECURITY_PROPS_cfg := {pm.SECURITY_PROPS_JSON}" in block
+
+
+@pytest.mark.unit
+def test_run_targets_escapes_dollar_in_scripts_dir(tmp_path, monkeypatch):
+    run = _make_run(tmp_path)
+    pm.generate(run, templates_dir=ACSL)
+    monkeypatch.setattr(pm, "SCRIPTS_DIR", Path("/opt/a$b/$(shell id)/scripts"))
+    fake = FakeMake()
+    rc, _ = pm.run_targets(["eva"], run, jobs=1, make_runner=fake, templates_dir=ACSL)
+    assert rc == 0
+    assert fake.calls[0][6] == "S=/opt/a$$b/$$(shell id)/scripts"
+
+
+@pytest.mark.unit
+def test_render_modules_mk_uses_error_sentinel_when_scope_invalid(tmp_path):
+    run = _make_run(tmp_path)
+    write_json(run / "run-metadata.json", {**metadata(), "profile": "quick", "scope_paths": ["src\nbad"]})
+    plan = pm.build_plan(run, templates_dir=ACSL)
+    assert plan.seed_scope_args is None
+    assert plan.errors
+    mk = pm.render_modules_mk(plan)
+    assert "SEED_SCOPE_ARGS = $(error scope_paths in run-metadata.json cannot be passed through make)\n" in mk
