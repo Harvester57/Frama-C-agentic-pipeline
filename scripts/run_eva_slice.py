@@ -12,13 +12,11 @@ analysis is one entry wherever it writes) and the content of every source and he
 an identical later run restores the report, alarms.csv, red_alarms.csv, eva.log, slice.sarif,
 flows.log, flamegraph.txt and nonterm.log instead of re-running Eva (the .sav is not cached).
 
-A run writes flamegraph.txt (-eva-flamegraph, render it with `pipeline_make.py run
-flamegraph-<mod>` or scripts/eva_flamegraph.py when a run is slow) unless called with
---no-flamegraph, as tuning rungs and loop trials are. The cost follows the profile's size: +7% wall
-time on libmnl `attr` (6.8 MB), within noise on QCBOR run-4 (1.1 MB), and QCBOR run-5's base run
-wrote 2.5 GB; only the module's base and plain runs have their profile read. Eva writes one line per
-analysed call; the run folds identical stacks into one line (eva_flamegraph.fold_flamegraph) before
-the file is read, cached or copied. Every run also runs
+A run omits -eva-flamegraph by default (measured +7% wall time on libmnl `attr` and up to 2.5 GB of
+raw stack dumps on QCBOR run-5). Pass --flamegraph (or flamegraph=True) when profiling a slow run or
+gathering per-case costs for sharding; when enabled, the run folds identical stacks into one line
+(eva_flamegraph.fold_flamegraph) before the file is read, cached or copied, and you can render it
+with `pipeline_make.py run flamegraph-<mod>` or scripts/eva_flamegraph.py. Every run also runs
 the nonterm plug-in (-nonterm -nonterm-log), whose warnings land in the report as `nonterm`. The report's
 `repair_hints` field ports upstream make-wrapper's log patterns (recursive call without assigns,
 called function with neither code nor specification) into pipeline actions.
@@ -1001,7 +999,7 @@ def run_eva_on_slice(
     loop_unroll: Iterable[LoopRef] | None = None,
     mirror_root: str | None = None,
     timeout_fallback: bool = True,
-    flamegraph: bool = True,
+    flamegraph: bool = False,
     security_props: str | None = None,
     module: str = "",
     dag_path: Path | str | None = None,
@@ -1010,7 +1008,7 @@ def run_eva_on_slice(
     `eva_options` are allowlisted tuning values; `loop_unroll` analyses a mirror of the sources at
     `mirror_root` instead (default: under `out_dir`), with those loops annotated. `timeout_fallback`
     False keeps a timeout a timeout (tuning trials: a less precise fallback result cannot help there).
-    `flamegraph` False leaves out -eva-flamegraph (tuning trials: nobody reads their profile).
+    `flamegraph` is False by default; pass True to enable -eva-flamegraph profiling.
     `security_props` is the security_props.json to load MetAcsl properties from (resolve_security_props
     gives a command line's default; None: none), `module` names the meta file written for them and
     enables the address-flow soundness gate (`dag_path`, default `workspace/reports/callgraph_dag.json`
@@ -1838,7 +1836,7 @@ def _eva_command(
     mlevel: int = 0,
     allow_incomplete_recursion_specs: bool = False,
     eva_options: dict | None = None,
-    flamegraph: bool = True,
+    flamegraph: bool = False,
     security_meta: dict | None = None,
 ) -> tuple[list[str], list[str]]:
     """
@@ -2232,10 +2230,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="On a timeout, do not retry with the faster, less precise cvalue tiers (tuning rungs).",
     )
-    parser.add_argument(
+    fg_group = parser.add_mutually_exclusive_group()
+    fg_group.add_argument(
+        "--flamegraph",
+        action="store_true",
+        default=False,
+        help="Write flamegraph.txt (-eva-flamegraph) for profiling slow or sharded runs (off by default).",
+    )
+    fg_group.add_argument(
         "--no-flamegraph",
         action="store_true",
-        help="Do not write flamegraph.txt (-eva-flamegraph): tuning rungs, whose profile nobody reads.",
+        default=False,
+        help="Do not write flamegraph.txt (default; kept for compatibility).",
     )
     parser.add_argument(
         "--mirror-root",
@@ -2298,7 +2304,7 @@ def main(argv: list[str] | None = None) -> int:
         loop_unroll=loop_unroll,
         mirror_root=args.mirror_root,
         timeout_fallback=not args.no_timeout_fallback,
-        flamegraph=not args.no_flamegraph,
+        flamegraph=bool(args.flamegraph and not args.no_flamegraph),
         **extra_slice_kwargs,
     )
     if args.module and DEFAULT_DAG_PATH.is_file():

@@ -1650,8 +1650,12 @@ def test_finish_promotes_best_completed_rung_when_base_times_out(tune_run, capsy
 
 
 def test_eva_command_writes_flamegraph_and_runs_nonterm():
-    cmd, _ = run_eva_slice._eva_command(
+    default_cmd, _ = run_eva_slice._eva_command(
         ["a.c"], "eva_main", Path("out"), "gcc_x86_64", "-I.", 100, True, True, True, ""
+    )
+    assert "-eva-flamegraph" not in default_cmd
+    cmd, _ = run_eva_slice._eva_command(
+        ["a.c"], "eva_main", Path("out"), "gcc_x86_64", "-I.", 100, True, True, True, "", flamegraph=True
     )
     assert cmd[cmd.index("-eva-flamegraph") + 1] == str(Path("out") / "flamegraph.txt")
     # -nonterm runs after -save, on the saved AST, with its log appended to nonterm.log.

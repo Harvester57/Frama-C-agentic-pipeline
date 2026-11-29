@@ -628,20 +628,6 @@ def read_cgroup_oom_kills(
     return int(val)
 
 
-# Compatibility helpers (single-value views of cgroup_view()).
-def cgroup_cpu_limit(root: Path | str) -> float | None:
-    return cgroup_view(root).cpu_quota
-
-
-def cgroup_mem_limit_mb(root: Path | str) -> int | None:
-    return cgroup_view(root).mem_limit_mb
-
-
-def cpuset_cpus(root: Path | str) -> int | None:
-    ids = cgroup_view(root).cpuset
-    return len(ids) if ids else None
-
-
 # ---------------------------------------------------------------------------
 # Machine: CPUs, memory, pressure, topology, filesystems
 # ---------------------------------------------------------------------------
@@ -701,11 +687,6 @@ def host_memory(root: Path | str = "/") -> tuple[int | None, int | None, str]:
     with contextlib.suppress(AttributeError, ValueError, OSError):
         avail = int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // _MIB)  # type: ignore[attr-defined]
     return total, avail, "os"
-
-
-def _os_memory_mb() -> int | None:
-    """Available physical memory of this machine (kept for callers of the original helper)."""
-    return host_memory("/")[1]
 
 
 def machine_cpus(root: Path | str = "/") -> tuple[int | None, list[int] | None]:
@@ -1930,7 +1911,7 @@ def cache_mount_mode(cmd: str, cache_rw_requested: bool, cache_dir: str | Path |
 # Resource history (state/resource-history/<class>/<ts>-<rand>.json)
 # ---------------------------------------------------------------------------
 
-_HISTORY_KEEP = 400
+_HISTORY_KEEP = 50
 _SHARED_HISTORY_SUBDIR = "resource-history"
 _EVA_SHARD_KEY_RE = re.compile(r"^(?P<mod>[^:#]+):shard(?P<idx>\d+)(?::(?P<rung>[^:#]+))?$")
 _EVA_SHARD_DIR = Path("workspace") / "reports" / "eva-shards"
@@ -2089,7 +2070,7 @@ def write_history(run_dir: Path | str, record: dict) -> Path | None:
     path = d / fname
     _write_json(path, stored)
     _prune_history_dir(d)
-    if (os.environ.get("FRAMAC_CACHE_MODE") or "").strip().lower() == "rw":
+    if cls != "light" and (os.environ.get("FRAMAC_CACHE_MODE") or "").strip().lower() == "rw":
         for sd in _shared_history_dirs(str(cls)):
             with contextlib.suppress(OSError):
                 sd.mkdir(parents=True, exist_ok=True)
@@ -4457,10 +4438,11 @@ def cmd_exec(argv: list[str]) -> int:
     parser.add_argument("--memory", default=None, help="Fixed memory grant, e.g. 8g")
     parser.add_argument("--pids-limit", type=int, default=None)
     parser.add_argument("--cache-dir", default=None, help="Shared cache dir on the host, or 'off'")
+    parser.add_argument("--cache-rw", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--cache-rw",
+        "--no-cache-rw",
         action="store_true",
-        help="Writable shared cache for the allowlisted commands; the default unless FRAMAC_CACHE_RW=off",
+        help="Mount the shared cache read-only (equivalent to FRAMAC_CACHE_RW=off).",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print the engine command line instead of running it")
     args = parser.parse_args(opts)
@@ -4522,12 +4504,16 @@ def cmd_exec(argv: list[str]) -> int:
         )
         return 2
     run_dir = Path(args.run_dir)
-    # The exact allowlist decides; FRAMAC_CACHE_RW=off keeps the shared store read-only everywhere.
-    cache_rw = args.cache_rw or (os.environ.get("FRAMAC_CACHE_RW") or "on").strip().lower() not in (
-        "0",
-        "off",
-        "no",
-        "false",
+    # The exact allowlist decides; --no-cache-rw or FRAMAC_CACHE_RW=off keeps the shared store read-only.
+    cache_rw = not args.no_cache_rw and (
+        args.cache_rw
+        or (os.environ.get("FRAMAC_CACHE_RW") or "on").strip().lower()
+        not in (
+            "0",
+            "off",
+            "no",
+            "false",
+        )
     )
     cache = _cache_plan(args.cache_dir, cache_rw, command, eng)
     if cache.volume and not args.dry_run:

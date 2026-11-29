@@ -956,7 +956,7 @@ def test_base_timeout_flamegraph_preserved_across_timed_out_and_completed_fallba
         raise subprocess.TimeoutExpired(cmd, float(kwargs.get("timeout") or 0), output="", stderr="")
 
     monkeypatch.setattr(res_mod.subprocess, "run", fake_run_all_timeout)
-    res_to = res_mod.run_eva_on_slice([str(src)], "eva_main", out_all_to, timeout=7200, use_cache=False)
+    res_to = res_mod.run_eva_on_slice([str(src)], "eva_main", out_all_to, timeout=7200, use_cache=False, flamegraph=True)
     assert res_to["status"] == "analysis_timeout"
     assert [t["tier"] for t in res_to["timeout_fallback_tried"]] == ["cvalue_fast", "cvalue_imprecise_alloc"]
     assert len(seen_cmds_all_to) == 3

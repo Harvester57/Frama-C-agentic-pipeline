@@ -145,7 +145,7 @@ class TestBenchmarkSeededStages:
 
 
 class TestStageExecutionAndEnvForwarding:
-    def test_run_stage_forwards_flags_when_enabled_and_preserves_off_default(
+    def test_run_stage_preserves_caller_env_without_retired_flag_overrides(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -172,21 +172,13 @@ class TestStageExecutionAndEnvForwarding:
         assert captured_envs[-1]["FRAMAC_HARNESS_SMOKE"] == "1"
         assert captured_envs[-1]["FRAMAC_FUZZ_EXPLORE_JUDGE"] == "yes"
 
-        # If helpers are patched to True while env vars say off, run_stage forwards "on".
-        _set_flags(monkeypatch, "off", "off")
-        monkeypatch.setattr(harness_smoke, "harness_smoke_enabled", lambda: True)
-        monkeypatch.setattr(resources, "fuzz_explore_judge_enabled", lambda: True)
-        benchmark.run_stage("judge", f"{bs.PM} run judge", tmp_path, tmp_path, "repo")
-        assert captured_envs[-1]["FRAMAC_HARNESS_SMOKE"] == "on"
-        assert captured_envs[-1]["FRAMAC_FUZZ_EXPLORE_JUDGE"] == "on"
-
-        # Symmetrically, if helpers are patched to False while env vars are unset, run_stage forwards "off".
+        # Retired env-var propagation is dropped: run_stage does not synthesize or rewrite these env vars.
         _set_flags(monkeypatch, None, None)
         monkeypatch.setattr(harness_smoke, "harness_smoke_enabled", lambda: False)
         monkeypatch.setattr(resources, "fuzz_explore_judge_enabled", lambda: False)
         benchmark.run_stage("build", f"{bs.PM} build-check", tmp_path, tmp_path, "repo")
-        assert captured_envs[-1]["FRAMAC_HARNESS_SMOKE"] == "off"
-        assert captured_envs[-1]["FRAMAC_FUZZ_EXPLORE_JUDGE"] == "off"
+        assert "FRAMAC_HARNESS_SMOKE" not in captured_envs[-1]
+        assert "FRAMAC_FUZZ_EXPLORE_JUDGE" not in captured_envs[-1]
 
     def test_run_target_executes_smoke_and_judge_when_enabled(
         self,

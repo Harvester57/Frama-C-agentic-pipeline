@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -1307,3 +1308,36 @@ def test_resolve_api_replay_bytes_and_verifier_result_for_api_dispatch(tmp_path:
     assert vres["record"]["harness"]["file"] == "workspace/harnesses/harness_libdemo_sub.c"
     assert vres["record"]["harness"]["entry_function"] == "api_decode"
     assert vres["record"]["reproducers"][0]["sha256"] == benchmark.sha256_hex(resolved16)
+
+
+@pytest.mark.unit
+def test_prune_results_dir_caps_retention(tmp_path: Path) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    for i in range(25):
+        p = results_dir / f"run-{i:02d}.json"
+        p.write_text("{}", encoding="utf-8")
+        os.utime(p, (1_000_000 + i, 1_000_000 + i))
+    # Non-JSON files are untouched.
+    note = results_dir / "README.txt"
+    note.write_text("keep", encoding="utf-8")
+
+    removed = benchmark.prune_results_dir(results_dir)
+    assert removed == 25 - benchmark.RESULTS_KEEP
+    remaining = sorted(p.name for p in results_dir.glob("*.json"))
+    assert len(remaining) == benchmark.RESULTS_KEEP
+    assert remaining[0] == "run-05.json" and remaining[-1] == "run-24.json"
+    assert note.is_file()
+
+
+@pytest.mark.unit
+def test_resolve_baseline_handles_missing_default_baseline_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(benchmark, "BASELINES_DIR", tmp_path / "baselines")
+    with pytest.raises(BenchmarkError, match="no stored baselines yet"):
+        benchmark.resolve_baseline("default")
+    # Explicit file path still resolves.
+    explicit = tmp_path / "custom.json"
+    explicit.write_text("{}", encoding="utf-8")
+    assert benchmark.resolve_baseline(str(explicit)) == explicit

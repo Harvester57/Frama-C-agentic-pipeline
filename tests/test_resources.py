@@ -2270,3 +2270,38 @@ def test_cmd_run_downgrades_exhausted_wp_sublease_to_light(tmp_path, monkeypatch
     assert rc == 0
     assert seen_env.get("FRAMAC_JOB_CLASS") == "light"
     assert seen_env.get("FRAMAC_JOB_MEM_MB") == "1024"
+
+
+def test_history_keep_is_50_and_light_is_not_mirrored_to_shared_cache(tmp_path, monkeypatch):
+    assert R._HISTORY_KEEP == 50
+    run_dir = tmp_path / "run-1"
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setenv("FRAMAC_SHARED_CACHE_DIR", str(shared))
+    monkeypatch.setenv("FRAMAC_CACHE_MODE", "rw")
+    monkeypatch.delenv("FRAMAC_CACHE", raising=False)
+
+    # Trivial `light` exits are kept locally but never mirrored to shared_cache/resource-history/light.
+    R.write_history(run_dir, {"class": "light", "key": "k", "peak_mb": 64})
+    assert len(list((run_dir / "state/resource-history/light").glob("*.json"))) == 1
+    assert not (shared / "resource-history/light").exists()
+
+    # Real work classes are still mirrored, and both local and shared history are capped at 50 entries.
+    for i in range(55):
+        R.write_history(run_dir, {"class": "wp", "key": f"fn_{i}", "peak_mb": 128 + i})
+    assert len(list((run_dir / "state/resource-history/wp").glob("*.json"))) == 50
+    assert len(list((shared / "resource-history/wp").glob("*.json"))) == 50
+
+
+def test_exec_no_cache_rw_forces_read_only_mount(tmp_path, fake_engine, monkeypatch, capsys):
+    fake_engine(DOCKER_DESKTOP)
+    monkeypatch.setenv("FRAMAC_REPO", "net-snmp")
+    monkeypatch.delenv("FRAMAC_CACHE_RW", raising=False)
+    monkeypatch.setenv("FRAMAC_CONTAINER_CMD", "python3 /opt/framac-pipeline/scripts/pipeline_make.py run build")
+
+    assert (
+        R.main(["exec", "--run-dir", str(tmp_path / "run-1"), "--no-cache-rw", "--dry-run", "--", "docker", "run", "img"])
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["cache_mode"] == "ro"

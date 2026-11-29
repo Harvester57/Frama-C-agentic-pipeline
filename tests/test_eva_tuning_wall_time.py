@@ -307,12 +307,13 @@ def _command(**kwargs) -> list[str]:
     return cmd
 
 
-def test_the_flamegraph_is_on_by_default_and_off_on_request():
-    assert "-eva-flamegraph" in _command()
-    cmd = _command(flamegraph=False)
+def test_the_flamegraph_is_off_by_default_and_on_request():
+    cmd = _command()
     assert "-eva-flamegraph" not in cmd and not any("flamegraph" in token for token in cmd)
+    assert _command(flamegraph=False) == cmd
+    on = _command(flamegraph=True)
+    assert "-eva-flamegraph" in on
     # Nothing else changes: the analysis, hence its statuses, is the same.
-    on = _command()
     i = on.index("-eva-flamegraph")
     assert on[:i] + on[i + 2 :] == cmd
 
@@ -327,8 +328,8 @@ def test_a_run_without_flamegraph_passes_no_flag_to_frama_c(tmp_path, monkeypatc
         return {"status": "ok", "sources": sources, "reduced_checks": []}
 
     monkeypatch.setattr(run_eva_slice, "_execute_eva", fake_execute)
-    run_eva_slice.run_eva_on_slice(["a.c"], "eva_main", tmp_path / "o", use_cache=False, flamegraph=False)
     run_eva_slice.run_eva_on_slice(["a.c"], "eva_main", tmp_path / "o", use_cache=False)
+    run_eva_slice.run_eva_on_slice(["a.c"], "eva_main", tmp_path / "o", use_cache=False, flamegraph=True)
     assert "-eva-flamegraph" not in seen[0] and "-eva-flamegraph" in seen[1]
 
 
@@ -384,8 +385,9 @@ def test_the_cli_turns_the_flamegraph_off(tmp_path, monkeypatch):
         "--out-json",
         str(tmp_path / "r.json"),
     ]
+    assert run_eva_slice.main(base) == 0 and seen["flamegraph"] is False
     assert run_eva_slice.main([*base, "--no-flamegraph"]) == 0 and seen["flamegraph"] is False
-    assert run_eva_slice.main(base) == 0 and seen["flamegraph"] is True
+    assert run_eva_slice.main([*base, "--flamegraph"]) == 0 and seen["flamegraph"] is True
 
 
 def test_a_report_resting_on_a_rung_publishes_the_base_runs_flamegraph(tmp_path):

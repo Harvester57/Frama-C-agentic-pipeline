@@ -994,18 +994,6 @@ def run_stage(
     )
     argv += [command] if _is_windows() else ["--", command]
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    smoke_on = harness_smoke.harness_smoke_enabled()
-    smoke_env_off = (env.get("FRAMAC_HARNESS_SMOKE") or "").strip().lower() in harness_smoke._OFF_VALUES
-    if smoke_on and smoke_env_off:
-        env["FRAMAC_HARNESS_SMOKE"] = "on"
-    elif not smoke_on and not smoke_env_off:
-        env["FRAMAC_HARNESS_SMOKE"] = "off"
-    judge_on = resources.fuzz_explore_judge_enabled()
-    judge_env_off = (env.get("FRAMAC_FUZZ_EXPLORE_JUDGE") or "").strip().lower() in resources._OFF_VALUES
-    if judge_on and judge_env_off:
-        env["FRAMAC_FUZZ_EXPLORE_JUDGE"] = "on"
-    elif not judge_on and not judge_env_off:
-        env["FRAMAC_FUZZ_EXPLORE_JUDGE"] = "off"
     if image and not _is_windows():
         env["FRAMAC_DOCKER_IMAGE"] = image
     started = time.monotonic()
@@ -2177,6 +2165,37 @@ def print_summary(run: dict) -> None:
         print(f"  {tid}: NOT RUN ({reason})")
 
 
+RESULTS_KEEP = 20
+
+
+def prune_results_dir(results_dir: Path, keep: int = RESULTS_KEEP) -> int:
+    """Keep only the latest `keep` run JSON files in `results_dir`, deleting older ones."""
+    if keep < 0 or not results_dir.is_dir():
+        return 0
+    files: list[tuple[int, str, Path]] = []
+    try:
+        for entry in results_dir.iterdir():
+            if entry.is_file() and entry.suffix == ".json":
+                try:
+                    mtime_ns = entry.stat().st_mtime_ns
+                except OSError:
+                    continue
+                files.append((mtime_ns, entry.name, entry))
+    except OSError:
+        return 0
+    if len(files) <= keep:
+        return 0
+    files.sort(key=lambda item: (item[0], item[1]))
+    removed = 0
+    for _, _, path in files[: len(files) - keep]:
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def resolve_baseline(name_or_path: str) -> Path:
     path = Path(name_or_path)
     if path.is_file():
@@ -2184,6 +2203,11 @@ def resolve_baseline(name_or_path: str) -> Path:
     candidate = BASELINES_DIR / f"{name_or_path}.json"
     if candidate.is_file():
         return candidate
+    if not BASELINES_DIR.is_dir() or not any(BASELINES_DIR.glob("*.json")):
+        raise BenchmarkError(
+            f"no baseline {name_or_path!r}: neither a file nor {candidate} "
+            "(no stored baselines yet; create one with `benchmark.py baseline --run <file>`)"
+        )
     raise BenchmarkError(f"no baseline {name_or_path!r}: neither a file nor {candidate}")
 
 
@@ -2299,6 +2323,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         run["briefs"] = benchmark_briefs.run_control_arm(Path(args.briefs_dataset), work_dir, run_id)
     out = Path(args.out) if args.out else work_dir / "results" / f"{run_id}.json"
     write_json(out, run)
+    if not args.out:
+        prune_results_dir(out.parent)
     for problem in validate_run(run):
         _say(f"run file contract problem: {problem}")
     print_summary(run)
