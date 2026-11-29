@@ -1,7 +1,5 @@
 """Link units as DAG modules (step I5b): build_callgraph_dag.unit_view and scripts/module_map.py."""
 
-from __future__ import annotations
-
 import copy
 import json
 import sys

@@ -1,7 +1,5 @@
 """R5 follow-up: the Phase 0 producers record their own schema problems as warnings."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

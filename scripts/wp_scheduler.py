@@ -29,8 +29,6 @@ lock. Merges run outside that lock: they take the `merge` lock themselves, and t
 always ledger -> merge.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import sys

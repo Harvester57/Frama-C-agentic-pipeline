@@ -1,7 +1,5 @@
 """Tests for automatic harness prelude resolution in scripts/generate_harness.py (WS4)."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

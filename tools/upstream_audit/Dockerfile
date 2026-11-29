@@ -14,6 +14,8 @@
 # Only the .git directory is copied, and the tree is checked out inside the image, so a Windows
 # working tree (CRLF, lost executable bits) never reaches the build.
 ARG OPAM_BASE=ocaml/opam:debian-13-ocaml-5.5@sha256:2f2870cc00eb7f66d39715193466107a3f1abd71fed09f078505b02bb21488dd
+ARG PYTHON_BASE=python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+FROM ${PYTHON_BASE} AS framac-python
 FROM ${OPAM_BASE}
 
 USER root
@@ -37,6 +39,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     util-linux \
     z3 \
     zlib1g-dev
+
+COPY --from=framac-python /usr/local/bin/python* /usr/local/bin/
+COPY --from=framac-python /usr/local/lib/libpython3* /usr/local/lib/
+COPY --from=framac-python /usr/local/lib/python3.14 /usr/local/lib/python3.14
+RUN ldconfig \
+    && python3 -c "import sys; assert sys.version_info[:2] == (3, 14), sys.version"
 
 USER opam
 ENV OPAMYES=1

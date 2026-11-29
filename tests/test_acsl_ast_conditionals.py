@@ -7,8 +7,6 @@ libmodbus opens the same block in both arms of a conditional and closes it once 
 both arms, the depth never returned to 0 and every later function of the file could not be located.
 """
 
-from __future__ import annotations
-
 import pytest
 
 from acsl_ast import (

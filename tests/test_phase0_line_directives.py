@@ -10,8 +10,6 @@ a source from a copy with its directives blanked, and attributes a definition th
 header still moved out of its compiled source back to that source (dump schema 7 `root`).
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys
@@ -293,6 +291,7 @@ def test_framac_parse_reads_the_blanked_copy_and_maps_its_root_back(tmp_path):
             ],
             "globals": [],
         }
+        assert env is not None
         Path(env[pm.DUMP_OUT_ENV]).write_text(json.dumps(dump), encoding="utf-8")
         log = "[kernel:pp:line-directive] Warning: \n  ignoring non-existing file 'toke.l', referenced in a line directive\n"
         return subprocess.CompletedProcess(cmd, 0, log, "")

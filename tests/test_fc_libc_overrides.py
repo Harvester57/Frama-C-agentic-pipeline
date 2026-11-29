@@ -1,7 +1,5 @@
 """Libc contract overrides in templates/fc_stubs/fc_compat_types.h (Eva / WP)."""
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 from pathlib import Path

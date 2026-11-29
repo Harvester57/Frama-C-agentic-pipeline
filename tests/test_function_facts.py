@@ -1,7 +1,5 @@
 """Per-function prover facts: kernel dump handling, Eva flows, rendering and brief assembly."""
 
-from __future__ import annotations
-
 import json
 import re
 import shutil

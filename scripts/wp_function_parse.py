@@ -3,8 +3,6 @@
 Extracted from `scripts/run_wp_function.py` as Layer 0 (no sibling imports).
 """
 
-from __future__ import annotations
-
 import contextlib
 import json
 import os
@@ -513,7 +511,7 @@ def parse_wp_report_json(text: str) -> list[dict] | None:
     """The goal entries of a `-wp-report-json` file, or None when it is not a JSON list of objects."""
     try:
         data = json.loads(text)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
     if not isinstance(data, list):
         return None

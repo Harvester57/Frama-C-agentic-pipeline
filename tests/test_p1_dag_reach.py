@@ -12,8 +12,6 @@ Unit tests for Wave 2 / P1 Trust, Call-Graph DAG & Reachability Gate (W2-A):
     harness_reach_dynamic schemas.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

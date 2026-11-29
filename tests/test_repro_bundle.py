@@ -1,7 +1,5 @@
 """Unit tests for scripts/repro_bundle.py (scaffold, try, package) and schemas/repro_expected.schema.json."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

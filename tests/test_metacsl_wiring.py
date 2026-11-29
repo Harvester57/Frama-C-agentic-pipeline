@@ -12,8 +12,6 @@ Package G of docs/plans/metacsl-exploitation-plan.md: the final wiring of the Me
 The ledger tests reuse the helpers of tests/test_metacsl_classes.py (a seeded one-file run).
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

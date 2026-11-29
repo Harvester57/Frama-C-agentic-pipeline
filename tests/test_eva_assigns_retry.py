@@ -16,8 +16,6 @@ pipeline's command line from run_eva_slice._eva_command) on the sources in tests
 The Docker test (FRAMAC_DOCKER_TESTS=1) runs run_eva_slice.py itself on those sources.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil

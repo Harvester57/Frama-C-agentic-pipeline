@@ -85,8 +85,6 @@ Exit status: 0 when the report was written and no header failed, 1 when a header
 missing.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re

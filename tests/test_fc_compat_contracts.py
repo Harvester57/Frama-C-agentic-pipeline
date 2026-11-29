@@ -4,8 +4,6 @@ docs/plans/templates-and-stubs-improvement-plan.md: typed syscalls (S6), the LP6
 contracts (M6), the string vocabulary (S8).
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess

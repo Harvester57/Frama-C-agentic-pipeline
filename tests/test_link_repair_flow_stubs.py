@@ -3,8 +3,6 @@ function or global its `build_sources` name and do not define is stubbed, not li
 file, which on nginx would pull the whole program back in. A function stub reports itself and
 aborts when called."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

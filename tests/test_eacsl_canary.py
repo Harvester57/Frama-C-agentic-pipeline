@@ -5,8 +5,6 @@ input, the build steps it did not cover: the wrapper result-init pass (an `ensur
 them out of the build fails the selftest.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

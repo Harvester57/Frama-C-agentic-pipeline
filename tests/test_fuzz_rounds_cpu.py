@@ -3,8 +3,6 @@
 Time is faked: a fake campaign moves a fake clock, and `time.monotonic` reads it. No test sleeps.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

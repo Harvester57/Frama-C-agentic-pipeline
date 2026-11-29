@@ -6,8 +6,6 @@ caller. A bare call to a seam name, or a test patch of a seam name on run_eacsl_
 silently stop applying: this guard fails instead.
 """
 
-from __future__ import annotations
-
 import ast
 import importlib
 import inspect

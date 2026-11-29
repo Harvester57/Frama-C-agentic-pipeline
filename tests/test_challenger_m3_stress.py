@@ -6,8 +6,6 @@ Tests WP parser hardening:
 3. _kernel_error_line in scripts/loop_seeds.py
 """
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 

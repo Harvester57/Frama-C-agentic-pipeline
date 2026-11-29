@@ -19,8 +19,6 @@ Defense in depth verified here:
   and `cmd_run` (without deadlocking when no gated lease is running).
 """
 
-from __future__ import annotations
-
 import json
 import math
 import os

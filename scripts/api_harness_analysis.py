@@ -2,8 +2,6 @@
 API discovery, threat-model/schema resolution, struct/handle/ownership and domain analysis for api_harness.
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Collection, Sequence
 from pathlib import Path

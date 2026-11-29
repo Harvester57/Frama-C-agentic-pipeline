@@ -1,7 +1,5 @@
 """Telemetry, plateau monitoring, dispatch-harness metadata, and shared helpers for E-ACSL fuzzing."""
 
-from __future__ import annotations
-
 import contextlib
 import json
 import math
@@ -15,7 +13,7 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import sandbox_exec
 from failure_identity import failure_fingerprint
@@ -178,7 +176,7 @@ class ExecutionPlateauDetector:
         *,
         expected_workers: int = 1,
         max_ft_rel_growth: float = PLATEAU_MAX_FT_REL_GROWTH,
-    ) -> ExecutionPlateauDetector:
+    ) -> Self:
         min_execs, window_execs = plateau_config_for_profile(profile)
         return cls(
             min_execs_per_worker=min_execs,
@@ -337,7 +335,7 @@ def effective_worker_fuzz_s(
     for raw_id, info in job_exits.items():
         try:
             jid = int(raw_id)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             continue
         if not (0 <= jid < n):
             continue
@@ -472,14 +470,14 @@ def _signal_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
         try:
             killpg(proc.pid, sig)
             return
-        except (ProcessLookupError, PermissionError, OSError):
+        except ProcessLookupError, PermissionError, OSError:
             pass
     try:
         if sig == signal.SIGTERM:
             proc.terminate()
         else:
             proc.kill()
-    except (ProcessLookupError, OSError):
+    except ProcessLookupError, OSError:
         pass
 
 
@@ -584,19 +582,27 @@ def _run_sandboxed_with_plateau_monitor(
     eff_cwd = Path(cwd).resolve() if cwd else resolved_writable[0]
     env = sandbox_exec.build_env(home=resolved_writable[0], extra=extra_env)
 
-    popen_kwargs: dict[str, Any] = {
-        "cwd": str(eff_cwd),
-        "env": env,
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-    }
-    if os.name == "posix":
-        popen_kwargs["start_new_session"] = True
-        popen_kwargs["preexec_fn"] = sandbox_exec._make_preexec(eff_limits)
-
     started_at = time.monotonic()
-    proc = subprocess.Popen(list(argv), **popen_kwargs)
+    if os.name == "posix":
+        proc: subprocess.Popen[bytes] = subprocess.Popen(
+            list(argv),
+            cwd=str(eff_cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            preexec_fn=sandbox_exec._make_preexec(eff_limits),
+        )
+    else:
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=str(eff_cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
     drainer_out = sandbox_exec.BoundedStreamDrainer(proc.stdout)
     job_watcher = _JobExitStream(proc.stderr, started_at) if proc.stderr is not None else None
     drainer_err = sandbox_exec.BoundedStreamDrainer(cast(Any, job_watcher) if job_watcher is not None else proc.stderr)
@@ -1011,7 +1017,7 @@ def load_smoke_skipped_cases(smoke_report: Path | None) -> list[int]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return []
     if not isinstance(data, dict):
         return []
@@ -1228,7 +1234,7 @@ def defined_process_launchers(binary: Path, runner=subprocess.run) -> list[str] 
             errors="replace",
             timeout=NM_TIMEOUT_S,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if proc.returncode != 0:
         return None
@@ -1290,7 +1296,7 @@ def dispatch_case_count(sources: list[str]) -> int | None:
                 ):
                     if cnt is not None:
                         return int(cnt) if int(cnt) > 0 else None
-            except (OSError, ValueError, TypeError):
+            except OSError, ValueError, TypeError:
                 pass
         found = dispatch_selector_of_text(text)
         if found:
@@ -1325,7 +1331,7 @@ def dispatch_selector(sources: Sequence[str | Path]) -> str | None:
             try:
                 loaded = json.loads(sidecar_path.read_text(encoding="utf-8"))
                 sidecar = loaded if isinstance(loaded, dict) else None
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 sidecar = None
         return dispatch_selector_of(sidecar, text)
     return None
@@ -1461,7 +1467,7 @@ def artifact_dispatch_case(artifact: dict, n_cases: int, selector: str = DISPATC
     try:
         with open(artifact["artifact"], "rb") as fh:
             prefix = fh.read(dispatch_selector_width(selector))
-    except (OSError, KeyError):
+    except OSError, KeyError:
         return None
     return dispatch_case_of_bytes(prefix, n_cases, selector)
 
@@ -1494,7 +1500,7 @@ def _load_json_dict_optional(path: Path | None) -> dict[str, Any] | None:
         return None
     try:
         loaded = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return loaded if isinstance(loaded, dict) else None
 

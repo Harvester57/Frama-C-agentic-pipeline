@@ -1,7 +1,5 @@
 """Container and host execution brokers, cache volumes, and prover budget coordination for resources.py."""
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import hashlib
@@ -439,7 +437,7 @@ def _prover_budget_already_exhausted(
             return 0
         try:
             return int(val)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return 0
 
     invocations = _safe_int(budget_data.get("wp_invocations"))

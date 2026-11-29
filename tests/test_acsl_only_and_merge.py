@@ -1,7 +1,5 @@
 """Tests for scripts/acsl_ast.py and M2 workspace_overlay.py (TDD: ACSL-only lexer, span splicer, agent overlay merge)."""
 
-from __future__ import annotations
-
 import json
 from collections.abc import Callable
 from pathlib import Path

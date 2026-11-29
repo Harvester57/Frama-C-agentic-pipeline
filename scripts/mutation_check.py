@@ -47,8 +47,6 @@ touches workspace/work/ (mutants are written to a temp dir).
 CLI: mutation-check --run-dir D [--max-functions N] [--max-mutants M]
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re
@@ -928,7 +926,7 @@ def _normalize_wp_file(raw_file: str | None, run_dir: Path | None = None) -> str
             for base in (run_dir / "workspace" / "work", run_dir / "workspace" / "baseline", run_dir):
                 try:
                     return normalize_file(raw_path.resolve().relative_to(base.resolve()).as_posix())
-                except (OSError, ValueError):
+                except OSError, ValueError:
                     continue
     norm = normalize_file(raw)
     return "" if norm == "unknown" and raw.lower() != "unknown" else norm
@@ -937,7 +935,7 @@ def _normalize_wp_file(raw_file: str | None, run_dir: Path | None = None) -> str
 def _load_json_safe(path: Path) -> Any:
     try:
         return load_json_optional(path, None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return None
 
 

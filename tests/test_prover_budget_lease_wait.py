@@ -8,8 +8,6 @@ had waited for was wasted. `resources.py exec` now passes the lease's queue time
 (FRAMAC_LEASE_ID, FRAMAC_LEASE_WAITED_S), and the budget subtracts it.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 import threading

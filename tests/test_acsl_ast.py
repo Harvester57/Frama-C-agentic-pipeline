@@ -7,8 +7,6 @@ Unit tests for scripts/acsl_ast.py:
 - Preserving valid overloads while deduplicating identical profiles
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

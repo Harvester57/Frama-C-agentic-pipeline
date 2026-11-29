@@ -1,7 +1,5 @@
 """The seed recorder wraps API calls a test makes into the project's shared library (libmodbus run-1)."""
 
-from __future__ import annotations
-
 import os
 import shutil
 import subprocess

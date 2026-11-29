@@ -20,8 +20,6 @@ apply_taint on the target, which is `*_prog.c`):
   unseen_*  tests/fixtures/security_props/unseen_sink/relay.c, function `relay` (sink.c is not parsed)
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

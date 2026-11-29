@@ -12,9 +12,8 @@ Subcommands:
     bundle (`repro.c`, `Dockerfile`, `run.sh`, `ISSUE.md`) with LF line endings.
 """
 
-from __future__ import annotations
-
 import argparse
+import itertools
 import json
 import posixpath
 import re
@@ -401,10 +400,7 @@ def _format_c_byte_array(data: bytes, var_name: str = "repro_input") -> tuple[st
     """Return `(array_decl, len_expr)` for a C `static const uint8_t` byte array."""
     if not data:
         return f"static const uint8_t {var_name}[1] = {{ 0x00 }};", "0U"
-    rows: list[str] = []
-    for off in range(0, len(data), 12):
-        chunk = data[off : off + 12]
-        rows.append("    " + ", ".join(f"0x{b:02x}" for b in chunk))
+    rows = ["    " + ", ".join(f"0x{b:02x}" for b in chunk) for chunk in itertools.batched(data, 12, strict=False)]
     body = ",\n".join(rows)
     decl = f"static const uint8_t {var_name}[] = {{\n{body}\n}};"
     return decl, f"sizeof({var_name})"

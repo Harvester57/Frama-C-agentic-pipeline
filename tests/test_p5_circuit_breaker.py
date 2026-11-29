@@ -1,7 +1,5 @@
 """End-to-end unit tests for P5 verifier circuit breaker, probe batching, fast repair, and supersession."""
 
-from __future__ import annotations
-
 import hashlib
 from pathlib import Path
 from typing import Any

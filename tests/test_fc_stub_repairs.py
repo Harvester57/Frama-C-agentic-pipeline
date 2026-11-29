@@ -8,8 +8,6 @@ Invalid precondition on a short buffer, that the E-ACSL version accepts what the
 stops a real out-of-bounds access, and that the ABI matches the real header where an image has one.
 """
 
-from __future__ import annotations
-
 import re
 import subprocess
 from pathlib import Path

@@ -28,8 +28,6 @@ Execution requires a POSIX host (i.e. inside the container); elsewhere
 SandboxUnavailable is raised and nothing is run.
 """
 
-from __future__ import annotations
-
 import argparse
 import collections
 import json
@@ -253,7 +251,7 @@ def run_sandboxed(
         timed_out = True
         try:
             os.killpg(proc.pid, signal.SIGKILL)  # type: ignore[attr-defined]
-        except (ProcessLookupError, AttributeError):
+        except ProcessLookupError, AttributeError:
             try:
                 proc.kill()
             except ProcessLookupError:

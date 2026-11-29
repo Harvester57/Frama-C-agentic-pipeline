@@ -41,14 +41,14 @@
 # scripts/sandbox_exec.py (rlimits, env allowlist, timeout) with no filesystem
 # isolation inside the container.
 #
-# Sizing: by default the host broker (scripts/resources.py exec, needs a host python3 >= 3.10)
+# Sizing: by default the host broker (scripts/resources.py exec, needs a host python3 >= 3.14)
 # measures the machine on every call, takes a lease for the job class (inferred from the
 # command unless --class) and starts the container with --cpus/--memory/--pids-limit from that
 # lease, so concurrent containers never oversubscribe the node; when a gated lease releases and
 # no tickets are waiting, running elastic containers are grown via `<engine> update` (never
 # shrunk). --cpus/--memory/--pids-limit (or FRAMAC_CPUS/FRAMAC_MEMORY/FRAMAC_PIDS_LIMIT) request
 # a fixed grant, still registered with the broker. --no-broker or FRAMAC_BROKER=off (and, with a
-# warning, a missing host python3 >= 3.10) keep the legacy static sizing: per-container
+# warning, a missing host python3 >= 3.14) keep the legacy static sizing: per-container
 # FRAMAC_CPUS/FRAMAC_MEMORY/FRAMAC_PIDS_LIMIT.
 # Engine: --engine or FRAMAC_CONTAINER_ENGINE = docker | podman | auto (docker when usable).
 # SELinux (enforcing): pipeline-owned mounts get :z; the target mount needs
@@ -141,7 +141,7 @@ find_python() {
     local cand
     for cand in "${FRAMAC_PYTHON:-}" python3; do
         [[ -n "${cand}" ]] || continue
-        if have "${cand}" && "${cand}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+        if have "${cand}" && "${cand}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 14) else 1)' >/dev/null 2>&1; then
             PYTHON="${cand}"
             return 0
         fi
@@ -149,7 +149,7 @@ find_python() {
     return 1
 }
 if [[ ${NO_BROKER} -eq 0 ]] && ! find_python; then
-    echo "[framac-docker] WARNING: no host python3 >= 3.10 found; using static per-container limits (as with --no-broker)" >&2
+    echo "[framac-docker] WARNING: no host python3 >= 3.14 found; using static per-container limits (as with --no-broker)" >&2
     NO_BROKER=1
 fi
 if [[ ${NO_BROKER} -eq 1 ]]; then

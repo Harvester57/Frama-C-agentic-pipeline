@@ -1,8 +1,6 @@
 """wp_scheduler keeps what a merge result says beside `ok` (`merge_notes` on the task): the transient merge result
 is otherwise lost when the call returns, and with it what the merged contract no longer says."""
 
-from __future__ import annotations
-
 import pytest
 
 import wp_scheduler as S

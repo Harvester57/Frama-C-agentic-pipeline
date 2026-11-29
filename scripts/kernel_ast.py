@@ -20,8 +20,6 @@ CLI: `kernel_ast.py selftest` says whether the dump still compiles and loads aga
 A failure only degrades briefs, so nothing else would notice it after a Frama-C upgrade.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os

@@ -11,8 +11,6 @@ deliberate link-stub abort detection (both ASan and E-ACSL, C4/C5) and deliberat
 rejection (C6). Opt-in via `FRAMAC_DOCKER_TESTS=1`.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

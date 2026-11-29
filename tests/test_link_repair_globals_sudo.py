@@ -11,8 +11,6 @@ does not parse without the includes its own includers bring first (config.h, sys
   first (`unknown type name 'sudo_dso_public'`).
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

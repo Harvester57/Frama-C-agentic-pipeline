@@ -20,8 +20,6 @@ redirections to ``/dev/null`` / ``$null``, and here-strings passed as arguments 
 Exit 2 with the reason on stderr blocks the call and shows the reason to the agent; anything else is 0.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import sys

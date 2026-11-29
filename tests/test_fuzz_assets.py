@@ -1,7 +1,5 @@
 """Tests for scripts/fuzz_assets.py: the target's own fuzzers and corpora (discover, map, import, write)."""
 
-from __future__ import annotations
-
 import json
 import os
 import zipfile
@@ -221,7 +219,7 @@ def test_symlinks_are_never_followed(tmp_path, monkeypatch, capsys):
     try:
         os.symlink(outside / "secret", t / "seeds" / "link")
         os.symlink(outside, t / "fuzz_corpus", target_is_directory=True)
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("cannot create symlinks here")
     doc = _discover(tmp_path, t, capsys)
     assert doc["fuzzers"] == []  # outside/x_fuzzer.c is behind a symlink

@@ -1,7 +1,5 @@
 """Reactive `extern` prototype synthesis for exported functions not declared in any header."""
 
-from __future__ import annotations
-
 import json
 import re
 from pathlib import Path

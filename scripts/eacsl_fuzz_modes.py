@@ -1,7 +1,5 @@
 """CLI mode runners (build, judge, eacsl-fuzz, campaign, explore-campaign) and summary helpers."""
 
-from __future__ import annotations
-
 import sys
 import time
 from pathlib import Path
@@ -690,6 +688,7 @@ def _run_explore_campaign_mode(
         build = fuzz_build.build_module_binary(eff_sources, args.out_bin, **opts)
         build_s = max(0.0, time.monotonic() - build_t0)
         compile_rec = build["compile"]
+        assert compile_rec is not None
         engine_used = build["engine_used"]
         if compile_rec["returncode"] != 0 and args.engine == "auto":
             et0 = time.monotonic()
@@ -699,6 +698,7 @@ def _run_explore_campaign_mode(
             build_s += max(0.0, time.monotonic() - et0)
             if eb["compile"]["returncode"] == 0:
                 compile_rec = eb["compile"]
+                assert compile_rec is not None
                 engine_used = "eacsl"
                 dual_skipped_note = "sanitizer build failed"
         if compile_rec["returncode"] != 0:

@@ -10,8 +10,6 @@ Package H of docs/plans/metacsl-exploitation-plan.md:
 The ledger tests reuse the helpers of tests/test_metacsl_classes.py (a seeded one-file run).
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

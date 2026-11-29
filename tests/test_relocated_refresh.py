@@ -12,8 +12,6 @@ The security_props.json documents are generated from the recorded wrapper model
 to give the units their evidence are hand-built in the shape run_wp_function.py writes.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

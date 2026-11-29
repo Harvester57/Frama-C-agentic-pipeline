@@ -50,8 +50,6 @@ crash_found, a guardrail code_fault with a crash input, a new fuzz reproducer), 
 cited a refuting tool output (`refutation_basis: checked`); see tool_evidence_on_verified_candidate.
 """
 
-from __future__ import annotations
-
 # ruff: noqa: E402, F401
 import argparse
 import json
@@ -64,7 +62,6 @@ from fingerprint import make_fingerprint
 from framac_common import ArtifactError, RunLockTimeout, load_json_optional, load_json_strict
 from ledger_core import (
     _EVA_ASSUMPTION_PREFIXES,
-    _F,
     _KERNEL_RENAME_RE,
     ALLOWED_MANUAL_STATUSES,
     CALLGRAPH_FALLBACK,

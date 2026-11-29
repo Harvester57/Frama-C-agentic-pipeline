@@ -1,7 +1,5 @@
 """Build capture (plan step I2): recorded bear events, recipe, checkpoint, wrappers, and Docker-backed runs."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import re

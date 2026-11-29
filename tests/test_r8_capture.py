@@ -5,8 +5,6 @@ target code infer their resource class, the wrappers no longer chmod the scratch
 script module is first-party for Ruff.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import re
@@ -250,12 +248,12 @@ def test_wrappers_no_longer_chmod_the_scratch_volume():
 def test_both_images_create_the_scratch_directory_world_writable():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     stages = dockerfile_stages(text)
-    assert [s.name for s in stages] == ["framac-build", "framac-opam", "framac-analysis"]
-    # framac-opam only builds the switch the analysis image copies; no job runs in it.
-    for stage in (s for s in stages if s.name != "framac-opam"):
+    assert [s.name for s in stages] == ["framac-python", "framac-build", "framac-opam", "framac-analysis"]
+    # framac-python and framac-opam only build/provide artifacts copied into the runtime images; no job runs in them.
+    for stage in (s for s in stages if s.name not in {"framac-python", "framac-opam"}):
         assert "/framac-scratch" in dockerfile_command_args(stage.text, "mkdir", "-p"), stage.name
         assert "/framac-scratch" in dockerfile_command_args(stage.text, "chmod", "1777"), stage.name
-    # The two Debian bases stay aligned by pinned digests (decision D9).
+    # The Debian/Python/opam bases stay aligned by pinned digests (decision D9).
     assert _unpinned_bases(text) == []
     assert "pinned digests" in text
     # The image build runs only the model selftest; the canaries run in CI.
@@ -266,7 +264,7 @@ def _unpinned_bases(text: str) -> list[str]:
     """The base-image arguments of a Dockerfile that are not set, on a line of their own, to a full digest."""
     return [
         name
-        for name in ("OPAM_BASE", "DEBIAN_BASE")
+        for name in ("OPAM_BASE", "DEBIAN_BASE", "PYTHON_BASE")
         if len(re.findall(rf"^ARG {name}=\S+@sha256:[0-9a-f]{{64}}$", text, re.MULTILINE)) != 1
         or len(re.findall(rf"^\s*ARG\s+{name}=", text, re.MULTILINE)) != 1
     ]
@@ -292,6 +290,7 @@ def _image_script_runs(text: str) -> list[tuple[str, str]]:
 DOCKERFILE_SAMPLE = """\
 ARG OPAM_BASE=ocaml/opam:debian-13-ocaml-5.5@sha256:{digest}
 ARG DEBIAN_BASE=debian:trixie-slim@sha256:{digest}
+ARG PYTHON_BASE=python:3.14-slim-trixie@sha256:{digest}
 FROM ${{DEBIAN_BASE}} AS framac-build
 RUN apt-get install -y python3 \\
     # a comment inside a continued instruction

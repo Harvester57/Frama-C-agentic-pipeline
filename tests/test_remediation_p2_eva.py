@@ -1,7 +1,5 @@
 """Remediation P2 (docs/plans/archive/remediation-plan.md): M2, Eva tuning is never lost; M3, one alarm kind per property."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

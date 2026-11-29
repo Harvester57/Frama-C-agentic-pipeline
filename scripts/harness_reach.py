@@ -73,8 +73,6 @@ Exit code 0 when the gate passes, 1 when a module has an unexempted gap, 2 on
 usage/IO problems.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re
@@ -429,7 +427,7 @@ def _callees_from_clang(harness_path: Path, cppflags: str) -> set[str] | None:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=False)
         tree = json.loads(proc.stdout or "")
         return _callees_from_clang_ast(tree) if isinstance(tree, dict) else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except OSError, subprocess.TimeoutExpired, ValueError:
         return None
 
 
@@ -987,8 +985,8 @@ def run_check(
     tf_rows: dict[str, dict[str, Any]] = {}
     tf_credit_by_unit: dict[str, dict[str, list[str]]] = {}
     passing_tf_by_unit: dict[str, list[str]] = {}
+    by_name = _functions_by_name(dag) if v2 else {}
     if v2:
-        by_name = _functions_by_name(dag)
         for sidecar_path, sidecar, module, tf in sidecar_entries:
             if not tf:
                 continue
@@ -1567,7 +1565,7 @@ def _crashed_entry_points(
     report_path = Path(fuzz_dir) / f"{module}.json"
     try:
         fuzz_report = load_json_optional(report_path, None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return [], []
     if not isinstance(fuzz_report, dict):
         return [], []
@@ -1683,7 +1681,7 @@ def _load_module_sidecar(module: str, mm: ModuleMap, harnesses_dir: Path | None)
     if harnesses_dir is not None:
         try:
             loaded = load_json_optional(Path(harnesses_dir) / f"harness_{module}.json", None)
-        except (ArtifactError, OSError, ValueError):
+        except ArtifactError, OSError, ValueError:
             loaded = None
         if isinstance(loaded, dict):
             return loaded
@@ -1692,7 +1690,7 @@ def _load_module_sidecar(module: str, mm: ModuleMap, harnesses_dir: Path | None)
         return in_map
     try:
         fallback = load_json_optional(DEFAULT_HARNESS_DIR / f"harness_{module}.json", None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         fallback = None
     return fallback if isinstance(fallback, dict) else {}
 
@@ -2086,7 +2084,7 @@ def _input_count(coverage: dict[str, Any], key: str) -> int:
     inputs = coverage.get("inputs")
     try:
         return max(0, int((inputs or {}).get(key) or 0)) if isinstance(inputs, dict) else 0
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0
 
 
@@ -2106,7 +2104,7 @@ def partial_coverage_reason(coverage: dict[str, Any]) -> str | None:
 def _static_gaps_by_module(dag_path: Path) -> dict[str, set[str]]:
     try:
         static_doc = load_json_optional(dag_path.parent / "harness_reach.json", None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return {}
     if not isinstance(static_doc, dict) or not isinstance(static_doc.get("modules"), list):
         return {}
@@ -2141,7 +2139,7 @@ def run_dynamic(
     try:
         # R1: the model next to the DAG gives each unit's public header functions (`header_api`).
         model = load_json_optional(dag_path.parent / "phase0_model.json", None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         model = None
     if not isinstance(model, dict):
         model = None
@@ -2320,7 +2318,7 @@ def _restore_static_gate(
     try:
         report = run_check(dag_file, hdir, stale, run_dir=run_dir)
         dag = load_json_strict(dag_file)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return  # no DAG to check against: the failure stays until `reach-gate` runs
     report["modules"] = [r for r in report["modules"] if r.get("module") in stale]
     apply_dynamic(report, dynamic_path, hdir, run_dir, dag=dag if isinstance(dag, dict) else {})

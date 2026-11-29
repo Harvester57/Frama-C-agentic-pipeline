@@ -4,8 +4,6 @@ A handle type with a constructor and a destructor that no recorded chain covers 
 case: build the handle, call functions on it chosen by input bytes, release it.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

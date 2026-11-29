@@ -6,8 +6,6 @@ Every Frama-C wording, report row and dump record below was captured in framac-a
 2026-11-11 (Frama-C's `-report-csv`, `Printer.pp_vdecl`, scripts/kernel_ast_dump.ml).
 """
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

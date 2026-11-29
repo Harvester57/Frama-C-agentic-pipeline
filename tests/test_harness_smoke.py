@@ -1,7 +1,5 @@
 """Unit and mock-runner tests for P3 startup failure classification and standalone harness smoke gate."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

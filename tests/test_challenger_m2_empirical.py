@@ -9,8 +9,6 @@ Empirically challenges:
 4. `minischema.compile_pattern` in scripts/minischema.py
 """
 
-from __future__ import annotations
-
 import pytest
 
 import benchmark

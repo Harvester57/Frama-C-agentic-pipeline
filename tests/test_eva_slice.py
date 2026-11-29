@@ -1,7 +1,5 @@
 """Tests for run_eva_slice: missing spec repair hints, error summary, and address-flow soundness gate."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

@@ -4,8 +4,6 @@ candidate harness modules, the WP scheduler's per-unit sidecars and gates, the o
 resolution and the report's concurrency sentence.
 """
 
-from __future__ import annotations
-
 import json
 
 import pytest

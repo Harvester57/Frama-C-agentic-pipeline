@@ -5,8 +5,6 @@ campaign failed in five other functions; nothing turned them into candidates. mi
 never reached a header `static inline`, and only a hand-written driver showed its overflow.
 """
 
-from __future__ import annotations
-
 import hashlib
 import inspect
 import json

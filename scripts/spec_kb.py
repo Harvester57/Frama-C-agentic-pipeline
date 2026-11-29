@@ -30,8 +30,6 @@ Both mined stores are filled during the run: wp_scheduler.py `complete` calls
 `mine_after_complete` after every accepted result, and `mine_run` scores each agent once.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import os

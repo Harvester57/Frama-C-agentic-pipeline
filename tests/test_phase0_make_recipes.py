@@ -5,8 +5,6 @@ Phase 0 model) and `security-props` (the MetAcsl properties), which `seed` depen
 command is taken from the template and run, so a flag a script no longer accepts fails here.
 """
 
-from __future__ import annotations
-
 import json
 import shlex
 import subprocess

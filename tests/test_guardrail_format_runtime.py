@@ -12,8 +12,6 @@ applies to it. These tests hold that: the guardrail CLI path, an agent-scratch o
 and an image test that builds and replays a print_header-shaped fixture with and without the patch.
 """
 
-from __future__ import annotations
-
 import functools
 import json
 import os
@@ -21,6 +19,7 @@ import re
 import subprocess
 import uuid
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -96,6 +95,7 @@ def test_guardrail_build_in_agent_scratch_is_uncached_and_patched(guard_run_dir)
 
 def test_guardrail_falls_back_to_the_image_runtime_when_the_patch_does_not_compile(guard_run_dir):
     class PatchedRuntimeBreaks(_StageRecorder):
+        @override
         def __call__(self, cmd, **kwargs):
             if "-C" in cmd and "--e-acsl-share" in cmd:
                 self.calls.append(list(cmd))

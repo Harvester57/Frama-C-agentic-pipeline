@@ -24,8 +24,6 @@ The generator now:
     of the input, as a (pointer, length) pair is.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess

@@ -38,8 +38,6 @@ report when the prover completes.
 
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -597,9 +595,9 @@ def insert_seeds(
 # ---------------------------------------------------------------------------
 
 # (scratch copy, function, seed names) -> {"result": run_wp_function's dict, "log": str, "rows": report rows}
-WpRunner = Callable[[Path, str, list[str]], dict]
+type WpRunner = Callable[[Path, str, list[str]], dict]
 # (scratch copy, function) -> a guardrail verdict (run_eacsl_fuzz.run_guardrail_check), or a `compile_error`
-GuardRunner = Callable[[Path, str], dict]
+type GuardRunner = Callable[[Path, str], dict]
 
 
 def _kernel_error_line(result: dict, file_name: str) -> int | None:
@@ -703,7 +701,7 @@ def houdini(
 # ---------------------------------------------------------------------------
 
 # (scratch copy, function) -> run_wp_function's dict for every goal of the function
-FullWpRunner = Callable[[Path, str], dict]
+type FullWpRunner = Callable[[Path, str], dict]
 
 
 def _unproven_keys(result: dict) -> Counter[tuple[str, str]]:
@@ -1141,9 +1139,10 @@ def default_guard_runner(
         out_dir.mkdir(parents=True, exist_ok=True)
         compile_kwargs: dict = {}
         if deadline is not None:
+            bound_deadline = deadline
 
             def _bounded_runner(*args, **kwargs):
-                rem = deadline - time.monotonic()
+                rem = bound_deadline - time.monotonic()
                 if rem <= 0:
                     cmd = args[0] if args else kwargs.get("args", ["eacsl"])
                     raise subprocess.TimeoutExpired(cmd, timeout=0)

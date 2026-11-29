@@ -14,8 +14,6 @@ for the user, with the details under `blocked`:
 step, so a resumed run starts again at that step; the step clears the status when it succeeds.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import sys

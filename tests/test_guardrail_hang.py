@@ -1,7 +1,5 @@
 """A replayed input that hangs says nothing about the contract: libmodbus run-1, Phase 3, every guardrail from 09:10."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import subprocess

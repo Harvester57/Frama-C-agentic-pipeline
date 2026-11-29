@@ -26,8 +26,6 @@ each needed section must pass, with its harness and the DAG unchanged since the 
 --fuzzed (wp-queue passes the plan's) also require a row for each module they name.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -143,7 +141,7 @@ def derived_harness_digest(run_dir: Path, module: str, inputs: Iterable[Path]) -
         )
         changed = source.stat().st_mtime
         fresh = bool(paths) and all(p.stat().st_mtime > changed for p in paths)
-    except (OSError, StopIteration):
+    except OSError, StopIteration:
         fresh = False
     return current if fresh else HARNESS_DIGEST_UNKNOWN
 

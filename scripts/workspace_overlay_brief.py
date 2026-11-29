@@ -4,8 +4,6 @@ Agent scratch-overlay preparation and brief rendering (architect, prover,
 breaker, and crash verifier briefs plus contextual evidence sections).
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -89,7 +87,7 @@ def _earlier_refutations(run_dir: Path, agent_id: str, function: str | None, c_f
             continue
         try:
             budget = json.loads((scratch / prover_candidates.BUDGET_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         if not isinstance(budget, dict) or budget.get("function") != function:
             continue
@@ -276,7 +274,7 @@ def _call_sites(work_dir: Path, caller_file: str, caller: str, callee: str) -> l
     try:
         text = (work_dir / caller_file).read_text(encoding="utf-8", errors="replace")
         span = locate_function_span(text, caller, path=caller_file)
-    except (OSError, AcslError):
+    except OSError, AcslError:
         return []
     if span is None:
         return []

@@ -6,8 +6,6 @@ other in `conflicts_with`, and the rejected candidate is reopened once with a `s
 evidence source. A second rejection keeps the pair flagged; nothing picks a side.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

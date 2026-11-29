@@ -4,8 +4,6 @@ Frama-C's preprocessed output, and its wiring into every Frama-C parse and the E
 scripts/fc_cpp_wrapper_eacsl.py, the E-ACSL frontend's variant that also writes `<==>` as two implications.
 """
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 

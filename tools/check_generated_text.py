@@ -40,8 +40,6 @@ Known, justified hits live in ``tools/check_generated_text.allow``. Exit status:
 (2 in ``--hook`` mode, which Claude Code feeds back to the agent).
 """
 
-from __future__ import annotations
-
 import argparse
 import ast
 import fnmatch
@@ -271,7 +269,7 @@ def _python_string_values(tree: ast.AST) -> Iterable[tuple[int, bool, str]]:
 def _python_values(rel: str, text: str) -> list[Violation]:
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    except SyntaxError, ValueError:
         return []
     out: list[Violation] = []
     for first_line, multiline, value in _python_string_values(tree):
@@ -333,7 +331,7 @@ def is_test_module(path: Path) -> bool:
 def _test_constants(rel: str, path: Path, text: str, search_paths: Sequence[Path]) -> list[Violation]:
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    except SyntaxError, ValueError:
         return []
     own = _module_constants(tree)
     if not own:
@@ -354,7 +352,7 @@ def _test_constants(rel: str, path: Path, text: str, search_paths: Sequence[Path
             if target not in cache:
                 try:
                     cache[target] = _module_constants(ast.parse(target.read_text(encoding="utf-8", errors="replace")))
-                except (SyntaxError, ValueError, OSError):
+                except SyntaxError, ValueError, OSError:
                     cache[target] = {}
             for name in cache[target]:
                 imported.setdefault(name, (module, target))
@@ -515,7 +513,7 @@ def _recently_dirty(root: Path, horizon: float) -> list[Path]:
             check=True,
             timeout=20,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return []
     out: list[Path] = []
     for entry in proc.stdout.decode("utf-8", errors="replace").split("\0"):

@@ -1,7 +1,5 @@
 """Loop invariant seeds: candidates from loop facts, Houdini with WP, corpus filter, report and flag."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

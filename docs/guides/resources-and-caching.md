@@ -94,7 +94,7 @@ A bigger node finishes sooner with the same or more effort. `--max-time` stays a
 
 ### Host broker (`resources.py exec`)
 
-The wrappers ([`../../wrappers/framac-docker.sh`](../../wrappers/framac-docker.sh) / [`../../wrappers/framac-docker.ps1`](../../wrappers/framac-docker.ps1)) call [`../../scripts/resources.py`](../../scripts/resources.py) `exec` with the host's Python (3.10 or newer). For each container it:
+The wrappers ([`../../wrappers/framac-docker.sh`](../../wrappers/framac-docker.sh) / [`../../wrappers/framac-docker.ps1`](../../wrappers/framac-docker.ps1)) call [`../../scripts/resources.py`](../../scripts/resources.py) `exec` with the host's Python (3.14 or newer). For each container it:
 
 1. **Leases resources** from the host pool:
    - Requests are served by run: the run directory holding the fewest granted (gated) leases goes first, then first in, first out. A later request can jump ahead only when that doesn't delay the head of the queue.
@@ -186,7 +186,7 @@ An OOM in a tool always shows up in its report (`analysis_error`, `reason: oom_k
 
 ### Without the broker
 
-`--no-broker` (`-NoBroker`, or `FRAMAC_BROKER=off`) keeps static per-container sizing: one container with `--cpus`, `--memory` and `--pids-limit`. `FRAMAC_CPUS`, `FRAMAC_MEMORY` and `FRAMAC_PIDS_LIMIT` keep their per-container meaning. The wrapper falls back to this path, with a warning, when no Python 3.10 is found on the host (`FRAMAC_PYTHON` names a specific interpreter).
+`--no-broker` (`-NoBroker`, or `FRAMAC_BROKER=off`) keeps static per-container sizing: one container with `--cpus`, `--memory` and `--pids-limit`. `FRAMAC_CPUS`, `FRAMAC_MEMORY` and `FRAMAC_PIDS_LIMIT` keep their per-container meaning. The wrapper falls back to this path, with a warning, when no Python 3.14 is found on the host (`FRAMAC_PYTHON` names a specific interpreter).
 
 ---
 
@@ -207,7 +207,7 @@ An OOM in a tool always shows up in its report (`analysis_error`, `reason: oom_k
 | `FRAMAC_CACHE_RW` | `off` mounts the shared store read-only for every command, allowlisted trusted steps included | on |
 | `FRAMAC_CACHE_MAX` | Size cap for a cache store (bytes or size suffix such as `5G`) | min(20 GiB, 25 % of (free disk + the store's size)) |
 | `FRAMAC_CACHE_MODE`, `FRAMAC_SHARED_CACHE_DIR` | Set by the broker inside the container: how the shared store is mounted (`rw`, `ro`, or `off`), and its mount path (`/framac-cache`) | — |
-| `FRAMAC_PYTHON` | Host Python interpreter the wrappers use for the broker | first `python3` ≥ 3.10 (`py -3`, `python3`, `python` on Windows) |
+| `FRAMAC_PYTHON` | Host Python interpreter the wrappers use for the broker | first `python3` ≥ 3.14 (`py -3`, `python3`, `python` on Windows) |
 | `FRAMAC_RESOURCES_VERBOSE` | `1` prints every broker lease grant, not only those that waited in the queue | off |
 | `FRAMAC_ORPHAN_GRACE_S` | Seconds a container may keep running after its `exec` client died before a reaping pass kills it; `off` keeps such containers running | 60 |
 | `FRAMAC_SELINUX_TARGET` | `relabel` (`:z`) or `disable` (`label=disable`) for the read-only target mount on SELinux enforcing hosts | required there |

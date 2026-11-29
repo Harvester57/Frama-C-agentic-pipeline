@@ -1,7 +1,5 @@
 """Unit tests for pure-harness crash detection and E-ACSL libc caller attribution (W1-C)."""
 
-from __future__ import annotations
-
 import pytest
 
 import failure_identity as FI

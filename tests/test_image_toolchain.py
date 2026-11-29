@@ -38,6 +38,7 @@ def test_dockerfile_defines_the_build_and_analysis_images_with_the_analysis_imag
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     # Every FROM counts, named or not: a trailing unnamed stage would be the image a plain build produces.
     assert [(s.base, s.name) for s in dockerfile_stages(text)] == [
+        ("${PYTHON_BASE}", "framac-python"),
         ("${DEBIAN_BASE}", "framac-build"),
         ("${OPAM_BASE}", "framac-opam"),
         ("${DEBIAN_BASE}", "framac-analysis"),

@@ -1,7 +1,5 @@
 """Unit tests for W2-A: granular E-ACSL frontier ledger credit and pure-harness auto-rejection."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

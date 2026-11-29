@@ -5,8 +5,6 @@ QCBOR run-6, `IEEE754_SingleToDouble`: an implementation-defined narrowing on a 
 parent must re-check with the same flag, which is valid only with `--no-warn-unsigned` and declared lines.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

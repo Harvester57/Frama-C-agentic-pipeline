@@ -26,8 +26,6 @@ Two things are set by hand, because no recording of them exists: the result of t
 tests (an agent's output, written by test_wp_scheduler.Sim).
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil
@@ -681,6 +679,7 @@ def test_the_merge_and_the_ledger_agree_on_the_frame(run_dir, monkeypatch, fn, b
         assert frame_unit["status"] == "planned"
         last = frame_unit["evidence"][-1]
         assert last["result"] == problem[0] and last["discharging"] is False and problem[1] in last["summary"]
+        assert noted is not None
         assert noted == res["frame_state"] and noted["assigns_clause"] == report["frame_summary"]["assigns_clause"]
         assert noted["baseline_had_assigns"] is False
         item = {"function": fn, "task": f"prove:{SEAM_SRC_FRAME}#{fn}", "notes": S._merge_notes(res)}
@@ -858,6 +857,7 @@ def test_identity_counts_is_what_ingest_verifier_does_with_the_input(
         }
     rec = tvr._record(run_dir, cand, report_name, input_path, **changed)
     assert rec["reproducers"][0]["sha256"] == item["sha256"]
+    out = None
     try:
         out = tvr._ingest(run_dir, cand_fp, rec, [report_name], reason=reason)
     except L.LedgerError as exc:
@@ -870,6 +870,7 @@ def test_identity_counts_is_what_ingest_verifier_does_with_the_input(
         assert wanted in said, (item, said)
     else:
         # What the ledger records beside the verdict is what `identity` said of the input.
+        assert out is not None
         not_compared = out.get("reproducers_not_compared") or []
         assert (item["sha256"] in not_compared) is (item["outcome"] == "uncompared")
         finding = tvr._findings(run_dir)[found_fp]

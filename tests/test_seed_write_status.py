@@ -1,7 +1,5 @@
 """Seed and fuzz-asset writes record their outcome, and the fuzz report carries it as `seeds` (K1)."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

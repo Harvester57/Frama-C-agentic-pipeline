@@ -6,8 +6,6 @@ model-feature helper (phase0_model.model_features) instead of their own field sn
 recorded fixtures, no Docker.
 """
 
-from __future__ import annotations
-
 import copy
 import json
 import shutil

@@ -1,7 +1,5 @@
 """Agent result completion, contract negotiation lifecycle, and verifier/breaker handling for wp_scheduler."""
 
-from __future__ import annotations
-
 import re
 import subprocess
 import sys
@@ -413,7 +411,7 @@ def _merged_contract_text_for_task(task: dict, requests: list[dict]) -> tuple[st
                 piece = acsl_ast.function_contract_text(text, fn, is_header=is_h, path=rel)
                 if piece and piece not in parts:
                     parts.append(piece)
-        except (acsl_ast.AcslError, OSError, ValueError):
+        except acsl_ast.AcslError, OSError, ValueError:
             continue
     return "\n".join(parts), existing
 

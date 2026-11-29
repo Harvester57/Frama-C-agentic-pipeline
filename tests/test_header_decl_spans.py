@@ -5,8 +5,6 @@ later as a `static inline` definition (formal `pMe`). A prover contract may sit 
 both; Frama-C merges the two contracts. Every reader of a header function's contract must see both.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

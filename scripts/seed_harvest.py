@@ -67,8 +67,6 @@ the new inputs). The exit code is 1 when a module failed, but Make ignores it: s
 campaign. The campaign's report carries both statuses as its `seeds` field (`seeds_report_field`).
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -753,9 +751,9 @@ def trace_call(rec: dict[str, Any]) -> dict[str, Any]:
 def _header_index(tree: Path) -> list[Path]:
     skip = {".git", "CMakeFiles"}
     out: list[Path] = []
-    for root, dirs, files in os.walk(tree):
+    for root, dirs, files in tree.walk():
         dirs[:] = sorted(d for d in dirs if d not in skip)
-        out += [Path(root) / f for f in sorted(files) if f.endswith(".h")]
+        out += [root / f for f in sorted(files) if f.endswith(".h")]
     return out
 
 
@@ -1211,10 +1209,10 @@ def shared_library_dirs(capture: dict, tree: Path) -> list[str]:
     if dirs:
         return dirs
     skip = {".git", "CMakeFiles"}
-    for root, subdirs, files in os.walk(tree):
+    for root, subdirs, files in tree.walk():
         subdirs[:] = sorted(s for s in subdirs if s not in skip)
         if any(_SHARED_OBJECT_RE.search(f) for f in files):
-            dirs.append(str(Path(root)))
+            dirs.append(str(root))
     return dirs
 
 

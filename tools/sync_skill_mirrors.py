@@ -9,8 +9,6 @@ Windows checkout.
     python tools/sync_skill_mirrors.py --check    # exit 1 and list the differences (pre-commit, CI)
 """
 
-from __future__ import annotations
-
 import argparse
 import shutil
 import sys

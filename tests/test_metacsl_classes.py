@@ -8,8 +8,6 @@ sink whose property was kept.
 No Docker and no fixture file: the security_props.json and the reports are built here.
 """
 
-from __future__ import annotations
-
 import json
 import re
 from pathlib import Path

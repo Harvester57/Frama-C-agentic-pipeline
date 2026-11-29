@@ -1,8 +1,6 @@
 """Eva reports name the harness they stand for (`harness_digest`): run_eva_slice.py, the shard merge and
 eva_tuning.py finish. wp_scheduler.py refresh compares it with the current harness."""
 
-from __future__ import annotations
-
 import json
 import os
 from pathlib import Path

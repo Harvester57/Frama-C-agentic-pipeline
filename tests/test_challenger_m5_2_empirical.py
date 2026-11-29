@@ -3,8 +3,6 @@ Empirical stress tests for Milestone M5 (Patterns, Deduplication, Removals, and 
 Challenger 2 suite: adversarial stress-testing of E1 removals, Roman numeral footers, and downstream fixes.
 """
 
-from __future__ import annotations
-
 import re
 
 import pytest

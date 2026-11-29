@@ -6,9 +6,8 @@ Callers reach these functions as `fuzz_coverage.<name>` (D12), so a test patch o
 every caller. No module here imports run_eacsl_fuzz.
 """
 
-from __future__ import annotations
-
 import contextlib
+import itertools
 import json
 import os
 import posixpath
@@ -84,7 +83,9 @@ def replay_for_coverage(
     """
     seed = derive_seed(binary, module)
     pending = deque(
-        group[i : i + batch_size] for group in (inputs, last_inputs or []) for i in range(0, len(group), batch_size)
+        list(batch)
+        for group in (inputs, last_inputs or [])
+        for batch in itertools.batched(group, batch_size, strict=False)
     )
     deadline = time.monotonic() + max_time
     min_wall = 2 * int(per_input_timeout) + 10

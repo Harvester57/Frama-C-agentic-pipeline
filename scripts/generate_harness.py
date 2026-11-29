@@ -12,8 +12,6 @@ uses without including are auto-#included before it ("auto-prelude"); disable
 with --no-auto-prelude.
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import inspect
@@ -771,7 +769,7 @@ def target_fuzzer_max_input_size(out_dir: Path, src: str, fuzzer_id: str | None 
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         rows = data.get("fuzzers") if isinstance(data, dict) else None
         rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
@@ -952,7 +950,7 @@ def _preprocess_driver(driver: str, cppflags: str) -> str | None:
             timeout=_DRIVER_PREPROCESS_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     return proc.stdout if proc.returncode == 0 else None
 
@@ -2116,7 +2114,7 @@ def resolve_prelude_headers(
                 continue
             try:
                 trial = runner(cmd, capture_output=True, text=True, check=False, timeout=_PRELUDE_CLANG_TIMEOUT_S)
-            except (OSError, subprocess.SubprocessError):
+            except OSError, subprocess.SubprocessError:
                 harness_file.write_text(before_text, encoding="utf-8")
                 return None
             result["iterations"] += 1
@@ -2303,7 +2301,7 @@ def _merge_dag_module_cppflags(module_name: str, out_dir: Path, cppflags: str, u
             continue
         try:
             dag = json.loads(dag_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         dag = dag if isinstance(dag, dict) else {}
         mod_info = _dag_module_info(dag, module_name, unit)
@@ -2519,7 +2517,7 @@ def _merge_dag_module_ldflags(module_name: str, out_dir: Path, ldflags: str, uni
             continue
         try:
             dag = json.loads(dag_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         mod_info = _dag_module_info(dag if isinstance(dag, dict) else {}, module_name, unit)
         if not isinstance(mod_info, dict):
@@ -2546,7 +2544,7 @@ def _infer_harness_unit(
         if dag_path.is_file():
             try:
                 dag = json.loads(dag_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             idents = sorted({i for s in snippets if s for i in _HARNESS_IDENT_RE.findall(s)})
             return infer_unit(dag if isinstance(dag, dict) else None, module_name, idents, sources)
@@ -2686,7 +2684,7 @@ def _merge_dag_harness_sources(
             if isinstance(loaded, dict):
                 dag = loaded
                 break
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
     if not dag:
         return list(norm_sources)
@@ -3012,7 +3010,7 @@ def _trust_reachability(out_dir: Path, entry_fn: str, sources: list[str] | None 
             continue
         try:
             dag = json.loads(dag_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         functions = dag.get("functions") if isinstance(dag, dict) else None
         if not isinstance(functions, dict):
@@ -3499,7 +3497,7 @@ def _generate_module_harness(
                         break
                 if has_main_def:
                     break
-        except (OSError, ValueError):
+        except OSError, ValueError:
             pass
 
     if not has_main_def:
@@ -3568,7 +3566,7 @@ def _generate_module_harness(
     # repair cap would reset on every repair and the loop would never end.
     try:
         repair_attempts = max(0, int(previous.get("repair_attempts") or 0))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         repair_attempts = 0
     repair_history = previous.get("repair_history")
     repair_history = list(repair_history) if isinstance(repair_history, list) else []

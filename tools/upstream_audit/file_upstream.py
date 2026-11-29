@@ -24,8 +24,6 @@ because a duplicate cannot be removed. The branch of a merge request must alread
 (see make_branches.sh). The ledger (ledger.json, beside this file) maps NN to its numbers.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -152,8 +150,9 @@ def extract_sections(desc: str) -> tuple[dict[str, str], str, bool]:
         if not fence_char:
             hm = HEADING_RE.match(line)
             if hm and len(hm.group(1)) <= 3:
-                current = hm.group(2).strip().lower()
-                sections.setdefault(current, [])
+                heading = hm.group(2).strip().lower()
+                current = heading
+                sections.setdefault(heading, [])
                 continue
             prose.append(line)
 

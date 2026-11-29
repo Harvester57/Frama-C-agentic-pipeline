@@ -1,7 +1,5 @@
 """The merge re-check records whether a merged contract still gives what the one it replaced gave."""
 
-from __future__ import annotations
-
 import json
 import shutil
 from pathlib import Path

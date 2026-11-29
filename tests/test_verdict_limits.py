@@ -7,8 +7,6 @@ The real-tool cases run natively when `frama-c` is on PATH, or inside `framac-an
 when `FRAMAC_DOCKER_TESTS=1` is set on the host; otherwise they are skipped.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

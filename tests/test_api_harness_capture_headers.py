@@ -5,8 +5,6 @@ clusters fail: the harness declared only its first entry point and the compile p
 other case as `call to undeclared function`.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

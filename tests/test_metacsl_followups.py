@@ -8,8 +8,6 @@ Package F of docs/plans/metacsl-exploitation-plan.md, three follow-ups of the E-
    literal backslash-n.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import shutil

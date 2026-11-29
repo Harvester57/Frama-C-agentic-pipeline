@@ -6,8 +6,6 @@ CRLF scripts a Linux shell cannot run (scripts/line_endings.py): the scan, the e
 Fixtures are written as bytes here, never as CRLF files on disk in the repository.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 from pathlib import Path

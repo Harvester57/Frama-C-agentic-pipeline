@@ -8,12 +8,11 @@ header includes that one. The definition search reads only the `*.h` files direc
 directories, so it finds nothing; the extra include comes after the module header, so it is too late.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -154,6 +153,7 @@ def test_a_move_that_trades_the_identifier_for_another_error_is_undone(xml_tree:
     before = xml_tree["harness"].read_text(encoding="utf-8")
 
     class Trading(OrderClang):
+        @override
         def __call__(self, cmd, **kwargs):
             proc = super().__call__(cmd, **kwargs)
             if proc.returncode == 0:

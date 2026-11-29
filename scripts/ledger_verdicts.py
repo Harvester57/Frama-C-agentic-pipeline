@@ -1,7 +1,5 @@
 """Verifier verdict ingestion, manual transitions, reach gating, scaffolding, and summary queries."""
 
-from __future__ import annotations
-
 import copy
 import hashlib
 import json
@@ -389,7 +387,7 @@ def _other_failure_refusal(
 
 # A generic kind matches any kind at the same sink line (a prover's `rte` goal and a fuzz `mem_access`).
 SINK_KIND_WILDCARDS = ("rte", "assertion", "property")
-SinkKey = tuple[str, str, int, str]
+type SinkKey = tuple[str, str, int, str]
 
 
 def _sink_key(rec: dict, run_dir: Path | None = None) -> SinkKey | None:
@@ -557,7 +555,7 @@ def _merge_finding_record(existing: dict, incoming: dict) -> None:
 def _row_line(row: dict) -> int:
     try:
         return int(row.get("line") or 0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0
 
 

@@ -1,7 +1,5 @@
 """Tests for run_wp_function: vacuity classification, proven goals backstop, missing spec detection, message folding."""
 
-from __future__ import annotations
-
 import json
 import os
 import socket

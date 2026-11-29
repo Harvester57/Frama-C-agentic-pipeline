@@ -3,8 +3,6 @@ H3 of docs/plans/templates-and-stubs-improvement-plan.md: an input that reaches 
 LLVMFuzzerTestOneInput return -1, so libFuzzer keeps the corpus to inputs that reach the target.
 """
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 

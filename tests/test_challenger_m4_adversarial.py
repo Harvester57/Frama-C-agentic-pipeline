@@ -11,8 +11,6 @@ Empirical verification of:
 - B11: Clang AST callee extraction, recursive calls, function pointers, and token fallback (harness_reach.py)
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

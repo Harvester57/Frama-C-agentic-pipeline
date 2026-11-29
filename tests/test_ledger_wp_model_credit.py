@@ -4,8 +4,6 @@ ledger.py `ingest-wp` asks framac_common.wp_model_problem / wp_model_assumption 
 model (or the model of its triggered bitwise retry); generate_report.py counts the result.
 """
 
-from __future__ import annotations
-
 import pytest
 
 import ledger as L

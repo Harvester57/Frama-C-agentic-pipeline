@@ -5,8 +5,6 @@ the reasoning-only signal that never reopens, the verdict after a reopening, the
 A/B switch, the validator and the report.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

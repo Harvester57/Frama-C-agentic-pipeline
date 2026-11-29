@@ -17,8 +17,6 @@ The prose never changes a verdict, severity, blocker or coverage state: it only
 renders what the validated JSON says. Raw Eva/WP SARIF stays in workspace/reports/.
 """
 
-from __future__ import annotations
-
 import argparse
 import copy
 import json
@@ -842,7 +840,7 @@ def threat_model_coverage_lines(run_dir: Path | None = None, dynamic_doc: dict |
     if doc is None and run_dir is not None:
         try:
             doc = load_json_optional(Path(run_dir) / "workspace/reports/harness_reach_dynamic.json", None)
-        except (ArtifactError, OSError, ValueError):
+        except ArtifactError, OSError, ValueError:
             return []
     rows = doc.get("modules") if isinstance(doc, dict) else None
     if not isinstance(rows, dict):
@@ -1010,7 +1008,7 @@ def header_api_lines(run_dir: Path) -> list[str]:
     """
     try:
         doc = load_json_optional(Path(run_dir) / "workspace/reports/harness_reach_dynamic.json", None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return []
     rows = doc.get("modules") if isinstance(doc, dict) else None
     if not isinstance(rows, dict):
@@ -1048,9 +1046,11 @@ def const_union_rewrite_lines(run_dir: Path) -> list[str]:
     for path in sorted((Path(run_dir) / "workspace/build").glob("*.build.json")):
         try:
             report = load_json_optional(path, None)
-        except (ArtifactError, OSError, ValueError):
+        except ArtifactError, OSError, ValueError:
             continue
-        comp = report.get("compile") if isinstance(report, dict) else None
+        if not isinstance(report, dict):
+            continue
+        comp = report.get("compile")
         if not isinstance(comp, dict):
             continue
         n = comp.get("const_union_rewrites")
@@ -1079,9 +1079,11 @@ def incomplete_alignof_lines(run_dir: Path) -> list[str]:
     for path in sorted((Path(run_dir) / "workspace/build").glob("*.build.json")):
         try:
             report = load_json_optional(path, None)
-        except (ArtifactError, OSError, ValueError):
+        except ArtifactError, OSError, ValueError:
             continue
-        comp = report.get("compile") if isinstance(report, dict) else None
+        if not isinstance(report, dict):
+            continue
+        comp = report.get("compile")
         if not isinstance(comp, dict) or comp.get("returncode") != 0 or comp.get("engine") != "eacsl":
             continue
         rec = comp.get("incomplete_alignof")
@@ -1125,7 +1127,7 @@ def load_fuzz_security_props(run_dir: Path) -> list[dict]:
                 continue  # the campaign's build is the one that was fuzzed
             try:
                 report = load_json_optional(path, None)
-            except (ArtifactError, OSError, ValueError):
+            except ArtifactError, OSError, ValueError:
                 report = None
             if not isinstance(report, dict):
                 report = {}  # unreadable: nothing to print, and a campaign report still hides the build's

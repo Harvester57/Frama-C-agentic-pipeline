@@ -89,8 +89,6 @@ callback, an indirect call); the image build runs it, so a kernel upgrade that b
 there.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -234,7 +232,7 @@ def model_features(model: dict | None) -> dict[str, bool]:
     parsed = [f for f in fns if f.get("source") != SOURCE_GCC]
     try:
         version = int(model.get("schema_version") or 1)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         version = 1
     current = version >= 2 and bool(fns)
     return {
@@ -761,7 +759,7 @@ def _format_parse_loss_warning(units: list[str], pw: dict[str, Any]) -> str:
 # Running tools
 # ---------------------------------------------------------------------------------------------------
 
-Runner = Callable[..., Any]
+type Runner = Callable[..., Any]
 
 
 def run_tool(

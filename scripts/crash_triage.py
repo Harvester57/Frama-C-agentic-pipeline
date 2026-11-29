@@ -8,8 +8,6 @@ All functions in this module are pure and side-effect free (no filesystem I/O, n
 of caller inputs).
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Callable
 from typing import Any

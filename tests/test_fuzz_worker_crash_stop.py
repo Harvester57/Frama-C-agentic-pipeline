@@ -2,8 +2,6 @@
 and effective worker-time budget accounting (`scripts/run_eacsl_fuzz.py`).
 """
 
-from __future__ import annotations
-
 import io
 import json
 import os

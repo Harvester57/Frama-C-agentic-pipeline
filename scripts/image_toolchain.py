@@ -11,8 +11,6 @@ analysis side (docs/plans/archive/phase0-implementation-plan.md, decision "Image
     image_toolchain.py compare A.json B.json  exit 1 unless the shared fields are equal
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

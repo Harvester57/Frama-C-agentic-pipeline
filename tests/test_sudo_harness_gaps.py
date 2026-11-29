@@ -13,8 +13,6 @@ above `config.h`, the target fuzzers' links).
    "has different initializer" (generate_harness.target_fuzzer_link_sources).
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess
@@ -397,7 +395,7 @@ def test_a_prelude_header_goes_before_the_include_that_needs_it_not_above_config
 
 def test_an_error_in_the_harness_itself_keeps_the_module_header_as_the_place(tmp_path):
     harness = tmp_path / "harness.c"
-    lines = SHG_LOGSRVD_HARNESS.splitlines()
+    lines: list[str] = list(SHG_LOGSRVD_HARNESS.splitlines())
     out = (
         f"In file included from {harness.as_posix()}:7:\n/src/logsrvd.h:3:5: error: unknown type name 'iolog_fd_t'\n"
         f"{harness.as_posix()}:9:5: error: unknown type name 'iolog_fd_t'\n"

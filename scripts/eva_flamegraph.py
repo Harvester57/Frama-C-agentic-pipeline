@@ -18,8 +18,6 @@ merged (2.5 GB, 7.1 M lines for QCBOR run-5's base run); every reader adds times
 line per distinct stack with the summed time loses nothing for any of them.
 """
 
-from __future__ import annotations
-
 import argparse
 import os
 import subprocess

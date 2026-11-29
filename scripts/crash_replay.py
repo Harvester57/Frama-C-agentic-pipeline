@@ -6,8 +6,6 @@ Moved out of run_eacsl_fuzz.py (D3). Callers reach these names as `crash_replay.
 test patch on this module applies to every caller (D12).
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -430,7 +428,7 @@ def _candidate_engine(cand: dict) -> str:
     for rel in cand.get("tool_outputs") or []:
         try:
             data = json.loads(Path(rel).read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             continue
         engine = data.get("engine_used") if isinstance(data, dict) else None
         if engine in ("eacsl", "sanitizers"):

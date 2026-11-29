@@ -21,8 +21,6 @@ Nothing here chooses a machine size: the wrappers lease CPUs and memory per cont
 replay seeds) stay the tools' own fixed values, and are recorded in the run file.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -34,7 +32,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -107,13 +105,13 @@ def _say(message: str) -> None:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def read_json(path: Path, default: Any = None) -> Any:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return default
 
 
@@ -212,7 +210,7 @@ def validate_manifest(manifest: dict, assets_dir: Path = ASSETS_DIR) -> list[str
             if "input_hex" in replay:
                 try:
                     rdata = bytes.fromhex(replay["input_hex"])
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     problems.append(f"{bid}: replay input_hex is not hexadecimal")
                 else:
                     if sha256_hex(rdata) != replay.get("input_sha256"):
@@ -2072,7 +2070,7 @@ def default_work_dir() -> Path:
 
 
 def new_run_id() -> str:
-    return datetime.now(timezone.utc).strftime("bench-%Y%m%dT%H%M%SZ")
+    return datetime.now(UTC).strftime("bench-%Y%m%dT%H%M%SZ")
 
 
 def build_run_file(

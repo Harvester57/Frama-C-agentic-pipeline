@@ -9,8 +9,6 @@ result: `pb_decode.c: agent modified content outside assigned function 'pb_relea
 name is now the function's declaration set in a source file, as every declaration already is in a header.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

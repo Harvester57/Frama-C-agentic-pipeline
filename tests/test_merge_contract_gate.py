@@ -10,8 +10,6 @@ tests/test_contract_clause_changes.py). The WP reports are built by run_wp_funct
 recorded output under tests/fixtures/wp_frame_clause/ (see tests/test_wp_frame_clause.py).
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil

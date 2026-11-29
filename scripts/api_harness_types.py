@@ -2,8 +2,6 @@
 Core constants, exceptions, data structures, and pure helpers for api_harness.
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -409,7 +407,7 @@ def param_size(rec: dict, index: int) -> int | None:
     if isinstance(sizes, dict):
         try:
             n = int(sizes.get("max") or 0)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
         return n if n > 0 else None
     return None
@@ -427,7 +425,7 @@ def _sentinel_sized(rec: dict, index: int) -> bool:
         return False
     try:
         lo, hi = int(sizes.get("min") or 0), int(sizes.get("max") or 0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     return 0 < lo < hi
 
@@ -984,4 +982,4 @@ _PROMOTED_WARNING = "-Werror,-Wincompatible-pointer-types-discards-qualifiers]"
 
 _ALIAS_DEFINE_RE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([A-Za-z_]\w*)[ \t]*$")
 
-HeaderAttempt = tuple[str | None, list[str], dict[str, Any], list[str]]
+type HeaderAttempt = tuple[str | None, list[str], dict[str, Any], list[str]]

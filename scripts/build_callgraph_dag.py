@@ -43,11 +43,8 @@ sibling sources), `entry_trust` (each function's `trust` holds it), `provable_fu
 `shell_unverifiable_functions` (each function's `verifiability`).
 """
 
-from __future__ import annotations
-
 import argparse
 import json
-import os
 import re
 import sys
 from collections import defaultdict
@@ -212,11 +209,11 @@ _SKIPPED_WALK_DIRS = frozenset({"build", "CMakeFiles", "__pycache__"})
 def find_pipeline_output_dirs(target_dir: Path) -> list[str]:
     """Target-relative directories that hold pipeline output (a run directory copied into the target)."""
     found: list[str] = []
-    for root, dirs, _ in os.walk(target_dir):
+    for root, dirs, _ in target_dir.walk():
         kept: list[str] = []
         for d in dirs:
-            if is_pipeline_output_dir(Path(root) / d):
-                found.append((Path(root) / d).relative_to(target_dir).as_posix())
+            if is_pipeline_output_dir(root / d):
+                found.append((root / d).relative_to(target_dir).as_posix())
             elif not d.startswith(".") and d not in _SKIPPED_WALK_DIRS:
                 kept.append(d)
         dirs[:] = kept
@@ -454,7 +451,7 @@ class SourceLines:
             try:
                 path = self.root / rel
                 self._lines[rel] = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 self._lines[rel] = None
         lines = self._lines[rel]
         if lines is None:

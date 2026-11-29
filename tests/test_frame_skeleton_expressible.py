@@ -7,8 +7,6 @@ and `kernel_forms/` holds a small C file with one frame clause form per function
 Frama-C kernel of the analysis image (`clause_forms.log`).
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess

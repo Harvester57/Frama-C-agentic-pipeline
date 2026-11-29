@@ -3,8 +3,6 @@ Adversarial empirical stress-tests for Milestone M4 (Workstream R2).
 Author: challenger_m4_1
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

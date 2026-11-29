@@ -1,7 +1,5 @@
 """Phase 2 Eva and Phase 3 WP report ingestion, taint/code checks, carry, and related links."""
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

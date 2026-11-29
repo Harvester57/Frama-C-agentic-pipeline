@@ -1,7 +1,5 @@
 """Tests for generate_harness.py CLI --record-repair standalone and combined with regeneration."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

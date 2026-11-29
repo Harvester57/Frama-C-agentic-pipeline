@@ -1,7 +1,5 @@
 """Call-graph synchronisation, dependency DAG, contract-first speculative dispatch, and readiness for wp_scheduler."""
 
-from __future__ import annotations
-
 import re
 import sys
 from collections import defaultdict

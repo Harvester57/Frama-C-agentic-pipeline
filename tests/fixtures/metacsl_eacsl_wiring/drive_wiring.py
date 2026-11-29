@@ -11,8 +11,6 @@ templates without this package's change. MAKEFILE is the generated makefile's ru
 Every step has a timeout; the campaigns stop at their first crash, on a corpus that holds one input.
 """
 
-from __future__ import annotations
-
 import difflib
 import json
 import os
@@ -59,7 +57,7 @@ def tool(args: list[str], *, cwd: str | None = None, timeout: int = BUILD_TIMEOU
         rc, err = 124, "timeout"
     try:
         report = json.loads(out_json.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         report = None
     return {
         "rc": rc,

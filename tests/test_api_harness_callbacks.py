@@ -5,8 +5,6 @@ headers' own typedefs, instead of NULL; an input byte array whose call sites pas
 length is zero-terminated.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil
@@ -300,6 +298,10 @@ def test_generated_case_with_stub_and_terminator_runs_clean_under_asan(tmp_path)
         proc = _docker(tmp_path, script)
         stdout = proc.stdout
         assert "good=" in stdout, proc.stdout[-2000:] + proc.stderr[-2000:]
-    results = dict(line.split("=") for line in stdout.split() if "=" in line)
+    results: dict[str, str] = {}
+    for line in stdout.split():
+        if "=" in line:
+            key, value = line.split("=")
+            results[key] = value
     assert results["good"] == "0", stdout
     assert results["null"] != "0" and results["unterm"] != "0", stdout

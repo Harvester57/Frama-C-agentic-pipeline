@@ -10,8 +10,6 @@ functions. The verdict records are written here: these tests are about which rep
 count, not about the verdicts those runs reached.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import shutil

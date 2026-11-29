@@ -1,7 +1,5 @@
 """Parsing of E-ACSL, ASan, UBSan runtime failures and their fingerprints."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import re
@@ -668,7 +666,7 @@ def _meta_sidecar(meta_file: str, binary: str | Path | None = None) -> dict:
         return cached[1]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         data = {}
     if not isinstance(data, dict):
         data = {}

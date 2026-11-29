@@ -7,8 +7,6 @@ nettle's root getopt.c is a wrapper: `#include "lib/getopt.c"` unless glibc alre
 getopt's functions to lib/getopt.c; the glibc build compiles getopt.c to an empty object.
 """
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

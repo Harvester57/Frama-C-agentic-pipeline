@@ -1,7 +1,5 @@
 """Unit tests for multi-segment trace harvesting in scripts/seed_harvest.py (W1-B)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

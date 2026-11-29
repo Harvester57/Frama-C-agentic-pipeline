@@ -29,8 +29,6 @@ inject shell commands nor load compiler plug-ins into the trusted builds. `run` 
 before each make invocation, so tuning and harness repairs apply without a separate `gen`.
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import hashlib
@@ -819,7 +817,7 @@ def _plan_module(plan: Plan, name: str, dag_mod: dict) -> ModulePlan:
     if capture_file.is_file():
         try:
             capture = json.loads(capture_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             capture = None
     has_main_def = False
     for src in all_slice_sources:
@@ -917,7 +915,7 @@ def eva_security_props(run_dir: Path | str = ".") -> tuple[str, str] | None:
         return None
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     if not isinstance(doc, dict) or "eva" not in meta_engines(doc):
         return None
@@ -950,7 +948,7 @@ def fuzz_security_props(run_dir: Path | str = ".") -> str | None:
         return None
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     if not isinstance(doc, dict) or "eacsl" not in meta_engines(doc):
         return None
@@ -1824,7 +1822,7 @@ _MAKE_FAILED_RE = re.compile(r"^\S*make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*?:\d+: )?
 _MAKE_NOT_REMADE_RE = re.compile(r"Target '(?P<target>[^']+)' not remade because of errors")
 
 # (cmd, cwd, line_sink) -> returncode
-MakeRunner = Callable[[list[str], Path, Callable[[str], None]], int]
+type MakeRunner = Callable[[list[str], Path, Callable[[str], None]], int]
 
 
 def _split_module_target(target: str) -> tuple[str, str] | None:
@@ -2021,7 +2019,7 @@ def _report_brief(path: Path) -> dict:
     else:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except OSError, UnicodeDecodeError, json.JSONDecodeError:
             return {"report_status": "unreadable"}
     if not isinstance(data, dict):
         return {}
@@ -2289,7 +2287,7 @@ def run_targets(
 # ---------------------------------------------------------------------------
 
 # (script name, args) -> (returncode, combined output); runs from the run directory.
-ScriptRunner = Callable[[str, list[str]], tuple[int, str]]
+type ScriptRunner = Callable[[str, list[str]], tuple[int, str]]
 
 
 def _script_runner(run_dir: Path) -> ScriptRunner:
@@ -2311,7 +2309,7 @@ def _script_runner(run_dir: Path) -> ScriptRunner:
 def _json_or_tail(text: str) -> Any:
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, TypeError):
+    except json.JSONDecodeError, TypeError:
         return {"output_tail": (text or "")[-2000:]}
 
 
@@ -2616,7 +2614,7 @@ def _file_slugs(files: set[str]) -> dict[str, str]:
 
 
 # (cmd, log path relative to the run dir) -> returncode
-SweepRunner = Callable[[list[str], str], int]
+type SweepRunner = Callable[[list[str], str], int]
 
 
 def _sweep_runner(run_dir: Path) -> SweepRunner:

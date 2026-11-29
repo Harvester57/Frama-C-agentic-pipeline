@@ -1,7 +1,5 @@
 """Dynamic guardrail oracle, E-ACSL diagnostic hints, selftest, and security-properties reporting."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import math
@@ -858,7 +856,7 @@ def guardrail_crash_input(prefix_dir: Path, before: dict[str, tuple[int, str]], 
         raw = m.group("path").strip()
         try:
             same_dir = Path(raw).parent.resolve() == resolved_prefix
-        except (OSError, ValueError):
+        except OSError, ValueError:
             same_dir = False
         name = Path(raw).name
         if same_dir and name in after and name not in named:

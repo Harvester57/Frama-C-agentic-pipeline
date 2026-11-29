@@ -27,8 +27,6 @@ WP and Eva use fc_cpp_wrapper.py and read the source as written. A separate scri
 rewrite, these two included.
 """
 
-from __future__ import annotations
-
 import os
 import re
 import subprocess

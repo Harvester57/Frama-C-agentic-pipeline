@@ -3,8 +3,6 @@ Brief gaps: the stub author brief's wrapper invocation, the shared "How to run c
 prover brief's guardrail cases (outside_checked_functions, excluded_inputs, mutations_skipped, a pass on no real input).
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

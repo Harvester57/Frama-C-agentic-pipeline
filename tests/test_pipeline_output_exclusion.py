@@ -1,7 +1,5 @@
 """Phase 0 never treats pipeline run output kept inside a target as target source."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

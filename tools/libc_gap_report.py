@@ -34,8 +34,6 @@ searched for models; with several runs of one target, the newest model (`generat
 defaults to `$(frama-c -print-share-path)/libc`, `--host-include` to `/usr/include` when present.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -189,7 +187,7 @@ def scan_headers(roots: list[Path], label: str) -> tuple[dict[str, Declaration],
             rel = f"{label}:{header.relative_to(root).as_posix()}"
             try:
                 protos = parse_prototypes(header.read_text(encoding="utf-8", errors="replace"), path=str(header))
-            except (AcslError, OSError, IndexError):
+            except AcslError, OSError, IndexError:
                 skipped.append(rel)
                 continue
             for p in protos:
@@ -225,7 +223,7 @@ def newest_per_target(models: list[Path]) -> dict[str, tuple[Path, dict]]:
     for m in models:
         try:
             doc = json.loads(m.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         if not isinstance(doc, dict) or "externals" not in doc:
             continue
@@ -326,7 +324,7 @@ def default_libc_dir() -> Path | None:
         share = subprocess.run(
             ["frama-c", "-print-share-path"], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True
         ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     libc = Path(share) / "libc"
     return libc if libc.is_dir() else None

@@ -1,6 +1,6 @@
 ---
 name: python-patterns
-description: Python 3.10+ conventions, type annotations, stdlib-only design, atomic file I/O, locking, and Ruff/mypy standards for the Frama-C verification pipeline (`scripts/` and `tests/`).
+description: Python 3.14+ conventions, type annotations, stdlib-only design, atomic file I/O, locking, and Ruff/mypy standards for the Frama-C verification pipeline (`scripts/` and `tests/`).
 ---
 
 # Python Patterns (`frama-c` Pipeline)
@@ -9,7 +9,7 @@ Conventions and idioms enforced across `scripts/` and `tests/` in this repositor
 
 ## 1. Runtime & Dependency Rules
 
-- **Target version:** Python **3.10+** (`target-version = "py310"` in `pyproject.toml`).
+- **Target version:** Python **3.14+** (`target-version = "py314"` in `pyproject.toml`).
 - **Stdlib-only in `scripts/`:** All pipeline helper scripts under `scripts/` execute both on the host (for the resource broker) and inside the hardened pipeline containers without third-party PyPI dependencies. Use only the Python standard library (`pathlib`, `json`, `subprocess`, `hashlib`, `argparse`, `dataclasses`, `shlex`, `tempfile`, `os`, `sys`, `typing`).
   - Only `tools/extract_references.py` (a host-only PDF-to-Markdown maintainer utility) may optionally import `pymupdf` / `pypdf`.
   - Schema validation uses the stdlib-only validator in `scripts/minischema.py` (`validate(instance, schema)`).
@@ -24,7 +24,7 @@ Conventions and idioms enforced across `scripts/` and `tests/` in this repositor
   - Line length: `120` (`E501` ignored; formatted via `ruff format`).
   - Enabled lint rules: `select = ["E", "F", "I", "UP", "B"]`.
   - First-party modules in `scripts/` and `tests/` are listed in `[tool.ruff.lint.isort] known-first-party`. Whenever you add a new `.py` module under `scripts/`, add its stem to `known-first-party` in `pyproject.toml`.
-  - Mypy runs with `python_version = "3.10"`, `check_untyped_defs = true`, and `no_implicit_optional = true`.
+  - Mypy runs with `python_version = "3.14"`, `check_untyped_defs = true`, and `no_implicit_optional = true`.
 
 ```python
 from __future__ import annotations

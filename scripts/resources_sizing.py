@@ -1,7 +1,5 @@
 """Job budgets, class inference, resource history, and first-build estimation for resources.py."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import json
@@ -13,7 +11,7 @@ import shlex
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -702,7 +700,7 @@ def write_history(run_dir: Path | str, record: dict) -> Path | None:
     stored = _enrich_eva_record(run_p, record)
     d = run_p / HISTORY_DIR / str(cls)
     d.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     fname = f"{stamp}-{secrets.token_hex(4)}.json"
     path = d / fname
     _write_json(path, stored)
@@ -1076,7 +1074,7 @@ def _parse_ts(value: Any) -> float | None:
     except ValueError:
         return None
     if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+        stamp = stamp.replace(tzinfo=UTC)
     return stamp.timestamp()
 
 

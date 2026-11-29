@@ -38,8 +38,6 @@ Drives Frama-C WP + RTE deductive verification on a single C function (-wp-fct).
    annotation naming a non-target there is Tier-B unsound.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import posixpath

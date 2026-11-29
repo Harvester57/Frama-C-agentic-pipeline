@@ -12,8 +12,6 @@ tests/fixtures/wp_open_callback/: src/flush.c is the shape of UsefulOutBuf_Flush
 same with a stub named in `calls`, reports/callgraph_dag.json the DAG record run_wp_function.py reads.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

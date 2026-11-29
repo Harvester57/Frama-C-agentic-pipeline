@@ -6,8 +6,6 @@ predicate `\\initialized(&uOffset)`), in twenty functions of one link unit, all 
 no verifier saw another's verdict: 17 confirmed, 1 duplicate, 1 `other`, 1 `disproved_by_source`.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

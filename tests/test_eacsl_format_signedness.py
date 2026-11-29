@@ -14,12 +14,11 @@ copy reads a floating-point argument with its own type when it collects the argu
 a "%f" no longer gets the wrong slot ("attempt to access unallocated memory via directive 2").
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -166,6 +165,7 @@ def test_stage2_builds_the_runtime_from_the_patched_share(tmp_path, modern_gcc_w
 
 def test_patched_runtime_that_does_not_compile_falls_back_to_the_image_runtime(tmp_path, modern_gcc_with_share):
     class PatchedRuntimeBreaks(_StageRecorder):
+        @override
         def __call__(self, cmd, **kwargs):
             if "-C" in cmd and "--e-acsl-share" in cmd:
                 self.calls.append(list(cmd))

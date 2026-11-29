@@ -33,11 +33,9 @@ both set from its functions' tiers by scripts/tiers.py), else from its unit.
 is regenerated, `--api` included; an empty list means the sidecar's `sources`.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 DAG_PATH = Path("workspace/reports/callgraph_dag.json")
 HARNESS_DIR = Path("workspace/harnesses")
@@ -46,7 +44,7 @@ HARNESS_DIR = Path("workspace/harnesses")
 def _load(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
 
 
@@ -83,7 +81,7 @@ class ModuleMap:
         }
 
     @classmethod
-    def load(cls, run_dir: Path | str = ".") -> ModuleMap:
+    def load(cls, run_dir: Path | str = ".") -> Self:
         root = Path(run_dir)
         return cls(_load(root / DAG_PATH), load_sidecars(root / HARNESS_DIR))
 

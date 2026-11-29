@@ -11,8 +11,6 @@ include path; and the wrapper again, which drops pragmas Frama-C's parser reject
 Docker-backed tests: FRAMAC_DOCKER_TESTS=1.
 """
 
-from __future__ import annotations
-
 import re
 import subprocess
 from pathlib import Path

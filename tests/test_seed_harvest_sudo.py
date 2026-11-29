@@ -9,8 +9,6 @@ sudo run-1 seed recording: zero seeds, for two pipeline bugs in seed_harvest.py.
    tree's own shared libraries.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

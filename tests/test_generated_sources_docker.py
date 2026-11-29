@@ -12,8 +12,6 @@ that calls `gen_module_count`, with a DAG that places it in gen/modules.c, so li
 generated file (analysis image, no scratch volume, the target read-only).
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

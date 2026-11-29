@@ -1,7 +1,5 @@
 """Tests for non-const writable input buffers, (byte *, len *) pairs, and heap-size probers."""
 
-from __future__ import annotations
-
 import os
 import subprocess
 import sys

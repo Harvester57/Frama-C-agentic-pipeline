@@ -27,6 +27,12 @@ ARG FRAMAC_VERSION=34.0~beta
 ARG METACSL_VERSION=0.12~beta
 # Debian 13 (trixie): the build image, the opam stage's release and the analysis image's base.
 ARG DEBIAN_BASE=debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+# Python 3.14 on Debian 13 (trixie): Debian 13 apt ships 3.13; copied into /usr/local so `python3`
+# resolves to 3.14 while Debian system scripts using /usr/bin/python3 keep 3.13.
+ARG PYTHON_BASE=python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+
+# --- Python 3.14 stage: official Debian 13 (trixie) build copied into build & analysis images --------
+FROM ${PYTHON_BASE} AS framac-python
 
 # --- Build image: runs the target's own build and its tests ----------------------------------------
 FROM ${DEBIAN_BASE} AS framac-build
@@ -71,6 +77,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zlib1g-dev \
     zstd \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=framac-python /usr/local/bin/python* /usr/local/bin/
+COPY --from=framac-python /usr/local/lib/libpython3* /usr/local/lib/
+COPY --from=framac-python /usr/local/lib/python3.14 /usr/local/lib/python3.14
+RUN ldconfig \
+    && python3 -c "import sys; assert sys.version_info[:2] == (3, 14), sys.version"
 
 # Target packages (a derived image per target, framac-build:<repo>).
 ARG TARGET_APT_PACKAGES=""
@@ -161,6 +173,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && why3 config detect -C /home/opam/.why3.conf \
     && cp -f /home/opam/.why3.conf /root/.why3.conf \
     && chmod 644 /home/opam/.why3.conf /root/.why3.conf
+
+COPY --from=framac-python /usr/local/bin/python* /usr/local/bin/
+COPY --from=framac-python /usr/local/lib/libpython3* /usr/local/lib/
+COPY --from=framac-python /usr/local/lib/python3.14 /usr/local/lib/python3.14
+RUN ldconfig \
+    && python3 -c "import sys; assert sys.version_info[:2] == (3, 14), sys.version"
 
 # MetAcsl (program-wide ACSL properties, Layers 4-6) and the curated patch manifest come with the switch.
 RUN frama-c -plugins | grep -q MetAcsl \

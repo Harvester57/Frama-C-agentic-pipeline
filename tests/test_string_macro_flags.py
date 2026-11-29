@@ -9,8 +9,6 @@ assert at the consumers: the clang argv of the sanitizer build and the words the
 preprocessor through makes of the E-ACSL frontend flags.
 """
 
-from __future__ import annotations
-
 import json
 import shlex
 import subprocess

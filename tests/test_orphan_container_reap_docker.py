@@ -10,8 +10,6 @@ Opt-in, as it starts a container: FRAMAC_DOCKER_TESTS=1. It uses its own broker 
 and removes only the containers carrying that label.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import secrets

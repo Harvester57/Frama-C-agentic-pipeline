@@ -24,8 +24,6 @@ module's WP cppflags and extra sources, and the machdep; `cache.make_key` adds t
 the scripts/templates digest.
 """
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import json
@@ -68,11 +66,11 @@ _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 # merge_agent_overlay's signature (see workspace_overlay.py); injectable for tests.
-MergeFn = Callable[..., dict]
+type MergeFn = Callable[..., dict]
 # (report run-relative path) -> (ok, detail)
-IngestFn = Callable[[str], tuple[bool, str]]
+type IngestFn = Callable[[str], tuple[bool, str]]
 # (report, entry, key) -> credited coverage ids
-MarkFn = Callable[[str, str, str], list[str]]
+type MarkFn = Callable[[str, str, str], list[str]]
 
 
 def _slug(file: str, function: str) -> str:
@@ -82,7 +80,7 @@ def _slug(file: str, function: str) -> str:
 def _read(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return None
 
 

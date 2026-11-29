@@ -13,8 +13,6 @@ E-ACSL's captured output (tests/fixtures/eacsl_ignored, Frama-C 34.0~beta); the 
 them are written here in the shape the overlay writes.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 from pathlib import Path

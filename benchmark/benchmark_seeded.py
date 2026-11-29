@@ -65,8 +65,6 @@ Results: <work-dir>/results/<run-id>.{json,md} (work dir: --work-dir, else FRAMA
 Exit status of `run`: 0 when every bug is found and no decoy fired, 1 otherwise, 2 on a usage error.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re
@@ -75,7 +73,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -930,7 +928,7 @@ def run_seeded(
 ) -> dict:
     """Run the set; write and return the results document (<work-dir>/results/<run-id>.{json,md})."""
     work_dir = work_dir.resolve()
-    run_id = run_id or datetime.now(timezone.utc).strftime("seeded-%Y%m%dT%H%M%SZ")
+    run_id = run_id or datetime.now(UTC).strftime("seeded-%Y%m%dT%H%M%SZ")
     selected = projects_in(corpus, projects)
     out = work_dir / "results" / f"{run_id}.json"
     doc: dict[str, Any] = {
@@ -1011,7 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
             doc = rescore(args.results, work_dir, args.corpus)
             print(args.results.with_suffix(".md"))
         elif args.dry_run:
-            run_id = args.run_id or datetime.now(timezone.utc).strftime("seeded-%Y%m%dT%H%M%SZ")
+            run_id = args.run_id or datetime.now(UTC).strftime("seeded-%Y%m%dT%H%M%SZ")
             dry_run(projects_in(args.corpus, args.project), work_dir.resolve(), run_id, args.fuzz_budget)
             return 0
         else:

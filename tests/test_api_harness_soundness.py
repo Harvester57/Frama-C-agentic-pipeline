@@ -4,8 +4,6 @@ items A1-A5 and D1): no input byte in a pointer, contexts initialized first, no 
 enum, seeds that never carry a recorded pointer, and the compiler's reason for each dropped case.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

@@ -1,7 +1,5 @@
 """Contract tests for the stable resources.py API that the other pipeline scripts depend on."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import resources as R

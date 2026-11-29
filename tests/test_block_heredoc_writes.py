@@ -1,7 +1,5 @@
 """tools/block_heredoc_writes.py: the PreToolUse hook that refuses heredoc/here-string file writes."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

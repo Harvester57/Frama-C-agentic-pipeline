@@ -4,8 +4,6 @@ timeouts and the sanitizer environment, the artifact kinds, sha256 and seed deri
 collection. Imported by fuzz_build and run_eacsl_fuzz; it imports no module of those.
 """
 
-from __future__ import annotations
-
 import hashlib
 import os
 from pathlib import Path

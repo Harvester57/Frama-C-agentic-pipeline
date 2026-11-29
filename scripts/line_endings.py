@@ -27,8 +27,6 @@ inputs) into a hint naming them (`failure_hint()`).
     line_endings.py <dir>     # print the scan's summary as JSON (read-only)
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re

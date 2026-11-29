@@ -2,8 +2,6 @@
 PB-4/PB-5 source-side compat includes, declaring-header auto-detection, and
 call_expr arity validation against the definition."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

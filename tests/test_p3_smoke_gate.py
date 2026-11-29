@@ -1,7 +1,5 @@
 """Unit tests for P3 smoke gate enforcement in scripts/phase0_gates.py."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

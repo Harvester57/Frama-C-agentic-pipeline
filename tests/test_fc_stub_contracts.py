@@ -6,8 +6,6 @@ without a contract makes Eva assume default assigns and WP report `unsound_proof
 into a suite failure instead of something a run discovers.
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import dataclass
 from pathlib import Path

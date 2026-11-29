@@ -7,8 +7,6 @@ already assigned, round by hand with a `not dispatched:` note, which Tier 1 (`sp
 rejection. These tests replay that sequence against today's scheduler.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import spec_kb

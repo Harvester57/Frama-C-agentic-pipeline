@@ -1,11 +1,9 @@
 """O9: the E-ACSL-only rewrite of `static const union` declarations (scripts/fc_cpp_wrapper_eacsl.py)."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -201,10 +199,12 @@ CONST_UNION_NOTE = (
 class _ConstUnionEacslGcc(FakeEacslGcc):
     """Stage 1 reports `[fc-cpp]` rewrites on stderr, as the E-ACSL frontend's wrapper does."""
 
+    @override
     def __init__(self, stage1_errs: list[str], **kwargs):
         super().__init__(**kwargs)
         self.stage1_errs = list(stage1_errs)
 
+    @override
     def __call__(self, cmd, **kwargs):
         res = super().__call__(cmd, **kwargs)
         if cmd[0] != "clang" and "-n" in cmd:

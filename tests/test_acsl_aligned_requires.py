@@ -4,8 +4,6 @@ QCBOR run-6 (2026-11-15): the merged `UsefulOutBuf_Reset` contract carried `requ
 prints `\\aligned not yet implemented` and every caller's precondition goal stays Unknown (Degenerated).
 """
 
-from __future__ import annotations
-
 import pytest
 
 from acsl_ast import AcslError, find_unsound_acsl_keywords, splice_prover_changes, tokenize_c_acsl, verify_acsl_only

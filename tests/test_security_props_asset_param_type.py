@@ -8,8 +8,6 @@ and instances, and record them (`param_type`), while still guarding the function
 has the asset's type.
 """
 
-from __future__ import annotations
-
 import pytest
 
 import security_props as sp

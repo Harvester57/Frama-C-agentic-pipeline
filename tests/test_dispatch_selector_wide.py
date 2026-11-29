@@ -5,8 +5,6 @@ before. Every reader (run_eacsl_fuzz, harness_reach) and writer (seed_harvest, f
 selector uses its width.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os

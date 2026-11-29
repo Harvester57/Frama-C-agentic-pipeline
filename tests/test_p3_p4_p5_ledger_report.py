@@ -1,7 +1,5 @@
 """Unit tests for Wave 3-B: ledger P3/P4/P5 ingestion & supersession, artifact validation, and REPORT.md sections."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

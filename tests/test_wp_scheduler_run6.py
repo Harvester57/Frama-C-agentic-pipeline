@@ -1,7 +1,5 @@
 """Phase-3 scheduler fixes from the QCBOR run-6 review: breaker slots, stale repair evidence, contract-less callees."""
 
-from __future__ import annotations
-
 import os
 from pathlib import Path
 

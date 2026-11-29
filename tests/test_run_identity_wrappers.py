@@ -1,7 +1,5 @@
 """Run identity in the wrappers: repo key, run tag, container and volume labels, derived tags, atomic --new-run."""
 
-from __future__ import annotations
-
 import concurrent.futures
 import hashlib
 import json
@@ -157,9 +155,9 @@ def test_new_run_claims_the_directory_with_a_create_that_fails_when_it_exists():
 def test_both_images_create_the_cache_directory_world_writable():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     stages = dockerfile_stages(text)
-    assert [s.name for s in stages] == ["framac-build", "framac-opam", "framac-analysis"]
-    # framac-opam only builds the switch the analysis image copies; no job runs in it.
-    for stage in (s for s in stages if s.name != "framac-opam"):
+    assert [s.name for s in stages] == ["framac-python", "framac-build", "framac-opam", "framac-analysis"]
+    # framac-python and framac-opam only build/provide artifacts copied into the runtime images; no job runs in them.
+    for stage in (s for s in stages if s.name not in {"framac-python", "framac-opam"}):
         for command in (("mkdir", "-p"), ("chmod", "1777")):
             assert {"/framac-scratch", "/framac-cache"} <= dockerfile_command_args(stage.text, *command), stage.name
 

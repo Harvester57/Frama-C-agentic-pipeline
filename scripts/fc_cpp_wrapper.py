@@ -80,8 +80,6 @@ see `rewrite_iff_text`). Eva and WP read the annotations as written.
 FRAMAC_CPP_REWRITE=off runs the subcommand unchanged and without any rewrite.
 """
 
-from __future__ import annotations
-
 import bisect
 import os
 import re
@@ -127,7 +125,7 @@ _INT_LITERAL_RE = re.compile(r"\(*(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*
 _DIRECTIVE_RE = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
 _MARKER_RE = re.compile(r'^[ \t]*#[ \t]*(?:line[ \t]+)?(\d+)[ \t]+"((?:[^"\\\n]|\\.)*)"', re.MULTILINE)
 
-Segment = tuple[str, str]  # ("field", name) or ("index", expression)
+type Segment = tuple[str, str]  # ("field", name) or ("index", expression)
 
 
 def _call_span(text: str, start: int) -> tuple[int, str, str] | None:

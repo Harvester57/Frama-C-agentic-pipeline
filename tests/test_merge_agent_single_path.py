@@ -5,8 +5,6 @@ WP check with `-I.` only (the module's include paths were never used), would hav
 guardrail because no `--sources` were given, and its refusal printed only `status=...`.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

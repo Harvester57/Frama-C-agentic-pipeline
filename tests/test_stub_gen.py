@@ -1,7 +1,5 @@
 """The run's stub overlay, workspace/stubs (docs/plans/templates-and-stubs-improvement-plan.md S2): scripts/stub_gen.py."""
 
-from __future__ import annotations
-
 import json
 import shlex
 import subprocess

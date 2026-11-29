@@ -17,8 +17,6 @@ output and the `Status Report Summary`; the CSV keeps the header, the function's
 that a `void object` warning of the log names.
 """
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 from pathlib import Path

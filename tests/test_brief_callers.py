@@ -1,7 +1,5 @@
 """A prover's brief shows how the callers use its function (caller-sufficient contracts, step 3)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

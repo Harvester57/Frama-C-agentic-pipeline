@@ -1,7 +1,5 @@
 """Failure handling that must never read as a result: killed/timed-out tools, stale reports, half-done merges."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

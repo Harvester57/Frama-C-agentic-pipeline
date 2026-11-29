@@ -1,7 +1,5 @@
 """Per-function reading slices (scripts/function_slice.py): canned preprocessor output, real tools when present."""
 
-from __future__ import annotations
-
 import json
 import os
 import re

@@ -1,7 +1,5 @@
 """Tests for Eva tuning: the option allowlist, the guards, selection, combination and per-loop analysis."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

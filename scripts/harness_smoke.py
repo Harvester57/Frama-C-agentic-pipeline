@@ -23,11 +23,10 @@ before Phase 1 fuzzing:
 All target binary executions go through `scripts/sandbox_exec.py`.
 """
 
-from __future__ import annotations
-
 import argparse
 import collections
 import hashlib
+import itertools
 import json
 import re
 import shutil
@@ -721,11 +720,10 @@ def _run_dispatch_smoke_pass(
     batch_size: int,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, Any] | None]:
     results_by_case: dict[int, dict[str, Any]] = {}
-    queue: collections.deque[list[int]] = collections.deque()
     step = max(1, int(batch_size))
-    ordered = list(cases_to_run)
-    for start in range(0, len(ordered), step):
-        queue.append(ordered[start : start + step])
+    queue: collections.deque[list[int]] = collections.deque(
+        list(batch) for batch in itertools.batched(cases_to_run, step, strict=False)
+    )
 
     while queue:
         batch_cases = queue.popleft()
@@ -1169,7 +1167,7 @@ def _run_health_probe(
                 limits=Limits(cpu_seconds=wall * 2, ignore_sigpipe=True),
                 extra_env=env,
             )
-        except (SandboxUnavailable, OSError):
+        except SandboxUnavailable, OSError:
             pass
 
         if probe_out.is_file():
@@ -1177,7 +1175,7 @@ def _run_health_probe(
                 loaded = json.loads(probe_out.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     probe_data = loaded
-            except (OSError, json.JSONDecodeError):
+            except OSError, json.JSONDecodeError:
                 probe_data = None
     finally:
         shutil.rmtree(probe_cwd, ignore_errors=True)
@@ -1311,6 +1309,7 @@ def run_smoke(
             if not startup["ok"]:
                 return _finish("startup_error", startup, [], 1)
 
+            entry_map: dict[int, str] = {}
             if is_dispatch:
                 entry_map = _case_entry_map(sidecar)
                 exact_lengths = exact_slot_lengths(sidecar, width)

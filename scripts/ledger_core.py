@@ -1,7 +1,5 @@
 """Core ledger state, locking, schema validation, MetAcsl facts, and seeding for ledger.py."""
 
-from __future__ import annotations
-
 import contextlib
 import copy
 import functools
@@ -10,7 +8,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 import phase0_gates
 from failure_identity import (
@@ -87,18 +85,15 @@ class LedgerError(RuntimeError):
     pass
 
 
-_F = TypeVar("_F", bound=Callable)
-
-
-def ledger_locked(fn: _F) -> _F:
+def ledger_locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     """Run a read-modify-write ledger command under the run-wide `ledger` lock."""
 
     @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         with run_lock("ledger"):
             return fn(*args, **kwargs)
 
-    return wrapper  # type: ignore[return-value]
+    return wrapper
 
 
 def unit_id(file: str, function: str, cls: str) -> str:

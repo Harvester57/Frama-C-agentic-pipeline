@@ -1,7 +1,5 @@
 """Checks of stub contracts (docs/plans/templates-and-stubs-improvement-plan.md S3): scripts/stub_check.py."""
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

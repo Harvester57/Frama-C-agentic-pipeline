@@ -1,7 +1,5 @@
 """`--no-warn-unsigned` is limited to the lines a prover declares as deliberate wraps."""
 
-from __future__ import annotations
-
 import copy
 import json
 import shutil

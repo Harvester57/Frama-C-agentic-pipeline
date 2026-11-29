@@ -1,7 +1,5 @@
 """Maintenance and diagnostic commands (refresh, requeue*, status, baseline) for wp_scheduler."""
 
-from __future__ import annotations
-
 import contextlib
 import fnmatch
 import inspect
@@ -241,7 +239,8 @@ def _supersede_after_repair(state: dict, ctx: Ctx, module: str, out: dict[str, A
     ledger_results: dict[str, Any] = {}
     reloaded_needed = False
 
-    mod_candidates = list(dict.fromkeys([str(module), *(ctx.harness_modules(str(module)) or [])]))
+    raw_candidates: list[str] = [str(module), *(ctx.harness_modules(str(module)) or [])]
+    mod_candidates: list[str] = list(dict.fromkeys(raw_candidates))
     for mod_name in mod_candidates:
         new_digest = phase0_gates.harness_digest(run_dir, mod_name, ignore_exempt=True)
         if new_digest is None:

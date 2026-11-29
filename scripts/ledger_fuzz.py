@@ -1,7 +1,5 @@
 """Phase 1 fuzz and judge report ingestion, harness fault triage, and candidate superseding."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import os
@@ -102,7 +100,7 @@ def _fuzz_coverage_executions(module: str) -> tuple[dict[tuple[str, str], int] |
         return None, "no coverage report"
     try:
         cov = load_json_optional(path, None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return None, "coverage report unreadable"
     if not isinstance(cov, dict):
         return None, "coverage report unreadable"
@@ -323,7 +321,7 @@ def _smoke_quarantined_cases(module: str, report: dict) -> set[int]:
     if smoke_path.is_file():
         try:
             smoke_doc = load_json_optional(smoke_path, None)
-        except (ArtifactError, OSError, ValueError):
+        except ArtifactError, OSError, ValueError:
             smoke_doc = None
         if isinstance(smoke_doc, dict):
             for raw in smoke_doc.get("quarantined_cases") or []:
@@ -567,7 +565,7 @@ def _dispatch_reaching_cases(module: str, dag: dict | None) -> dict[tuple[str, s
         return {}
     try:
         sidecar = load_json_optional(sidecar_path, None)
-    except (ArtifactError, OSError, ValueError):
+    except ArtifactError, OSError, ValueError:
         return {}
     if not isinstance(sidecar, dict) or sidecar.get("entry_style") != "dispatch":
         return {}

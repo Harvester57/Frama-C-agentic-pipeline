@@ -6,8 +6,6 @@ Tests Eva parser, stub check, and loop annotation hardening:
 3. scripts/eva_loops.py: multi-line loop annotations with leading @, multiple clauses, comments, indentation, nested loops.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

@@ -7,8 +7,6 @@ The unit tests run the real build functions on a fake toolchain. The acceptance 
 tests/fixtures/metacsl_eacsl in the analysis image (FRAMAC_DOCKER_TESTS=1).
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil
@@ -862,6 +860,7 @@ def test_a_violated_property_is_named_in_the_failure_and_its_fingerprint(built_m
         built_meta, "backdoor", 9, "Assertion", "L4_auth_state_login/meta", r"\separated(state, &auth_ok)", WRITE_FRAMES
     )
     failure = failure_identity.parse_runtime_failure(text)
+    assert failure is not None
     assert failure == {
         "file": "src/prog.c",
         "line": 0,

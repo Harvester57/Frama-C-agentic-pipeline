@@ -10,8 +10,6 @@ report with `fingerprint_matches: true` held an input the ledger refuses, and on
 inputs it accepts.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

@@ -6,8 +6,6 @@ by the empty input before `parse_messagepack` was entered) came back `code_fault
 return `failed`. The parent's architect re-check had the same gap (no `--reach-functions`).
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

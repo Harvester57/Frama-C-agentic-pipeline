@@ -23,8 +23,6 @@ left it Never tried is "not here" and has no say. An obligation no shard reaches
 as the single run reports it. Any shard that did not complete makes the module's report incomplete.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import heapq

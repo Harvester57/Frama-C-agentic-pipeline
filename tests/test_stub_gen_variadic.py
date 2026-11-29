@@ -5,8 +5,6 @@ prints it after the Variadic plugin's translation, `ptrace(enum __ptrace_request
 *__va_params)`. The overlay must shadow <sys/ptrace.h> and redeclare `ptrace(enum __ptrace_request, ...)`.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

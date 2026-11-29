@@ -2,8 +2,6 @@
 type-keyword filtering in slice-function discovery and the undefined-reference
 link-probe repair driven by the DAG."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

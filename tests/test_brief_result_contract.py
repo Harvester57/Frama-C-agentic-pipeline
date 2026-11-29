@@ -1,7 +1,5 @@
 """What a brief tells an agent about its result.json agrees with schemas/agent-result.schema.json."""
 
-from __future__ import annotations
-
 import json
 import re
 from pathlib import Path

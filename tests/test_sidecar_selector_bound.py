@@ -8,8 +8,6 @@ the generator's: `api_harness.MAX_CASES` cases at most, so selectors up to `MAX_
 `DISPATCH_MAX_CASES` cases, which `validate_sidecar` checks against `dispatch_selector`.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

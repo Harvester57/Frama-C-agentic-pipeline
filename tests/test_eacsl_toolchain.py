@@ -1,13 +1,12 @@
 """Tests for the E-ACSL toolchain contract (round 3: run-4 E-ACSL lessons learned)."""
 
-from __future__ import annotations
-
 import json
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -880,6 +879,7 @@ def test_errno_shim_absent_or_failed(tmp_path, modern_cli):
     assert res["returncode"] == 0 and res["errno_shim"] is None
 
     class ShimFails(FakeEacslGcc):
+        @override
         def __call__(self, cmd, **kwargs):
             if cmd[0] == "clang" and "-c" in cmd:
                 self.calls.append(list(cmd))

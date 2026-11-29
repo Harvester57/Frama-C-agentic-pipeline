@@ -1,7 +1,5 @@
 """Tests for scripts/c_definitions.py: function definitions and #define macros found with the tokenizer."""
 
-from __future__ import annotations
-
 import pytest
 
 from c_definitions import extract_functions_from_code, extract_macro_definitions

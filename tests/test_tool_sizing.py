@@ -1,7 +1,5 @@
 """Hardware changes parallelism, never tool limits: WP, fuzz, guardrail/replay, Eva and parallel merge re-checks."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 import threading

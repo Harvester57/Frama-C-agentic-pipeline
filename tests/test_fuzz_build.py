@@ -2,8 +2,6 @@
 The build module (fuzz_build) and the helpers it shares with the other fuzz modules (fuzz_common), S3 (D3, D12, D13).
 """
 
-from __future__ import annotations
-
 import argparse
 import ast
 import json

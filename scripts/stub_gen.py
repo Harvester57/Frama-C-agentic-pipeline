@@ -53,8 +53,6 @@ frontend (eacsl_toolchain.build_eacsl_flag_sets), ahead of templates/fc_stubs.
 Exit status: 0 when the report was written, 1 when the model is missing or unreadable.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

@@ -3,8 +3,6 @@ Step I8: oversized link units split into clusters anchored on entry points (scri
 and the clusters as sub-modules for the module map, the reach gate and the seeded harness policy.
 """
 
-from __future__ import annotations
-
 import pytest
 
 import benchmark_seeded as BS

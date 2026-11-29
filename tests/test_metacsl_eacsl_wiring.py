@@ -8,13 +8,13 @@ acceptance test drives tests/fixtures/metacsl_eacsl through run_eacsl_fuzz.py in
 (tests/fixtures/metacsl_eacsl_wiring/drive_wiring.py, FRAMAC_DOCKER_TESTS=1) and ingests its reports here.
 """
 
-from __future__ import annotations
-
+import argparse
 import json
 import shutil
 import subprocess
 from pathlib import Path
 from subprocess import CompletedProcess
+from typing import override
 
 import pytest
 
@@ -81,6 +81,7 @@ def wiring_props(engines: list[str] | None = None, *, backdoor: bool = False) ->
 class CachingToolchain(FakeToolchain):
     """The fake toolchain, which also answers the dependency scan of a cached build (`-M`)."""
 
+    @override
     def __call__(self, cmd, **kwargs):
         cmd = [str(c) for c in cmd]
         if "-M" in cmd:
@@ -352,13 +353,21 @@ def test_engine_off_the_build_call_the_report_and_the_output_are_todays(run_dir,
     assert all(cmd == fake.stage1_cmds[0] for cmd in fake.stage1_cmds) and len(fake.stage1_cmds) == 5
 
     # The keyword reaches the build only when the option is given.
-    parser_args = type("Args", (), {})()
-    for name, value in (
-        ("engine", "auto"), ("selftest_json", None), ("machdep", "m"), ("cppflags", ""), ("ldflags", ""),
-        ("rte", "all"), ("functions", None), ("no_variadic_translation", False), ("warn_unsigned_downcast", False),
-        ("no_rte_initialized", False), ("no_libc_checks", False), ("dag", None), ("module", ""),
-    ):  # fmt: skip
-        setattr(parser_args, name, value)
+    parser_args = argparse.Namespace(
+        engine="auto",
+        selftest_json=None,
+        machdep="m",
+        cppflags="",
+        ldflags="",
+        rte="all",
+        functions=None,
+        no_variadic_translation=False,
+        warn_unsigned_downcast=False,
+        no_rte_initialized=False,
+        no_libc_checks=False,
+        dag=None,
+        module="",
+    )
     assert "security_props" not in R._build_options(parser_args)
     parser_args.security_props = None
     assert "security_props" not in R._build_options(parser_args)

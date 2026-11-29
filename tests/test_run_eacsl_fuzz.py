@@ -1,7 +1,5 @@
 """Tests for hardened regexes and parsers in scripts/run_eacsl_fuzz.py (Milestone M4)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

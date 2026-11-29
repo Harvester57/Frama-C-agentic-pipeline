@@ -14,8 +14,6 @@ Empirically challenges:
    - Compiler names with complex version triples and suffixes
 """
 
-from __future__ import annotations
-
 import sys
 import time
 from pathlib import Path

@@ -3,8 +3,6 @@ expansion, per-case `not_judged_by_case` accounting, `FRAMAC_JUDGE_FRONTIER=off`
 and `schemas/judge_report.schema.json` validation.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os

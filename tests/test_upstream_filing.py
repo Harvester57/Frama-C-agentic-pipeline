@@ -1,7 +1,5 @@
 """Validation tests for upstream Frama-C/MetAcsl bug reporting enforcement and the upstream-bug-report skill."""
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 from typing import Any

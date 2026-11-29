@@ -38,8 +38,6 @@ an untrusted path, so only the structure decides (Tier 3 is then scalar glue onl
 `tiers.source` says `structure`.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import sys

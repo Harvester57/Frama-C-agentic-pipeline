@@ -4,8 +4,6 @@ verdict rules on recorded WP outcomes, and (`integration`, needs Frama-C) the pr
 refinement, a weakening and a postcondition that follows from `assigns`.
 """
 
-from __future__ import annotations
-
 import dataclasses
 import json
 import re

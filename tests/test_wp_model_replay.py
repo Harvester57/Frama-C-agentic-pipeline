@@ -4,8 +4,6 @@ QCBOR run-6 post-run review: `infer_prover_wp_flags` replayed any reported model
 `[A-Za-z0-9_+,-]+` that was not `cast` (so `Hoare`, `Region`, `+nat`), and a proof under it merged.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

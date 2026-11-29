@@ -24,8 +24,6 @@ Rules that are easy to get wrong, and why they are here:
   - Fuzz campaigns are not seeded: what they find is reported, never scored.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import sys

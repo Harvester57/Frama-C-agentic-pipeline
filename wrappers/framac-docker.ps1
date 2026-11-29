@@ -17,7 +17,7 @@
     scripts/sandbox_exec.py (rlimits, environment allowlist, timeout); there is no filesystem isolation
     inside the container.
 
-    Sizing: by default the host broker (scripts/resources.py exec, needs a host Python >= 3.10 found as
+    Sizing: by default the host broker (scripts/resources.py exec, needs a host Python >= 3.14 found as
     py -3, python3 or python) measures the machine on every call, takes a lease for the job class (inferred
     from the command unless -Class) and starts the container with --cpus/--memory/--pids-limit from that
     lease, so concurrent containers never oversubscribe the machine; when a gated lease releases and no
@@ -198,7 +198,7 @@ function Write-Warn([string]$Message) {
     [Console]::Error.WriteLine("[framac-docker] WARNING: $Message")
 }
 
-# A host Python >= 3.10 for the broker: FRAMAC_PYTHON, py -3, python3, python. The version probe rejects the
+# A host Python >= 3.14 for the broker: FRAMAC_PYTHON, py -3, python3, python. The version probe rejects the
 # Microsoft Store "python" stub (it prints nothing and exits non-zero when given arguments).
 function Find-HostPython {
     $candidates = New-Object System.Collections.Generic.List[object]
@@ -223,7 +223,7 @@ function Find-HostPython {
         $major = 0
         $minor = 0
         if ($parts.Count -lt 2 -or -not [int]::TryParse($parts[0], [ref]$major) -or -not [int]::TryParse($parts[1], [ref]$minor)) { continue }
-        if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 10)) { return , (@($exe) + $pre) }
+        if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 14)) { return , (@($exe) + $pre) }
     }
     return $null
 }
@@ -283,7 +283,7 @@ $hostPython = $null
 if ($useBroker) {
     $hostPython = Find-HostPython
     if (-not $hostPython) {
-        Write-Warn "no host Python >= 3.10 found (tried FRAMAC_PYTHON, py -3, python3, python); using static per-container limits (as with -NoBroker)."
+        Write-Warn "no host Python >= 3.14 found (tried FRAMAC_PYTHON, py -3, python3, python); using static per-container limits (as with -NoBroker)."
         $useBroker = $false
     }
 }

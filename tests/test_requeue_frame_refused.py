@@ -1,7 +1,5 @@
 """`wp_scheduler.py requeue --frame-refused`: results the frame check refused by mistake merge again (libmodbus run-1)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

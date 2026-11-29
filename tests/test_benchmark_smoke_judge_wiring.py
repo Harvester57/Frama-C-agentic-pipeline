@@ -1,7 +1,5 @@
 """Unit tests for conditional `smoke` and `judge` stage wiring in benchmark.py and benchmark_seeded.py."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

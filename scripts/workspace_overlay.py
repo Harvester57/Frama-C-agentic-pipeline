@@ -18,12 +18,9 @@ Guarantees:
 6. `apply-in-place` is a host-side step run after the final report.
 """
 
-from __future__ import annotations
-
 import argparse
 import difflib
 import json
-import os
 import re
 import shutil
 import subprocess  # noqa: F401
@@ -212,9 +209,9 @@ def export_diff(overlay_dir: Path, out_patch: Path) -> dict:
     diff_chunks: list[str] = []
     modified_files: list[str] = []
 
-    for root, _, files in os.walk(work_dir):
+    for root, _, files in work_dir.walk():
         for fname in sorted(files):
-            work_file = Path(root) / fname
+            work_file = root / fname
             if work_file.suffix.lower() not in SOURCE_EXTS:
                 continue
             rel_path = work_file.relative_to(work_dir)
@@ -282,7 +279,7 @@ def _contracts_manifest(overlay_dir: Path, work_dir: Path, headers: list[str]) -
         try:
             source = (work_dir / rel_str).read_text(encoding="utf-8", errors="replace")
             spans = locate_all_prototype_spans(source, path=rel_str)
-        except (OSError, AcslError):
+        except OSError, AcslError:
             spans = []
         rows = []
         for span in spans:
@@ -314,9 +311,9 @@ def apply_in_place(overlay_dir: Path, target_dir: Path) -> dict:
 
     synced: list[str] = []
     skipped_generated: list[str] = []
-    for root, _, files in os.walk(work_dir):
+    for root, _, files in work_dir.walk():
         for fname in sorted(files):
-            work_file = Path(root) / fname
+            work_file = root / fname
             if work_file.suffix.lower() not in SOURCE_EXTS:
                 continue
             rel_path = work_file.relative_to(work_dir)

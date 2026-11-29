@@ -10,8 +10,6 @@ setup prefixes (and matching 0-arg teardowns) from recorded traces + the Phase 0
 without consuming fuzz bytes.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

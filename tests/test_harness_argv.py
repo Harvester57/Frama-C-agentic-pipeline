@@ -1,7 +1,5 @@
 """Tests for the `argv` harness entry style (CLI main(argc, argv)) in scripts/generate_harness.py."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

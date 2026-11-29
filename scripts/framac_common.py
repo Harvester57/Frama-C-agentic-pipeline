@@ -11,8 +11,6 @@ Shared helpers for the Frama-C pipeline scripts (stdlib only).
 - `run_lock()`: an exclusive lock on run-dir state shared by every container of a run.
 """
 
-from __future__ import annotations
-
 import contextlib
 import csv
 import json
@@ -26,7 +24,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -202,7 +200,7 @@ def is_env_off(name: str) -> bool:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def failure_reason(returncode: int | None, timed_out: bool) -> str:
@@ -923,7 +921,7 @@ def _ensure_lock_parent(parent: Path) -> None:
         try:
             parent.mkdir(parents=True, exist_ok=True)
             return
-        except (FileExistsError, PermissionError):
+        except FileExistsError, PermissionError:
             if time.monotonic() >= give_up:
                 raise
             time.sleep(0.01)

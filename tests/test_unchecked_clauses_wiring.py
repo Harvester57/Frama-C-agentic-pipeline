@@ -10,8 +10,6 @@ tests/fixtures/eacsl_ignored (analysis image, Frama-C 34.0~beta); `unb_requires.
 recorded there before it listed them.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 from pathlib import Path

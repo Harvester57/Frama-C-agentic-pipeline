@@ -1,9 +1,8 @@
 """E-ACSL judge replay, coverage-frontier selection, slow-mount staging, and cross-engine linking."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
+import itertools
 import os
 import re
 import shutil
@@ -1468,8 +1467,8 @@ def _maybe_expand_judge_tier2(state: _JudgeLoopState) -> None:
     state.grown_selected_count += len(pulled)
     state.selected_count += len(pulled)
     state.not_judged_cap = max(0, state.not_judged_cap - len(pulled))
-    for i in range(0, len(pulled), state.eff_batch):
-        state.pending.append(pulled[i : i + state.eff_batch])
+    for batch in itertools.batched(pulled, state.eff_batch, strict=False):
+        state.pending.append(list(batch))
 
 
 def _handle_judge_failure(
@@ -1805,7 +1804,7 @@ def run_judge(
         frontier_paths=set(selection["frontier_paths"]),
         tier2_pool=deque(selection["tier2_pool"]),
         not_judged_by_case=not_judged_by_case,
-        pending=deque(selected[i : i + eff_batch] for i in range(0, len(selected), eff_batch)),
+        pending=deque(list(batch) for batch in itertools.batched(selected, eff_batch, strict=False)),
         skipped_cases=set(smoke_skipped),
         tracker=CaseBlindingTracker(threshold=blinding_threshold),
         grown_selected_count=int(selection["grown_selected"]),

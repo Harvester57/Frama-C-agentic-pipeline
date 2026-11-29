@@ -3,8 +3,6 @@ Every run of a fuzz binary names an -artifact_prefix in a scratch it may write: 
 writes `crash-<sha1>` into the current directory, the run-dir root (QCBOR run-6, issue #15).
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

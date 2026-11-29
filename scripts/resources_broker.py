@@ -1,7 +1,5 @@
 """File locking, lease brokering, CPU pinning, and engine command builders for resources.py."""
 
-from __future__ import annotations
-
 import contextlib
 import errno
 import math

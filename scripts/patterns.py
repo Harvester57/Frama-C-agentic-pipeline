@@ -3,8 +3,6 @@
 Pure standard library only: ZERO internal pipeline imports.
 """
 
-from __future__ import annotations
-
 import posixpath
 import re
 

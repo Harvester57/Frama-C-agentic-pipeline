@@ -1,7 +1,5 @@
 """Tests for the Phase 0 harness reachability gate (scripts/harness_reach.py) and the `dispatch` entry style."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

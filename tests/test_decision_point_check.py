@@ -4,8 +4,6 @@ The builds and replays are mocked: the test decides which binary fails on which 
 else (patch parsing, the scratch copy, the report, ledger.py ingest-verifier, the reports) is real.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

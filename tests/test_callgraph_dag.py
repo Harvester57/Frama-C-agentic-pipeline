@@ -1,7 +1,5 @@
 """Tests for scripts/build_callgraph_dag.py: waves, and the per-function facts it derives from the model."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

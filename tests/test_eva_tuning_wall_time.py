@@ -4,8 +4,6 @@ stays a timeout (no less precise fallback), the timeout message names the limit 
 rung leases memory from its own measured peak.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

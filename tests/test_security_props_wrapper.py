@@ -10,8 +10,6 @@ model, recorded from the analysis image (`wrapper_model.json`). The Docker-backe
 model and run MetAcsl, WP and Eva on it.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

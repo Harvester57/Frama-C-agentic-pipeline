@@ -8,8 +8,6 @@ probe hid with `-w`, and gcc 14 refuses the call. The layout probe now reads eac
 the header writes it, and the compile probe makes that warning an error.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess

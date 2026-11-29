@@ -5,8 +5,6 @@ validation, structural splicing, declaration deduplication, rollback journaling,
 and convergence bisection.
 """
 
-from __future__ import annotations
-
 import difflib
 import json
 import sys
@@ -244,7 +242,7 @@ def _merge_agent_overlay_locked(
             curr_text = curr_file.read_text(encoding="utf-8")
             baseline_text = baseline_file.read_text(encoding="utf-8")
             backups[rel_str] = curr_file.read_bytes()
-        except (ScopeViolationError, OverlayMergeError, AcslError, ArtifactError):
+        except ScopeViolationError, OverlayMergeError, AcslError, ArtifactError:
             raise
         except UnicodeDecodeError as exc:
             raise OverlayMergeError(f"{rel_str}: file is not valid UTF-8: {exc}") from exc

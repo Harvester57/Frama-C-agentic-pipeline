@@ -5,8 +5,6 @@ test_dispatch_selector_wide.py). A harness generated before
 (sidecar without `dispatch_selector`) is still decoded modulo its case count by every decoder.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

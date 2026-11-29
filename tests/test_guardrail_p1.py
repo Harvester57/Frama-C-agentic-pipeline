@@ -1,7 +1,5 @@
 """H9: guardrail corpus sampling, reach on the batch merge path, and the untrusted-entry trust boundary."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

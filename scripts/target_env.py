@@ -33,8 +33,7 @@ The snapshot is found at FRAMAC_SNAPSHOT_DIR (tests and host runs), else at the 
 fixed mount point. Without a snapshot every helper is the identity.
 """
 
-from __future__ import annotations
-
+import itertools
 import json
 import os
 import posixpath
@@ -70,7 +69,7 @@ def snapshot_dir() -> Path | None:
 def _manifest(d: Path) -> dict:
     try:
         data = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -193,7 +192,7 @@ def install_generated_sources(overlay: Path, snapshot: Path | None = None) -> di
     meta_path = overlay / OVERLAY_META
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-    except (OSError, ValueError):
+    except OSError, ValueError:
         meta = {}
     meta = meta if isinstance(meta, dict) else {}
     if meta.get(GENERATED_SOURCES_KEY) != kept:
@@ -292,8 +291,7 @@ def with_include_flags(cppflags: str, *, nostdinc: bool = False) -> str:
             candidates += [_IDIRAFTER, sys_dir]
     present = idirafter_dirs(words)
     extra: list[str] = []
-    for i in range(0, len(candidates), 2):
-        directory = candidates[i + 1]
+    for _, directory in itertools.batched(candidates, 2, strict=True):
         if directory not in present:
             present.add(directory)
             extra += [_IDIRAFTER, directory]

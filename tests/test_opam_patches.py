@@ -1,7 +1,5 @@
 """Tests for the curated opam patch queue, cache fallback digest, and run-metadata provenance."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import re

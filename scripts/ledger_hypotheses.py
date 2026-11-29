@@ -1,7 +1,5 @@
 """Agent hypothesis, breaker crash, prover code-fault, boundary, and stub-contract ingestion."""
 
-from __future__ import annotations
-
 import json
 import re
 from pathlib import Path
@@ -488,7 +486,7 @@ def _read_scratch_json(aid: str, src_rel: str) -> Any:
         if p.is_symlink() or not p.is_file() or p.stat().st_size > _MAX_GUARDRAIL_REPORT_BYTES:
             return None
         return json.loads(p.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
 
 

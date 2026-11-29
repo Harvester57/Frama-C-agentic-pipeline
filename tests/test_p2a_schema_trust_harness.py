@@ -1,7 +1,5 @@
 """Tests for P2A deterministic --api upgrades (S1-S3, ownership/backend/TAILQ hygiene, corpus mapping)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

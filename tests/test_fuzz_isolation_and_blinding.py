@@ -8,8 +8,6 @@ Regression tests for:
   only cases whose confirmed standalone abort happens inside their deterministic setup prefix).
 """
 
-from __future__ import annotations
-
 import json
 import os
 from pathlib import Path

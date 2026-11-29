@@ -5,8 +5,6 @@ copies a field into the caller's buffer with no length check for the format `s` 
 the API harness never called it.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil

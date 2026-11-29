@@ -3,8 +3,6 @@
 Covers schemas/findings.schema.json, ledger.py (scaffold-verifier, ingest-verifier) and generate_report.py.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

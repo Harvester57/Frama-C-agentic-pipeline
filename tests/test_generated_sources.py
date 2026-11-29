@@ -14,8 +14,6 @@ exist (and names the Phase 0 step that should have kept it), and the build keeps
 failure. The Docker side is tests/test_generated_sources_docker.py.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

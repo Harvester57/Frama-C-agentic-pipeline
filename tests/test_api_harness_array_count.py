@@ -9,8 +9,6 @@ followed by a count-named integer now gets ARRAY_ELEMENTS valid elements and a c
 were, so selectors and seeds do not move. Byte (buffer, length) pairs are unchanged.
 """
 
-from __future__ import annotations
-
 import re
 from typing import Any
 

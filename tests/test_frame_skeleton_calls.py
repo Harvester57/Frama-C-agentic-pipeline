@@ -1,8 +1,6 @@
 """Frame skeleton and calls: `assigns \\nothing` only for a function that cannot write through a call
 (frame_skeleton.compute with the module verdict from function_facts.build_module_facts)."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

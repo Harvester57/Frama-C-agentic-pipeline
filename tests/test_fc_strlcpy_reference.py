@@ -11,8 +11,6 @@ The proof admits three facts the contracts do not state; `STRL_ADMITTED` pins th
 starts to claim more than it says shows up as a new admit or as an unproved goal.
 """
 
-from __future__ import annotations
-
 import re
 import shutil
 

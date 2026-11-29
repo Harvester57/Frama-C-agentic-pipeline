@@ -1,7 +1,5 @@
 """`validate_artifacts.py run-dir` refuses libFuzzer artifacts written into the run-dir root (run-6 #15)."""
 
-from __future__ import annotations
-
 import json
 
 import pytest

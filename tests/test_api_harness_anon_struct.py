@@ -9,8 +9,6 @@ struct of the same shape. A (length, pointer) field pair such as ngx_str_t's `{l
 like a (pointer, length) one, so the harness never hands the callee a length past its buffer.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re

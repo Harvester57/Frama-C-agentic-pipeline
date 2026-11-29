@@ -35,8 +35,6 @@ Comprehensive empirical challenge covering:
    - eva_options domain and identifier validation.
 """
 
-from __future__ import annotations
-
 import subprocess
 import sys
 from pathlib import Path

@@ -28,8 +28,6 @@ Exit code 0 when valid, 1 when errors were found, 2 on usage/IO problems.
 Validator success proves format and consistency only, not that a claim is true.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -73,7 +71,7 @@ def get_schema(name: str) -> dict:
     return _SCHEMAS[name]
 
 
-class Errors(list):
+class Errors(list[str]):
     def add(self, msg: str) -> None:
         if len(self) < MAX_ERRORS:
             self.append(msg)

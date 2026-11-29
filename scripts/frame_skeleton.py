@@ -46,8 +46,6 @@ module by function_facts); otherwise a function without direct writes gets no as
 status `partial`, and a note naming the calls that may write.
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Collection
 

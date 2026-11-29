@@ -28,8 +28,6 @@ The outputs are deterministic and carry the SHA-256 of their source PDF;
 generated Markdown file has lost its PDF (converting deletes such orphans).
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import re

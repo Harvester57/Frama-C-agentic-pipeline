@@ -88,8 +88,6 @@ identically. Builds outside agents/*/scratch are cached per run (scripts/cache.p
 namespace `eacsl-build`): an unchanged slice restores its binary instead of recompiling.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os  # noqa: F401
@@ -973,6 +971,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("minimize needs --binary, or --sources with --out-bin")
         prepared = None
         if args.binary is None:
+            assert args.out_bin is not None
             prepared = crash_replay.prepare_replay_binary(
                 args.module,
                 args.sources,
@@ -1028,7 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             loaded = json.loads(args.out_json.read_text(encoding="utf-8"))
             prior_report = loaded if isinstance(loaded, dict) else None
-        except (OSError, ValueError):
+        except OSError, ValueError:
             prior_report = None
     guard_build: dict | None = None
     try:
@@ -1043,6 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.mode == "build":
             res = _run_build_mode(args)
         elif args.mode == "coverage":
+            assert args.out_bin is not None
             res = fuzz_coverage.coverage_report(
                 args.module,
                 args.sources,
@@ -1065,6 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.mode == "replay":
             prepared = None
             if args.binary is None:
+                assert args.out_bin is not None
                 prepared = crash_replay.prepare_replay_binary(
                     args.module,
                     args.sources,
@@ -1086,6 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             # The guardrail checks one function's contract on a prover's copy: its build never loads
             # the run's MetAcsl properties (WP proves them for that function), like the selftest canary.
+            assert args.out_bin is not None
             use_cache = not getattr(args, "no_cache", False)
             comp = fuzz_build.compile_eacsl_binary(
                 args.sources,

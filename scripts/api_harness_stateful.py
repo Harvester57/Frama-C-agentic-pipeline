@@ -2,8 +2,6 @@
 Global setup, recorded sequence cases, handle lifecycle cases, and stateful prefix synthesis for api_harness.
 """
 
-from __future__ import annotations
-
 import math
 import struct
 from collections.abc import Collection, Mapping, Sequence
@@ -134,7 +132,8 @@ def _global_teardowns(
             continue
         cands = [td for td in td_freq if td != fn and (trans_writes.get(td, set()) & sw)]
         if cands:
-            out[fn] = min(cands, key=lambda td: (-len(trans_writes[td] & sw), -td_freq[td], td))
+            sw_set: set[str] = sw
+            out[fn] = min(cands, key=lambda td: (-len(trans_writes[td] & sw_set), -td_freq[td], td))
     return out
 
 

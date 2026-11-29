@@ -8,8 +8,6 @@ An enum is an integer type: the case declares the object through the header's ty
 layout probe reads from each declaration as written.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess

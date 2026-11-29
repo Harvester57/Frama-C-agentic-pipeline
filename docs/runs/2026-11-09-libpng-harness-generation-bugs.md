@@ -26,13 +26,37 @@ $T = "C:\Users\Florian\OneDrive\Documents\Dev\targets\libpng"
 
 ```python
 import json, subprocess, sys
-d = json.load(open('workspace/reports/callgraph_dag.json'))
-G = '/opt/framac-pipeline/scripts/generate_harness.py'
-for n in d.get('submodules', {}):               # 9 clusters of unit libpng18_a
-    run(['--module', n, '--api', '--header', 'workspace/work/png.h', '--max-size', '1500', '--out-dir', 'workspace/harnesses'])
-for n, m in d['modules'].items():               # 9 executables (libpng18_a is NOT in d['modules'] keys here;
-    run(['--module', n, '--sources'] + m['required_sources'] + ['--entry-fn', 'main', '--max-size', '1500',
-         '--cppflags=' + ' '.join(m['cppflags']), '--out-dir', 'workspace/harnesses'])
+
+d = json.load(open("workspace/reports/callgraph_dag.json"))
+G = "/opt/framac-pipeline/scripts/generate_harness.py"
+for n in d.get("submodules", {}):  # 9 clusters of unit libpng18_a
+    run(
+        [
+            "--module",
+            n,
+            "--api",
+            "--header",
+            "workspace/work/png.h",
+            "--max-size",
+            "1500",
+            "--out-dir",
+            "workspace/harnesses",
+        ]
+    )
+for n, m in d["modules"].items():  # 9 executables (libpng18_a is NOT in d['modules'] keys here;
+    run(
+        ["--module", n, "--sources"]
+        + m["required_sources"]
+        + [
+            "--entry-fn",
+            "main",
+            "--max-size",
+            "1500",
+            "--cppflags=" + " ".join(m["cppflags"]),
+            "--out-dir",
+            "workspace/harnesses",
+        ]
+    )
 ```
 
 Note: without `--header workspace/work/png.h` the `--api` clusters `pngwutil` and `pngset` fail with

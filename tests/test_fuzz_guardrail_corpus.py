@@ -1,7 +1,5 @@
 """Unit tests verifying that run_guardrail_check selects replay inputs before hashing corpus files."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

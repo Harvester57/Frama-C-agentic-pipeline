@@ -1,7 +1,5 @@
 """Phase-3 scheduler on synthetic runs: dependencies, gates, merges, negotiation and recovery (fake overlays)."""
 
-from __future__ import annotations
-
 import copy
 import hashlib
 import json

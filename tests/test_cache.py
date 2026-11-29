@@ -1,7 +1,5 @@
 """Per-run caches (scripts/cache.py): keys, atomic publish, restores, LRU gc, and the E-ACSL / Eva users."""
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess
@@ -9,6 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -541,6 +540,7 @@ def test_failed_build_is_not_cached(run, modern_cli):
     _module(run)
 
     class Broken(FakeToolchain):
+        @override
         def __call__(self, cmd, **kwargs):
             if "-M" in cmd:
                 return super().__call__(cmd, **kwargs)

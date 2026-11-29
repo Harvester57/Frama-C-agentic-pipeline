@@ -1,7 +1,5 @@
 """Machine, cgroup, filesystem, container engine, and pool probing for resources.py."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import json
@@ -15,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +108,7 @@ AGENT_DUTY = 2.0  # agents spend at least half their time in LLM inference
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _say(message: str) -> None:
@@ -137,7 +135,7 @@ def _join(root: Path, abs_path: str) -> Path:
 def _read_file(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError, ValueError):
+    except OSError, UnicodeDecodeError, ValueError:
         return None
 
 
@@ -186,7 +184,7 @@ def _load_json(path: Path, max_bytes: int = 1 << 20) -> Any:
         if path.stat().st_size > max_bytes:
             return None
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except OSError, ValueError, UnicodeDecodeError:
         return None
 
 
@@ -989,7 +987,7 @@ def container_running(engine: str, lease_id: str) -> bool | None:
             errors="replace",
             timeout=30,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if proc.returncode != 0:
         return None

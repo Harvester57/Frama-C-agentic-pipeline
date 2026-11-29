@@ -1,7 +1,5 @@
 """Tests for Wave 1 Track 2A: fuzz-only probe telemetry in harness template, api_harness, and fuzz_build."""
 
-from __future__ import annotations
-
 from pathlib import Path
 from typing import Any
 

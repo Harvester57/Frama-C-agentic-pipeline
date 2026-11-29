@@ -1,7 +1,5 @@
 """Remediation plan M1 (campaign auto-dictionary), M16 (guardrail crash_input), M18 (sidecar globals)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

@@ -1,7 +1,5 @@
 """Tests for scripts/proof_carry.py: the `proofs` cache namespace, publishing from wp-sweep and the wp-replay step."""
 
-from __future__ import annotations
-
 import json
 import shutil
 from pathlib import Path

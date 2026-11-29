@@ -1,7 +1,5 @@
 """Tests for M2 scripts/promote_artifact.py, scripts/ledger.py (ingest-verifier & hypotheses), and scripts/generate_harness.py."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

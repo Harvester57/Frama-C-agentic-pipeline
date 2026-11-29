@@ -4,8 +4,6 @@ image's `<elf.h>` and `<linux/audit.h>` (libc headers Frama-C's libc lacks) to t
 Frama-C parse in the analysis image reads those copies, before the image's own system directories.
 """
 
-from __future__ import annotations
-
 import json
 
 import pytest

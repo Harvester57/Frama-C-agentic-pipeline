@@ -2,8 +2,6 @@
 (completeness, C@All-style), implementation mutants (REJECT-style precision),
 run-dir driver, report section, and the prover/spec-limited classification."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

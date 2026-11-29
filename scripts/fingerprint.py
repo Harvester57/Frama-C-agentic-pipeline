@@ -15,8 +15,6 @@ Fingerprints never contain line numbers, input bytes, wave, agent or verdict,
 so the same root cause keeps the same identity across tools, states and runs.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

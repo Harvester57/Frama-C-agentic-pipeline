@@ -11,8 +11,6 @@ B. The Frama-C printer drops a forward tag declaration (`struct passwd;` in sudo
    an expression of type 'int (*)(..., struct passwd *)'" (eacsl_toolchain.rewrite_forward_tag_declarations).
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

@@ -13,8 +13,6 @@ Used by scripts/workspace_overlay.py to enforce Milestone 2 isolation guarantees
    different functions in the same file.
 """
 
-from __future__ import annotations
-
 import re
 from collections import Counter
 from collections.abc import Iterator, Mapping
@@ -493,7 +491,7 @@ def _check_unsound_acsl(tokens: list[Token], baseline_acsl_texts: set[str], path
         m_splice = _SPLICED_LINE_RE.search(tok.text)
         if m_splice:
             errors.append(
-                f"{path}:{tok.line + tok.text.count(chr(10), 0, m_splice.start())}: syntax hazard: a line of an ACSL "
+                f"{path}:{tok.line + tok.text.count('\n', 0, m_splice.start())}: syntax hazard: a line of an ACSL "
                 "annotation ends with a backslash (the preprocessor joins the next line to it: after a `//@` "
                 "annotation the C code that follows becomes part of the comment, and in a `//` comment inside an "
                 "annotation the next clause does); remove the backslash"
@@ -4841,7 +4839,7 @@ def function_trust_records(workspace: Path | str) -> dict:
     for path in (reports / "callgraph_dag.json", reports / "phase0_model.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         records = data.get("functions") if isinstance(data, dict) else None
         if isinstance(records, dict) and any(isinstance(r, dict) and "trust" in r for r in records.values()):

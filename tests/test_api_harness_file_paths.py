@@ -5,8 +5,6 @@ execution and nothing called `mpack_writer_destroy`: each run leaked a `FILE *`,
 LibFuzzer stopped with `Too many open files` (RLIMIT_NOFILE 1024 in scripts/sandbox_exec.py).
 """
 
-from __future__ import annotations
-
 from typing import Any
 
 import pytest

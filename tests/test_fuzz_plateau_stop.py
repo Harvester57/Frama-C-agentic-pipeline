@@ -7,8 +7,6 @@ Includes the verbatim shared-pass `telemetry.series` from QCBOR run-1
 external path dependency.
 """
 
-from __future__ import annotations
-
 import io
 import signal
 import subprocess

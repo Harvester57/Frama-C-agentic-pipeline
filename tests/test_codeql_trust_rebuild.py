@@ -7,8 +7,6 @@ run-dir` fails when the facts are in no trust mark (libmodbus run-1: `phase0_mod
 replaced by the recorded model.
 """
 
-from __future__ import annotations
-
 import copy
 import json
 import shutil

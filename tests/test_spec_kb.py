@@ -1,8 +1,6 @@
 """Specification knowledge base (scripts/spec_kb.py): seed build from the reference
 manuals, keyword retrieval, brief section, trajectory mining, repair hints, kill-switch."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

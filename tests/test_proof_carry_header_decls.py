@@ -1,7 +1,5 @@
 """Proof carry of a header function whose contract sits on its `static inline` definition (QCBOR run-6)."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

@@ -29,8 +29,6 @@ CLI (run from the run directory; each prints one JSON object):
   status       --agent-id ID    the best candidate and the history
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import difflib
@@ -146,7 +144,7 @@ def _load_budget(scratch: Path) -> dict | None:
             data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         return data if isinstance(data, dict) else None
     return None

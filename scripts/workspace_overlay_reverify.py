@@ -4,8 +4,6 @@ Parent WP re-verification, E-ACSL guardrail status/limits, contract refinement,
 frame and contract-change merge gates, trust-boundary checks, and function facts.
 """
 
-from __future__ import annotations
-
 import hashlib
 import inspect
 import json
@@ -247,7 +245,7 @@ def _supports_kwarg(func: Any, kwarg: str) -> bool:
     try:
         sig = inspect.signature(func)
         return kwarg in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return True
 
 
@@ -603,7 +601,7 @@ def _merged_contract(
         return None
     try:
         return contract_refinement.read_function_contract(work_dir / c_file, function, cppflags)
-    except (OSError, AcslError):
+    except OSError, AcslError:
         return None
 
 
@@ -642,7 +640,7 @@ def record_contract_refinement(
     wp_json = run_dir / _parent_wp_report_rel(agent_id, function)
     try:
         wp_report = json.loads(wp_json.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         wp_report = None
     if isinstance(wp_report, dict):
         wp_report["contract_refinement"] = res
@@ -731,7 +729,7 @@ def _record_batch_reach(run_dir: Path, overlay_dir: Path, item: dict, guard_repo
     wp_json = run_dir / _parent_wp_report_rel(item["agent_id"], item["function"])
     try:
         wp_report = json.loads(wp_json.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return
     if not isinstance(wp_report, dict) or not _apply_guard_limits(wp_report, item["function"], guard_report):
         return
@@ -810,7 +808,7 @@ def _merged_contract_acsl(shared_work: Path, rels: list[str], new_contents: dict
                 declaration_contract_text(decl, rel)
                 for decl in contract_declaration_spans(text, function, is_header=rel.endswith(".h"), path=rel)
             ]
-        except (AcslError, ValueError, OSError):  # UnicodeDecodeError is a ValueError
+        except AcslError, ValueError, OSError:  # UnicodeDecodeError is a ValueError
             if spliced is not None:
                 raise
             continue
@@ -892,7 +890,7 @@ def contract_change(shared_work: Path, rels: list[str], new_contents: dict[str, 
     for rel in rels:
         try:
             text = (shared_work / rel).read_text(encoding="utf-8")
-        except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        except OSError, ValueError:  # UnicodeDecodeError is a ValueError
             if rel in new_contents:
                 raise
             continue

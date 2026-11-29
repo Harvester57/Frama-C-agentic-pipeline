@@ -5,8 +5,6 @@ zone (128 MiB upstream), and a target that allocates an input-sized block aborts
 fix each such input became a `::unparsed_crash::` candidate that cost a Crash Verifier.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

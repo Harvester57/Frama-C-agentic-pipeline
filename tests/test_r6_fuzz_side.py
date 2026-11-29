@@ -1,7 +1,5 @@
 """Remediation step R6: coverage of snapshot headers, the replay fallback spec, the campaign gate."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

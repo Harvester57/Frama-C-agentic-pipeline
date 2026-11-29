@@ -18,8 +18,6 @@ inserted, and the report's paths are mapped back to the originals.
   precision and cost, so an annotated run is a tuning variant of the same analysis.
 """
 
-from __future__ import annotations
-
 import hashlib
 import os
 import re

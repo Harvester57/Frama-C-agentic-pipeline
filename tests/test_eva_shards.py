@@ -4,8 +4,6 @@ plan that never moves once recorded, and a merge that calls an obligation Valid 
 reaching it leaves it Unknown or Invalid.
 """
 
-from __future__ import annotations
-
 import copy
 import json
 import shutil

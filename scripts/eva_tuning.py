@@ -48,8 +48,6 @@ selection, loop trials and "no Unknown left" count the RTE rows only. The report
 rebuilt from the combined rows (run_eva_slice.summarize_runs).
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os

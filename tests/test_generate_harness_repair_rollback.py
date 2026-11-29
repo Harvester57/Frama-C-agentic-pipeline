@@ -4,8 +4,6 @@ whatever stage fails, the harness directory is byte for byte as before and no re
 Each test injects one failure through `main()` and compares the whole directory.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Callable
 from pathlib import Path

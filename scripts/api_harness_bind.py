@@ -2,8 +2,6 @@
 Argument binding and single/variadic dispatch case synthesis for api_harness.
 """
 
-from __future__ import annotations
-
 import json
 import re
 from collections.abc import Sequence

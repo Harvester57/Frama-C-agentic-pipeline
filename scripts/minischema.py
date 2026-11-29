@@ -11,8 +11,6 @@ Unknown keywords are rejected when loading a schema so that a typo in a contract
 cannot silently disable a check.
 """
 
-from __future__ import annotations
-
 import functools
 import json
 import re

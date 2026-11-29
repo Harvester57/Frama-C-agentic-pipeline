@@ -102,7 +102,7 @@ flowchart LR
   - Allocate at least **4 GiB of RAM** to the container engine VM (**8 GiB+ recommended** for parallel WP and fuzzing). Tools refuse to run below their single-worker memory floor (`1768 MiB` for WP, `3072 MiB` for LibFuzzer) rather than producing starved or flaky results.
 - **AI coding agent:** a harness that loads skills and can spawn subagents. Skills are mirrored for Claude Code (`.claude/skills/`) and for harnesses that read `.agents/skills/`, and recent runs were driven from opencode. Phases 0 and 3 need the agent. Phases 1 and 2 run through Make.
 - **Platform:** **x86_64 Linux containers only.** The host must be x86_64, and the target's build must produce x86_64 code. A host of another architecture, or a build with `-m32`, `-mx32` or a cross compiler, stops Phase 0 with `unsupported_architecture` and instructions (see [Troubleshooting](./docs/troubleshooting/phase0-build-and-model.md)). Other architectures are not supported yet.
-- **Host Python:** Python **3.10+** (stdlib only; used on the host by the resource broker and test suite).
+- **Host Python:** Python **3.14+** (stdlib only; used on the host by the resource broker and test suite).
 - **Target C Project:** a C99/C11 source tree that builds. Phase 0 runs the target's own build (make, CMake, Meson, Ninja, autotools) under `bear` in the build image, from a recipe you give or confirm: the build command, its Debian packages, and optionally the test command. A target that does not build stops Phase 0 with `needs_build_recipe` and a diagnostic (first error, missing headers, candidate packages) until the recipe is fixed.
 - **Threat model (recommended):** a structured `framac-threat-model` block in the target's `THREAT_MODEL.md` (input sources, trusted callers, secrets, auth gates, output sinks; [`./schemas/threat_model.schema.json`](./schemas/threat_model.schema.json)). Without it, trust follows the default rules and only Layer 3 properties are generated.
 
@@ -228,7 +228,7 @@ frama-c/
 │   ├── threat-model/           # Source-backed threat model for Phase 0's --threat-model
 │   ├── paper-assessment/       # Research papers to a ranked improvement plan
 │   └── python-patterns/, python-testing/   # Conventions for scripts/ and tests/
-├── scripts/                    # Stdlib-only Python 3.10+ pipeline scripts, the main ones by phase:
+├── scripts/                    # Stdlib-only Python 3.14+ pipeline scripts, the main ones by phase:
 │   │                           # Phase 0: build_capture, phase0_model, trust, codeql_trust, seed_harvest, fuzz_assets,
 │   │                           #   variadic_calls, build_callgraph_dag, tiers, unit_split, security_props, stub_gen,
 │   │                           #   stub_check, generate_harness, api_harness, harness_reach, phase0_gates
@@ -278,7 +278,7 @@ Building and running the pipeline also exposed defects in the tools it depends o
 
 ## Testing & Development
 
-All helper scripts in `scripts/` use the Python 3.10+ standard library only and run on both Windows and POSIX hosts. To run the test suite and static checks locally:
+All helper scripts in `scripts/` use the Python 3.14+ standard library only and run on both Windows and POSIX hosts. To run the test suite and static checks locally:
 
 ```powershell
 # Windows (PowerShell)

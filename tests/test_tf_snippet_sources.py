@@ -17,8 +17,6 @@ identifier 'LOCALEDIR'"). Three names did it:
   check_aliases.o, and fuzz_sudoers_ldif cvtsudoers' parse_ldif.o.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

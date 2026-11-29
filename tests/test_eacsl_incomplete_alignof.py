@@ -6,8 +6,6 @@ EVP_MD;`) and E-ACSL prints it as `_Alignof(T)`, which clang rejects on an incom
 pub/frama-c#2805). The build makes those checks vacuous and says so in its result (`incomplete_alignof`).
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

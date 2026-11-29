@@ -45,8 +45,6 @@ generation never works from stale call sites; run it by hand to look at the repo
 No call site is a status, never a failure: the function then stays in the sidecar's `api_skipped`.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os

@@ -12,9 +12,7 @@ recognizes these patterns. The pipeline ports them as `repair_hints` in the Eva 
 Upstream regexes (verbatim, for the port):
 
 ```python
-re_missing_spec = re.compile(
-    "Neither code nor (specification|[^ ]+ assigns clause) for function ([^,]+),"
-)
+re_missing_spec = re.compile("Neither code nor (specification|[^ ]+ assigns clause) for function ([^,]+),")
 re_recursive_call_start = re.compile("detected recursive call")
 re_recursive_call_stack_start = re.compile(r"^\s+stack:")
 re_recursive_call_stack_end = re.compile(r"^\[")

@@ -12,8 +12,6 @@ scenario.sh in the analysis image (Frama-C 34.0~beta), on probe.c, probe.h, viol
 of that directory. The two reports were captured before the fix.
 """
 
-from __future__ import annotations
-
 import functools
 import json
 import shutil

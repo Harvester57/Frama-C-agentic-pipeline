@@ -5,8 +5,6 @@ path/include/header resolution, link-unit module map helpers, ACSL-only checking
 and WP report lookup / wall-budget scaling.
 """
 
-from __future__ import annotations
-
 import base64
 import hashlib
 import json
@@ -18,7 +16,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -46,14 +44,12 @@ from framac_common import (  # noqa: E402
 )
 from module_map import ModuleMap, load_sidecars  # noqa: E402
 
-_T = TypeVar("_T")
 
-
-def _facade_attr(name: str, default: _T) -> _T:
+def _facade_attr[T](name: str, default: T) -> T:
     """Resolve an attribute through the workspace_overlay facade when loaded so monkeypatches apply."""
     mod = sys.modules.get("workspace_overlay")
     if mod is not None and hasattr(mod, name):
-        return cast(_T, getattr(mod, name))
+        return cast(T, getattr(mod, name))
     return default
 
 
@@ -202,7 +198,7 @@ def _safe_nonneg_int(value: Any) -> int:
         return 0
     try:
         return max(0, int(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0
 
 
@@ -354,7 +350,7 @@ def _rewrite_compile_commands(cc_path: Path, old_dir: Path, new_dir: Path) -> No
                     if key in entry and isinstance(entry[key], str):
                         entry[key] = entry[key].replace(old_str, new_str)
         cc_path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         pass
 
 
@@ -374,15 +370,15 @@ def init_overlay(target_dir: Path, overlay_dir: Path, force: bool = False) -> di
     to_copy: list[tuple[Path, Path]] = []
     stale: list[str] = []
     skipped_output: list[str] = []
-    for root, dirs, files in os.walk(target_dir):
-        rel_root = Path(root).relative_to(target_dir)
+    for root, dirs, files in target_dir.walk():
+        rel_root = root.relative_to(target_dir)
         dirs[:] = [d for d in dirs if not d.startswith(".framac") and d not in {".git", "__pycache__", "build_framac"}]
         # Run results kept inside the target are not source: copying them would hand their
         # annotated headers and harnesses to this run.
-        skipped_output += [(rel_root / d).as_posix() for d in dirs if is_pipeline_output_dir(Path(root) / d)]
-        dirs[:] = [d for d in dirs if not is_pipeline_output_dir(Path(root) / d)]
+        skipped_output += [(rel_root / d).as_posix() for d in dirs if is_pipeline_output_dir(root / d)]
+        dirs[:] = [d for d in dirs if not is_pipeline_output_dir(root / d)]
         for fname in files:
-            src_file = Path(root) / fname
+            src_file = root / fname
             rel_path = rel_root / fname
             if should_copy(src_file, rel_path.parts):
                 to_copy.append((src_file, rel_path))
@@ -592,9 +588,9 @@ def check_acsl_only(
         rel_set = set()
         for base in (baseline_dir, target_work):
             if base.is_dir():
-                for root, _, fnames in os.walk(base):
+                for root, _, fnames in base.walk():
                     for fname in fnames:
-                        p = Path(root) / fname
+                        p = root / fname
                         if p.suffix.lower() in ACSL_CHECK_EXTS:
                             rel_set.add(p.relative_to(base).as_posix())
         rel_list = sorted(rel_set)
@@ -638,9 +634,9 @@ def _collect_changed_files(base_dir: Path, work_dir: Path) -> list[str]:
     changed: list[str] = []
     seen = set()
     for root_dir in (base_dir, work_dir):
-        for root, _, files in os.walk(root_dir):
+        for root, _, files in root_dir.walk():
             for fname in files:
-                p = Path(root) / fname
+                p = root / fname
                 if p.suffix.lower() not in SOURCE_EXTS:
                     continue
                 rel = p.relative_to(root_dir).as_posix()
@@ -720,7 +716,7 @@ def header_function_names(text: str, path: str = "<input>") -> list[str]:
     try:
         names = {s.function for s in locate_all_prototype_spans(text, path=path)}
         names |= set(locate_all_definition_spans(text, path=path))
-    except (AcslError, ValueError):
+    except AcslError, ValueError:
         return []
     return sorted(n for n in names if n)
 
@@ -1043,9 +1039,9 @@ def _find_transitive_includes(
         return set()
 
     all_headers: dict[str, list[Path]] = {}
-    for root, _, files in os.walk(work_dir):
+    for root, _, files in work_dir.walk():
         for fname in files:
-            p = Path(root) / fname
+            p = root / fname
             if p.suffix.lower() in {".h", ".acsl"}:
                 all_headers.setdefault(p.name, []).append(p)
 
@@ -1114,9 +1110,9 @@ def _collect_all_header_declarations_with_metadata(
     if not work_dir.is_dir():
         return decls
 
-    for root, _, files in os.walk(work_dir):
+    for root, _, files in work_dir.walk():
         for fname in sorted(files):
-            p = Path(root) / fname
+            p = root / fname
             if p.suffix.lower() not in {".h", ".acsl"}:
                 continue
             rel = p.relative_to(work_dir).as_posix()

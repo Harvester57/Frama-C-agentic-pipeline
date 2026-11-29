@@ -20,8 +20,6 @@ The compile is preprocessed with its own flags in the target's tree (`preprocess
 run snapshot's system and generated include directories, so the scan sees what the build saw.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shlex

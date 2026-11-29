@@ -24,8 +24,6 @@ Oracles, in order, for one answer:
 The E-ACSL guardrail is not one of these oracles; docs/guides/benchmark.md says what that leaves open.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

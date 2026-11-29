@@ -9,8 +9,6 @@ as the callee's whole frame.
 The skeletons are computed from the facts recorded in libmodbus run-1 (tests/fixtures/libmodbus_run1_frame).
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

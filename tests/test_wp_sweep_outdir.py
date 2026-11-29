@@ -6,8 +6,6 @@ shared per-file `wp-sweep/work/pb_encode.c` made all but one function of the fil
 report, the sweep went `incomplete` and the ledger turned proved units `blocked`.
 """
 
-from __future__ import annotations
-
 import threading
 from pathlib import Path, PurePosixPath
 

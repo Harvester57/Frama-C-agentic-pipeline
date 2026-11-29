@@ -1,7 +1,5 @@
 """Unit tests for P4 infrastructure prerequisites (P7a-P7f, P10c)."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import sys

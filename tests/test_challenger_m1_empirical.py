@@ -3,8 +3,6 @@ Adversarial empirical stress-tests for Milestone M1 (AST Foundations & Stubs).
 Author: challenger_m1_1
 """
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

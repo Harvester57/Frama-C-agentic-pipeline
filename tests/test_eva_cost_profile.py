@@ -1,7 +1,5 @@
 """The Eva report names the functions a slow run spent its time on (eva_flamegraph.cost_profile)."""
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 

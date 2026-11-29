@@ -11,8 +11,6 @@ build, so the job exited 1, not 137, and the broker neither retried nor flagged 
 Fixtures are copies of run-3's records (null key, container scope) and of the model's fields.
 """
 
-from __future__ import annotations
-
 import json
 import math
 import subprocess

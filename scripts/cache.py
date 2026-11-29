@@ -32,12 +32,11 @@ once a store exceeds min(FRAMAC_CACHE_MAX, default 20 GiB; 25 % of the free disk
 CLI: cache.py stats|gc|clear [--ns NS] [--root DIR | --shared]
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import copy
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -324,7 +323,7 @@ class Store:
         path = self.entry_dir(ns, key)
         try:
             meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None
         if not isinstance(meta, dict) or meta.get("schema") != CACHE_SCHEMA_VERSION or meta.get("key") != key:
             return None
@@ -404,12 +403,12 @@ class Store:
                     try:
                         meta = json.loads(meta_file.read_text(encoding="utf-8"))
                         items.append((meta_file.stat().st_mtime, int(meta.get("bytes") or 0), child, True))
-                    except (OSError, ValueError):
+                    except OSError, ValueError:
                         continue
                 elif child.is_dir():
-                    for root, _, names in os.walk(child):
+                    for root, _, names in child.walk():
                         for fname in names:
-                            p = Path(root) / fname
+                            p = root / fname
                             with contextlib.suppress(OSError):
                                 st = p.stat()
                                 items.append((st.st_mtime, st.st_size, p, False))
@@ -552,7 +551,7 @@ def publish(
             continue
         try:
             published = store.put(ns, key, files, data, key_material)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             published = False
         ok = ok or published
         if published:
@@ -614,7 +613,7 @@ def single_flight(store: Store, ns: str, key: str) -> Iterator[bool]:
         try:
             lock_root.mkdir(parents=True, exist_ok=True)
             stack.enter_context(run_lock(f"flight-{key}", lock_root))
-        except (RunLockTimeout, OSError):
+        except RunLockTimeout, OSError:
             held = False
         yield held
 
@@ -656,7 +655,7 @@ def _patch_manifest_digest() -> str | None:
         digest = data.get("digest")
         if isinstance(digest, str) and digest:
             return digest
-    except (OSError, ValueError):
+    except OSError, ValueError:
         pass
     with contextlib.suppress(OSError):
         return _sha256_path(manifest)
@@ -679,7 +678,7 @@ def _image_or_tools_id(runner: Callable | None = None) -> str:
             proc = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             text = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()
             parts.append(f"{cmd[0]}:{proc.returncode}:{text[0] if text else ''}")
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except OSError, subprocess.SubprocessError, ValueError:
             parts.append(f"{cmd[0]}:missing")
     patch_digest = _patch_manifest_digest()
     if patch_digest:
@@ -1115,12 +1114,12 @@ def deps_scan_workers(n_chunks: int) -> int:
     try:
         if raw:
             cpus = max(1, int(float(raw)))
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         cpus = None
     if cpus is None:
         try:
             cpus = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
-        except (AttributeError, OSError):
+        except AttributeError, OSError:
             cpus = os.cpu_count() or 1
     return max(1, min(n_chunks, cpus, DEPS_MAX_WORKERS))
 
@@ -1174,7 +1173,7 @@ def dependency_manifest(
     started = time.monotonic()
     pre = preprocessor_args(flags)
     deps: set[str] = set(srcs)
-    chunks = [srcs[i : i + DEPS_CHUNK_SOURCES] for i in range(0, len(srcs), DEPS_CHUNK_SOURCES)]
+    chunks = [list(chunk) for chunk in itertools.batched(srcs, DEPS_CHUNK_SOURCES, strict=False)]
     workers = deps_scan_workers(len(chunks))
     for tool, extra in (("gcc", FRAMAC_DEP_DEFINES), ("clang", ())):
         failure: tuple[int, str] | None = None

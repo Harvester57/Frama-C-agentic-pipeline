@@ -8,8 +8,6 @@ ngx_module_names). The coverage build compiled the module's raw sources once, fa
 `undefined reference` errors, and the dynamic reach gate could not measure either module.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

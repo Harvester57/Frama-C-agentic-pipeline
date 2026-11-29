@@ -157,8 +157,6 @@ reports an entry point the harness does not call directly as a gap. A variadic f
 `api_skipped` once one of its cases is in the harness.
 """
 
-from __future__ import annotations
-
 import copy  # noqa: F401
 import json  # noqa: F401
 import math  # noqa: F401
@@ -679,7 +677,7 @@ def plan(
     structs.update({tag: structs[n] for tag, n in anon_tags.items() if n in structs})
     # Rule G: destructors that take tables of function pointers, and the producers of what they free.
     allocating = allocating_functions(model.get("functions") or {})
-    const_rets = set(getattr(visible, "const_returns", None) or ())
+    const_rets: set[str] = set(getattr(visible, "const_returns", None) or ())
     owners, owner_names, owner_tables = struct_owners(unit_pool, visible, structs)
     producers = struct_producers(unit_pool, visible, owners, owner_tables, structs, allocating, const_rets)
     if cluster_budget is not None:
@@ -1416,6 +1414,8 @@ def generate(
                     f"dropping {', '.join(fallbacks[-1]['dropped'])}: {'; '.join(exc.errors)}",
                     file=sys.stderr,
                 )
+        else:
+            raise ApiHarnessError(f"module {module!r}: no header attempt succeeded")
         if fallbacks:
             api_headers = {**api_headers, "fallbacks": fallbacks}
         if synthesized_protos:

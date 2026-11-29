@@ -3,8 +3,6 @@ scripts/fc_cpp_wrapper.py, typed `syscall` rewrites (plan step S6): `syscall(<x8
 `__fc_syscall_<name>(...)` for read, recvfrom and getrandom when the preprocessed text declares the target.
 """
 
-from __future__ import annotations
-
 import pytest
 
 import fc_cpp_wrapper as W

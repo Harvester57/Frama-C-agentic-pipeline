@@ -3,8 +3,6 @@ Step I8: per-function tiers from trust and structure (scripts/tiers.py), module 
 deferral of Tier 3 in pipeline_make, and the DAG builder wiring.
 """
 
-from __future__ import annotations
-
 import pytest
 
 import pipeline_make as pm

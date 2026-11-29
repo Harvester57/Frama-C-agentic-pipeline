@@ -28,8 +28,6 @@ spaces break. This module enforces the invocation contract:
     tell the E-ACSL runtime what the call wrote (`EACSL_LIBC_EFFECTS`).
 """
 
-from __future__ import annotations
-
 import hashlib
 import os
 import re
@@ -2092,11 +2090,11 @@ def attribute_ignored_annotations(
     sources: dict[str, _AnnotatedSource | str] = {}
     instrumented_text: str | None = None
     out: list[dict] = []
-    for entry in entries:
-        entry = dict(entry, function=None, declaration=None, clause=None)
+    for raw_entry in entries:
+        entry: dict[str, object] = {**raw_entry, "function": None, "declaration": None, "clause": None}
         out.append(entry)
         file, line = entry.get("file"), entry.get("line")
-        if not file or not line:
+        if not isinstance(file, str) or not file or not isinstance(line, int) or not line:
             entry["attribution"] = "no_location"
             continue
         if file not in sources:
@@ -2169,7 +2167,7 @@ def preprocess_source(
     cmd = [exe, "-E", "-x", "c", *EACSL_DEFINES, *pre, *forced, str(source)]
     try:
         proc = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if proc.returncode != 0:
         return None

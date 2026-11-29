@@ -1,8 +1,6 @@
 """The API harness cases of functions defined in a public header (docs/plans/header-entry-points-plan.md,
 H1 step 4): a case after every other generated one, built only when the layout probe saw the function."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

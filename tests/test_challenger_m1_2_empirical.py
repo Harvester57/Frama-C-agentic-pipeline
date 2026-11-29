@@ -15,8 +15,6 @@ Empirically challenges and stress-tests:
    - User variable shadowing (`tmp`, `tmp_1`, `__retres`), compiler temp filtering, legacy caller linking.
 """
 
-from __future__ import annotations
-
 import pytest
 
 import c_definitions

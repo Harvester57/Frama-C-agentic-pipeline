@@ -25,8 +25,6 @@ Eva flows it was built from. A failure is reported in the JSON and only means a 
 facts.
 """
 
-from __future__ import annotations
-
 import argparse
 import bisect
 import hashlib

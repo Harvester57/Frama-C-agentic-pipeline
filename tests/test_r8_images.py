@@ -9,8 +9,6 @@ Remediation plan step R8, Docker-backed (FRAMAC_DOCKER_TESTS=1; CI runs it after
     and parses it with Frama-C from the snapshot alone.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

@@ -13,8 +13,6 @@ built from them by run_wp_function.py; only `limits` (the consistency check, ano
 run-relative `file` are set here.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

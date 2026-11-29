@@ -4,8 +4,6 @@ keeps the module's variadic call sites: without them every variadic entry point 
 as having no call site, although the first plan had cases for it.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 from typing import Any
 

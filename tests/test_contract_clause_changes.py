@@ -10,8 +10,6 @@ The before and after texts in `tests/fixtures/libmodbus_run1_contracts/` are lin
 recorded `scratch/base/` and `scratch/candidates/best/work/` trees, with its patch beside them.
 """
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

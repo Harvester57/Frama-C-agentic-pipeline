@@ -36,8 +36,6 @@ workspace/reports/decision_point/<fingerprint-slug>.json with the patch as it wa
 hide, a patch that touches the sink line itself or lies outside the decision point's function.
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import difflib
@@ -298,7 +296,7 @@ def patch_at(files: list[dict], file: str, line: int, slack: int = LINE_SLACK) -
             try:
                 if int(rng["start"]) - slack <= line <= int(rng["end"]) + slack:
                     return True
-            except (KeyError, TypeError, ValueError):
+            except KeyError, TypeError, ValueError:
                 continue
     return False
 
@@ -661,7 +659,7 @@ def _compare(run_dir: Path, cand_fp: str, record_fp: str, decision_point: dict) 
             and int(seen.get("line") or 0) == line
             and seen.get("function") == decision_point.get("function")
         )
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None, "the decision point is malformed"
     if not same:
         return None, "the report checked another decision point than the record's"

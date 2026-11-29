@@ -15,8 +15,6 @@ the ones tests/test_scheduler_merge_notes.py and tests/test_merge_guardrail_stat
 assert the scheduler stores.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

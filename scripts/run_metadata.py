@@ -30,8 +30,6 @@ stay off unless the user declares the target open source (`--enable --open-sourc
 licence requires.
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import hashlib
@@ -73,7 +71,7 @@ def _run(cmd: list[str], cwd: str | None = None) -> str | None:
         proc = subprocess.run(
             cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     return proc.stdout.strip() if proc.returncode == 0 else None
 
@@ -104,7 +102,7 @@ def patch_manifest() -> dict | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     if not isinstance(data, dict):
         return None

@@ -6,8 +6,6 @@ function leaves alone, `ensures p->UB.ptr == \\old(p->UB.ptr)` is `Prove: true` 
 UsefulOutBuf_Reset). The parent merge check passes --counter-examples, so it refused proven contracts.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

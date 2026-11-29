@@ -4,8 +4,6 @@ R1 of docs/plans/header-entry-points-plan.md: the dynamic reach row reports the 
 not entry points, so no gate decision changes. Fixtures are synthetic: the tests write the run directory.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

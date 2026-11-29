@@ -60,8 +60,6 @@ path and sha256 (`trust.threat_model`); `trust.py run` and security_props.py rea
 search again, and refuse it once its sha256 differs.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

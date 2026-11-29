@@ -1,7 +1,5 @@
 """The fuzz campaign report records the harness it fuzzed: `harness_digest` and `dispatch_case_count`."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

@@ -2,8 +2,6 @@
 module's own link unit adds its defining file, one of another link unit is defined in the
 generated link_globals.c, and one without a usable type stays unresolved."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

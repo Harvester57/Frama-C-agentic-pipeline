@@ -1,8 +1,6 @@
 """The call-graph DAG built from the Phase 0 model (step I5a): build_callgraph_dag.model_view,
 the ledger seed's use of it, and the macro aliases in harness_reach."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

@@ -1,7 +1,5 @@
 """Tests for W2-C: optional `no-attacker-data` context configurators in recorded sequence cases."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

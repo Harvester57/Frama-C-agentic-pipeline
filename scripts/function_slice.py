@@ -28,8 +28,6 @@ CLI (from the run directory):
   function_slice.py --work-dir agents/<id>/scratch/work --file a.c --function f --cppflags=-I. --out-dir D
 """
 
-from __future__ import annotations
-
 import argparse
 import atexit
 import bisect
@@ -890,7 +888,7 @@ def _load_index(scan: _Scan, mode: str, run_dir: Path) -> tuple[list[_Item], str
         try:
             raw = json.loads((entry.path / "files" / INDEX_FILE).read_text(encoding="utf-8"))
             return [_Item(**row) for row in raw], "hit"
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             pass
     items = _parse_items(scan)
     _publish_index(key, material, items, run_dir)

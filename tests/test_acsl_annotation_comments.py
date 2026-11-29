@@ -10,8 +10,6 @@ The kernel's side is recorded in `tests/fixtures/acsl_kernel_comments/` (inputs,
 framac-analysis:latest printed for them, and `scenario.sh` with the commands).
 """
 
-from __future__ import annotations
-
 import re
 import sys
 from pathlib import Path

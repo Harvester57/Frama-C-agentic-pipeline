@@ -1,7 +1,5 @@
 """Folding a -eva-flamegraph file merges identical stacks without changing what any reader computes."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

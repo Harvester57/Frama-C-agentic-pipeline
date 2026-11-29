@@ -1,7 +1,5 @@
 """The names moved out of run_eacsl_fuzz.py (S1) are still there, and their homes stay free of run_eacsl_fuzz."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

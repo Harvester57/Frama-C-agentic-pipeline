@@ -1,7 +1,5 @@
 """O11: every prover candidate keeps its diff against scratch/base, so its iterations can be replayed later."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

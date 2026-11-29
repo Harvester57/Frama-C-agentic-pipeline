@@ -1,7 +1,5 @@
 """Regexes that read a miss as "nothing wrong": each case here once passed a check it should have failed."""
 
-from __future__ import annotations
-
 import pytest
 
 import acsl_ast

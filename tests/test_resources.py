@@ -4,8 +4,6 @@ engine command lines, CPU pinning, the lease broker (with real processes), run/r
 No Docker, Podman or Frama-C is needed: engines are canned JSON or tiny shims.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import signal

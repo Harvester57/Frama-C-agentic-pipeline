@@ -7,8 +7,6 @@ Covers Requirements R1 through R5 across a 4-tier systematic methodology:
 - Tier 4: Real-World Workload Scenarios (multi-module sliding-window pipeline simulation)
 """
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

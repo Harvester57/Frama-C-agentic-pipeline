@@ -49,8 +49,6 @@ requirement: without fuzz_assets.json, `write` records the reason and exits 0. E
 for the fuzz report's `seeds` field (seed_harvest.py); a module that failed makes `write` exit 1.
 """
 
-from __future__ import annotations
-
 import argparse
 import configparser
 import hashlib
@@ -419,8 +417,7 @@ def _walk_target(target: Path) -> tuple[list[str], list[str], list[str]]:
     sources: list[str] = []
     corpus_dirs: list[str] = []
     files_all: list[str] = []
-    for root, dirs, files in os.walk(target, topdown=True, followlinks=False):
-        rp = Path(root)
+    for rp, dirs, files in target.walk(top_down=True, follow_symlinks=False):
         rel_root = "" if rp == target else rp.relative_to(target).as_posix()
         kept: list[str] = []
         for d in sorted(dirs):
@@ -796,7 +793,7 @@ def _import_zip(src: Path, imp: _Importer, warnings: list[str], label: str) -> N
             try:
                 with zf.open(info) as fh:
                     data = fh.read(MAX_INPUT_BYTES + 1)  # the declared size may lie: bounded read
-            except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError, RuntimeError, zlib.error, EOFError):
+            except zipfile.BadZipFile, OSError, ValueError, NotImplementedError, RuntimeError, zlib.error, EOFError:
                 imp.dropped["unreadable"] += 1
                 continue
             imp.add(data)

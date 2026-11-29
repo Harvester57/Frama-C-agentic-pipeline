@@ -12,8 +12,6 @@ Generates libFuzzer and AFL-compatible dictionary files containing:
    as their content (step I6). Macros from system headers and the compiler are left out.
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import hashlib
@@ -167,7 +165,7 @@ def extract_string_literals(source_code: str, path: str = "<input>") -> list[str
             for t in tokens:
                 if t.kind == "string" and len(t.text) >= 2:
                     raw_literals.append(t.text[1:-1])
-        except (AcslSyntaxError, Exception):
+        except AcslSyntaxError, Exception:
             raw_literals = _STRING_LITERAL_RE.findall(source_code)
     else:
         raw_literals = _STRING_LITERAL_RE.findall(source_code)
@@ -198,7 +196,7 @@ def collect_source_files(paths: list[Path | str]) -> list[Path]:
                 seen.add(p)
                 files.append(p)
         elif p.is_dir():
-            for root, dirs, filenames in os.walk(p):
+            for root, dirs, filenames in p.walk():
                 # Skip dot-directories and build directories
                 dirs[:] = [
                     d
@@ -207,7 +205,7 @@ def collect_source_files(paths: list[Path | str]) -> list[Path]:
                 ]
                 for fn in sorted(filenames):
                     if fn.endswith((".c", ".h", ".cpp", ".cc", ".cxx")):
-                        fp = Path(root) / fn
+                        fp = root / fn
                         if fp not in seen:
                             seen.add(fp)
                             files.append(fp)
@@ -332,7 +330,7 @@ def preprocessed_macro_tokens(sources: Sequence[Path | str], cppflags: str, comp
                 timeout=MACRO_TIMEOUT_S,
                 check=False,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError, subprocess.TimeoutExpired:
             continue
         if p.returncode == 0:
             defs += parse_dd_output(p.stdout, cwd)

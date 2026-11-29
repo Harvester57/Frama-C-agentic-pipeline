@@ -40,8 +40,6 @@ changes how many provers or fuzz workers run at once, never what a single one ma
 proofs and findings do not depend on the machine.
 """
 
-from __future__ import annotations
-
 # ruff: noqa: F401
 import argparse
 import json

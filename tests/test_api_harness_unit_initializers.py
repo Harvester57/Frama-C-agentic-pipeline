@@ -7,8 +7,6 @@ all-zero `mpack_writer_t`, and a zero-length write reached `mpack_memcpy(NULL, p
 Verifier rejected the crash as `harness_induced`.
 """
 
-from __future__ import annotations
-
 from typing import Any
 
 import pytest

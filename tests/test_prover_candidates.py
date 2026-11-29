@@ -1,7 +1,5 @@
 """A Function Prover keeps its best candidate: pairing, rank, the stop rule, restore, and the oracle and scheduler hooks."""
 
-from __future__ import annotations
-
 import json
 import os
 import shutil
@@ -831,7 +829,7 @@ def test_restore_refuses_paths_that_leave_the_scratch_tree(prover, run_dir):
 def _symlink_or_skip(link: Path, target: Path) -> None:
     try:
         link.symlink_to(target, target_is_directory=target.is_dir())
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("this platform cannot create symlinks")
 
 

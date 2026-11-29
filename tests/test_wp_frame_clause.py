@@ -12,8 +12,6 @@ function under proof: the log keeps everything up to `[report] Computing propert
 section of the `-report` output and the `Status Report Summary`; the CSV keeps the header and the function's rows.
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

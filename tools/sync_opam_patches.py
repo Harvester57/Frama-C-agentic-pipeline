@@ -12,8 +12,6 @@ stanzas in both `opam` files, and records `opam/patches-manifest.json`.
     python tools/sync_opam_patches.py --check    # exit 1 on any drift (tests, CI)
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

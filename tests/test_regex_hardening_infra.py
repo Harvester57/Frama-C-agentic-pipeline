@@ -3,8 +3,6 @@ Regex hardening of the infrastructure modules (docs/plans/regex-hardening-plan.m
 the dedupes): validators that accepted a value they should refuse, and classifiers that failed open.
 """
 
-from __future__ import annotations
-
 import json
 import time
 

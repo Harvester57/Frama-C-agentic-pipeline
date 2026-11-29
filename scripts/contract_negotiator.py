@@ -9,12 +9,11 @@ editing the Callee's contract. The parent (the only writer of this ledger) recor
 under the run-wide `ledger` lock (framac_common.run_lock).
 """
 
-from __future__ import annotations
-
 import argparse
 import functools
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,9 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from framac_common import atomic_write_json, load_agent_result_json, load_json_optional, run_lock, utc_now  # noqa: E402
 
 
-def _locked(fn):
+def _locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         with run_lock("ledger"):
             return fn(*args, **kwargs)
 

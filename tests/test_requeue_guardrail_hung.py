@@ -1,7 +1,5 @@
 """`wp_scheduler.py requeue --guardrail-hung`: tasks a hanging corpus seed ended get a fresh agent (libmodbus run-1)."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

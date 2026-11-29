@@ -4,8 +4,6 @@ the crash proves the entry's body ran under the current harness. Regression test
 of QCBOR run-6 (scenarios A-G of the review, re-expressed where the review's own fixture could not tell).
 """
 
-from __future__ import annotations
-
 import json
 import os
 from pathlib import Path

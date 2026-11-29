@@ -1,7 +1,5 @@
 """The seed recorder keeps recording after a test longjmps out of a wrapped API call (mpack run-3)."""
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 import sys

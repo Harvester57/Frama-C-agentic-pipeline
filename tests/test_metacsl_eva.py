@@ -10,8 +10,6 @@ one security_props.py generates for the -DVIOLATE build (so `backdoor` is in it)
 `meta_engines`.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

@@ -1,7 +1,5 @@
 """Tests for seed inputs recorded from the target's tests (scripts/seed_harvest.py, step I6)."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

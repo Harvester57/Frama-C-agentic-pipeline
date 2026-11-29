@@ -1,7 +1,5 @@
 """prepare-agent: the prover's rendered brief with facts, reading slice and conditional sections."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

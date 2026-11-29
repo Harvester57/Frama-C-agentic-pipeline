@@ -2,8 +2,6 @@
 check_frame_preserved, and the workspace_overlay merge wiring that rejects a prover
 candidate dropping a projected `\\separated` / `assigns ... \\from ...` clause."""
 
-from __future__ import annotations
-
 import json
 import sys
 from pathlib import Path

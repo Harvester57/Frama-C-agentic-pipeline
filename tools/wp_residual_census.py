@@ -41,8 +41,6 @@ Usage:
   python tools/wp_residual_census.py --run-dir <run> [--out f.json] [--format json|table] [--near-miss N]
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os

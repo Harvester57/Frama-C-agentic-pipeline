@@ -1,7 +1,5 @@
 """Fuzz campaigns keep going after a crash: dispatch-case rounds, fork mode, duplicate collapsing."""
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 from pathlib import Path

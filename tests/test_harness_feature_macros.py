@@ -13,8 +13,6 @@ harness or of the target's sources, so the macros have to be on the command line
 include, and its API header declares a struct with a `struct in6_pktinfo` field.
 """
 
-from __future__ import annotations
-
 import json
 import shlex
 import subprocess

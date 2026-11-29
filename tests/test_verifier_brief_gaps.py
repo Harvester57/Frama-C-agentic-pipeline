@@ -7,8 +7,6 @@
 - A candidate may carry its link unit: the verifier's brief names the sub-module harness the parent replays on.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

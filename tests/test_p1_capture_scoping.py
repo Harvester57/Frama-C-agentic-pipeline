@@ -6,8 +6,6 @@ Unit tests for P1 capture & model scoping (W1-A):
   - schemas/build_capture.schema.json & schemas/phase0_model.schema.json validation
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Mapping
 from pathlib import Path

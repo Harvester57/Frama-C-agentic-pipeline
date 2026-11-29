@@ -1,7 +1,5 @@
 """Candidates grouped by statement site (D1, D1a): the site key and the ledger's use of it."""
 
-from __future__ import annotations
-
 import copy
 import hashlib
 

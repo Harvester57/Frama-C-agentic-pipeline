@@ -1,7 +1,5 @@
 """Micro-batch prover merging and contract re-check orchestration for wp_scheduler."""
 
-from __future__ import annotations
-
 import concurrent.futures
 import os
 import sys

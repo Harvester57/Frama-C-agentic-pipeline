@@ -1,7 +1,5 @@
 """Unit and mock-runner tests for Wave 1 Track 2B: per-case health probe in harness_smoke.py."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

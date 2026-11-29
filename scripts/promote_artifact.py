@@ -12,8 +12,6 @@ Enforces the security-audit promotion invariants:
 6. Content-addressed SHA-256 naming for seeds and crashes + atomic temp-file replacement.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -67,10 +65,10 @@ def _agent_artifacts_bytes(artifacts_dir: Path) -> int:
     if not artifacts_dir.is_dir():
         return 0
     total = 0
-    for root, _, files in os.walk(artifacts_dir):
+    for root, _, files in artifacts_dir.walk():
         for fname in files:
             try:
-                total += (Path(root) / fname).stat().st_size
+                total += (root / fname).stat().st_size
             except OSError:
                 pass
     return total
@@ -196,10 +194,10 @@ def _timeout_artifacts(run_dir: Path, agent_id: str) -> dict[str, str]:
     """libFuzzer's `timeout-<sha1 of the input>` artifacts in the agent's scratch: {sha1: run-relative path}."""
     scratch = Path(run_dir).resolve() / "agents" / agent_id / "scratch"
     found: dict[str, str] = {}
-    for root, _, files in os.walk(scratch):
+    for root, _, files in scratch.walk():
         for name in sorted(files):
             if name.startswith("timeout-"):
-                rel = (Path(root) / name).relative_to(Path(run_dir).resolve()).as_posix()
+                rel = (root / name).relative_to(Path(run_dir).resolve()).as_posix()
                 found.setdefault(name[len("timeout-") :], rel)
     return found
 
@@ -247,7 +245,7 @@ def _discover_fuzz_binary(
     if report_path.is_file():
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             report = None
         if isinstance(report, dict):
             compile_info = report.get("compile")
@@ -315,7 +313,7 @@ def _check_seed_hangs(binary: Path, seed_path: Path, timeout_s: float) -> str | 
                 limits=sandbox_exec.Limits(cpu_seconds=max(2, wall_timeout * 2), ignore_sigpipe=True),
                 extra_env=SANITIZER_RUNTIME_ENV,
             )
-        except (sandbox_exec.SandboxUnavailable, OSError):
+        except sandbox_exec.SandboxUnavailable, OSError:
             return None
 
         combined = f"{res.stdout}\n{res.stderr}"

@@ -3,8 +3,6 @@
 Extracted from `scripts/run_wp_function.py` as Layer 1 (depends only on `wp_function_parse`).
 """
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import json
@@ -116,7 +114,7 @@ def _facts_record_for(res: dict, facts_dir: Path | None) -> dict | None:
             rec = (doc.get("functions") or {}).get(key)
             if isinstance(rec, dict):
                 return rec
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return None
 
@@ -783,7 +781,7 @@ def layer_clause_limits(goals: list[dict], c_file: Path) -> dict:
 def _read_contract(c_file: Path, fn_name: str, cppflags: str) -> contract_refinement.FunctionContract | None:
     try:
         return contract_refinement.read_function_contract(c_file, fn_name, cppflags)
-    except (OSError, AcslError):
+    except OSError, AcslError:
         return None
 
 
@@ -832,7 +830,7 @@ def _function_text(c_file: Path, fn_name: str) -> tuple[str, int]:
     try:
         text = c_file.read_text(encoding="utf-8", errors="replace")
         span = locate_function_span(text, fn_name, path=str(c_file))
-    except (OSError, AcslError):
+    except OSError, AcslError:
         return "", 0
     if span is None:
         return "", 0
@@ -1161,7 +1159,7 @@ def check_declared_wraps(
             continue
         try:
             line = int(goal.get("line"))
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             line = -1
         same_file = Path(str(goal.get("file") or "")).name == Path(c_file).name
         position = code_lines.index(line) if same_file and line in code_lines else None

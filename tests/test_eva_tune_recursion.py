@@ -15,8 +15,6 @@ attempt, bound to abort, under the rung limit derived from the base run's retry 
 - The time the aborted first attempt took is reported (`auto_recursion_fallback_first_attempt_s`).
 """
 
-from __future__ import annotations
-
 import shutil
 import subprocess
 from pathlib import Path

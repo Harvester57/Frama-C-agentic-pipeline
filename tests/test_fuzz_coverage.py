@@ -1,9 +1,8 @@
 """`run_eacsl_fuzz.py coverage`: per-function reach of a module's corpus, and where it is wired in."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -255,6 +254,7 @@ def test_replay_goes_on_past_any_number_of_failures_and_lists_the_first_few(tmp_
 class RunningSandbox(CoverageSandbox):
     """Like CoverageSandbox, with libFuzzer's `Running:`/`Executed` lines up to the first CRASH."""
 
+    @override
     def __call__(self, cmd, writable, timeout_s, cwd=None, limits=None, extra_env=None):
         res = super().__call__(cmd, writable, timeout_s, cwd, limits, extra_env)
         lines = ["Running 3 inputs 1 time(s) each."]

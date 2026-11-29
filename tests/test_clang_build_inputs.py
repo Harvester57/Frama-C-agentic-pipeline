@@ -7,8 +7,6 @@ output, and `clang ... mod.h ... -o bin` fails with `cannot specify -o when gene
 files`. Every sanitizer and coverage build of the module failed that way.
 """
 
-from __future__ import annotations
-
 import subprocess
 from pathlib import Path
 

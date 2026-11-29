@@ -3,8 +3,6 @@ Unit tests for P2b, P3, P4, and P7f Makefile and pipeline stage orchestration
 in `scripts/pipeline_make.py` and `templates/pipeline.mk`.
 """
 
-from __future__ import annotations
-
 import json
 import math
 from pathlib import Path

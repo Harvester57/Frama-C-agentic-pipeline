@@ -1,7 +1,5 @@
 """Target fuzz modules: generate_harness.py --target-fuzzer and the run_eacsl_fuzz.py pieces that serve them."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

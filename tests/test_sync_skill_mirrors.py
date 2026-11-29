@@ -1,7 +1,5 @@
 """tools/sync_skill_mirrors.py: skills/ is the source of truth, the two harness mirrors are plain copies."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

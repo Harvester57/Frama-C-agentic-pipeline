@@ -62,8 +62,6 @@ unit's record gets `split` (the reason, the thresholds, its sub-modules, the unc
 and the DAG gets `unit_split` (thresholds and one row per unit, split or not).
 """
 
-from __future__ import annotations
-
 import argparse
 import heapq
 import json

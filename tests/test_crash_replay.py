@@ -1,7 +1,5 @@
 """crash_replay (D3 step 2): the replay and minimize names have one home, and run_eacsl_fuzz re-exports them."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

@@ -5,8 +5,6 @@ gates match exemptions alike, build-check names the reach gate's reason, the fuz
 the sweep list warns on a name-only callee match, and run_eva_slice.py refuses a gated module.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

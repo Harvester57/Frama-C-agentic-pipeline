@@ -8,8 +8,6 @@ generator knew only constructors that return the handle, so every case taking on
 object of the incomplete struct (`variable has incomplete type 'struct ares_dns_record'`).
 """
 
-from __future__ import annotations
-
 import re
 import subprocess
 from pathlib import Path

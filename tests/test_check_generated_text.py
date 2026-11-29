@@ -1,7 +1,5 @@
 """tools/check_generated_text.py: one test group per rule, with the real past bugs as fixtures."""
 
-from __future__ import annotations
-
 import json
 import subprocess
 import sys

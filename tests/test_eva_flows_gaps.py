@@ -2,8 +2,6 @@
 readers take the Eva size cap, a missing side file fails facts generation, a `flows_file` pointer stays
 inside the run directory, and the shard merge keeps a `sure_outputs` list only later shards report."""
 
-from __future__ import annotations
-
 import argparse
 import json
 from pathlib import Path

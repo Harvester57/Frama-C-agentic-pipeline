@@ -7,8 +7,6 @@ instrumented `getenv` a shared library's constructor calls, ran before LLVMFuzze
 runtime up.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import subprocess

@@ -4,8 +4,6 @@ checkpoint, GCC paths resolved against the compile's directory, the model's vers
 `model_features`, the DAG's feature warnings and `schema_version`, and the report's fallback section.
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

@@ -53,8 +53,6 @@ after their property and sorted by where they sit: `instances` (the ledger units
 `security_props.error` says so. Without `eva` in `meta_engines` nothing changes: same command, same report.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -576,7 +574,7 @@ def _defined_functions(path: str) -> set[str]:
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         return set(locate_all_definition_spans(text, path))
-    except (OSError, ValueError, RuntimeError):
+    except OSError, ValueError, RuntimeError:
         return set()
 
 
@@ -585,7 +583,7 @@ def _write_if_changed(path: Path, text: str) -> None:
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == text:
             return
-    except (OSError, ValueError):
+    except OSError, ValueError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
     # A name of its own: two containers writing the same file can have the same pid.
@@ -1431,7 +1429,7 @@ def _declared_after_contract(path: str, line: int) -> str | None:
     """The function declared right after the ACSL contract holding `path`:`line`, when the file is readable."""
     try:
         lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     start = max(line - 1, 0)
     if start < len(lines) and lines[start].lstrip().startswith("//@"):
@@ -1635,7 +1633,7 @@ def reject_address_flow_gaps(
         return res
     try:
         dag = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return res
     if not isinstance(dag, dict):
         return res

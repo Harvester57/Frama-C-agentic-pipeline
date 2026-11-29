@@ -1,7 +1,5 @@
 """Tests for the whole-API harness (scripts/api_harness.py), its seeds and the benchmark's API reach."""
 
-from __future__ import annotations
-
 import copy
 import json
 import shutil

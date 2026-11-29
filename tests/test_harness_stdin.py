@@ -8,8 +8,6 @@ The compiled tests use the host C compiler on a POSIX host, else the analysis im
 FRAMAC_DOCKER_TESTS=1. The E-ACSL build and the Eva parse need the analysis image.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

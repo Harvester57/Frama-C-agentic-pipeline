@@ -5,8 +5,6 @@ directories, and `-idirafter` directories are matched as whole tokens. target_en
 the order; framac_common.augment_framac_cppflags only asks for it (`nostdinc=True`).
 """
 
-from __future__ import annotations
-
 import hashlib
 import shlex
 from pathlib import Path
@@ -20,7 +18,7 @@ import target_env
 
 def _image_dirs(monkeypatch) -> list[str]:
     """The analysis image's system directories, as if they existed on this host."""
-    dirs = list(target_env.IMAGE_SYSTEM_DIRS)
+    dirs: list[str] = list(target_env.IMAGE_SYSTEM_DIRS)
     monkeypatch.setattr(target_env, "image_system_dirs", lambda: list(dirs))
     return dirs
 

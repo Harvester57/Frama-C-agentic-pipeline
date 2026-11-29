@@ -24,8 +24,6 @@ still comparable. `builtin`/`use-spec` are plain `func_list`s: unlike `alloc-fun
 get malloc/calloc/realloc merged in.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import re

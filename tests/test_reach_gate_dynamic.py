@@ -4,8 +4,6 @@ WP; a module without a usable coverage report is measured by its reproducible cr
 every entry point. Fixtures are synthetic: the run directory and the reports are written by the tests.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

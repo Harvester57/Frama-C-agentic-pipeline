@@ -7,8 +7,6 @@ under `--wp-model Bytes`, which provers found only after hours. A local, non-ali
 `... with Hoare model might be unsound` under `Bytes` (checked in framac-analysis:latest).
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 import subprocess

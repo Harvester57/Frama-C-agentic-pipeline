@@ -7,12 +7,11 @@ only `{"hit": false, "key": null}`. The fake runners here time out on any call n
 CDS_SINGLE_CALL_LIMIT sources, the way the loaded machine did.
 """
 
-from __future__ import annotations
-
 import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 
@@ -198,6 +197,7 @@ def test_a_replaced_manifest_function_without_reason_still_reports_one(cds_run, 
 class CdsSlowScanToolchain(FakeToolchain):
     """test_cache's E-ACSL toolchain, whose `-M` scans time out like sudoers_so's on a loaded machine."""
 
+    @override
     def __call__(self, cmd, **kwargs):
         if "-M" in cmd:
             self.calls.append(list(cmd))

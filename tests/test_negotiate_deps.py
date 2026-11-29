@@ -4,8 +4,6 @@ once, before its module's architect and gate and before the prove tasks of the c
 negotiating prover proved the callee against contract-less callees and stalled, burning the round caps.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

@@ -2,8 +2,6 @@
 Clang AST layout inspection, header discovery, compile probes, and prototype synthesis for api_harness.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil
@@ -287,7 +285,7 @@ def anon_record_pointers(tree: dict, anon: Collection[str]) -> dict[str, dict[in
     return out
 
 
-class Declared(set):  # type: ignore[type-arg]
+class Declared(set[str]):
     """
     The function names a probe saw declared. `prototypes` gives, for each, the opaque handle types in
     its declaration as written: {name: {"ret": type or None, "params": [type or None, ...]}}.
@@ -1223,7 +1221,7 @@ def probe_layouts(
     try:
         proc = runner(argv, capture_output=True, text=True, timeout=300, check=False)
         tree = json.loads(proc.stdout or "")
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except OSError, subprocess.TimeoutExpired, ValueError:
         return None
     finally:
         probe.unlink(missing_ok=True)
@@ -1280,7 +1278,7 @@ def probe_cases(harness_c: Path, cppflags: str, clang: str | None = None) -> tup
     ]
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
     if proc.returncode == 0:
         return {}, []

@@ -4,8 +4,6 @@ Extracted from `scripts/run_wp_function.py` as Layer 2 (depends on `wp_function_
 and `wp_function_diagnostics`).
 """
 
-from __future__ import annotations
-
 import contextlib
 import json
 import math
@@ -337,6 +335,7 @@ def collect_counter_example_models(res: dict, call_args: dict[str, Any]) -> dict
     except OSError:
         failed = set()
     model_suffix = f"{base_suffix}{_MODEL_PASS_SUFFIX}"
+    model_res: dict[str, object]
     try:
         run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
         model_res = run_wp_fn(
@@ -359,12 +358,13 @@ def collect_counter_example_models(res: dict, call_args: dict[str, Any]) -> dict
         )
     except Exception as exc:  # a failed model pass never changes the proof result
         model_res = {"status": "model_pass_error", "reason": f"{type(exc).__name__}: {exc}"}
-    res["counter_example_goals"] = [g for g in model_res.get("counter_example_goals") or [] if g.get("goal") in failed]
+    raw_ce_goals = model_res.get("counter_example_goals")
+    ce_goals = raw_ce_goals if isinstance(raw_ce_goals, list) else []
+    res["counter_example_goals"] = [g for g in ce_goals if isinstance(g, dict) and g.get("goal") in failed]
     res["counter_example_pass"] = {
         "status": model_res.get("status"),
         "log": str(out_dir / f"wp_{fn_name}{model_suffix}.log"),
-        "models_dropped_for_proved_goals": len(model_res.get("counter_example_goals") or [])
-        - len(res["counter_example_goals"]),
+        "models_dropped_for_proved_goals": len(ce_goals) - len(res["counter_example_goals"]),
     }
     return res
 
@@ -459,7 +459,7 @@ def _read_lock_owner(lock_dir: Path, wait_s: float = 0.25) -> dict[str, Any]:
             if isinstance(data, dict):
                 return data
             return {}
-        except (OSError, ValueError):
+        except OSError, ValueError:
             if not lock_dir.exists() or time.monotonic() >= deadline:
                 return {}
             time.sleep(0.02)

@@ -1,7 +1,5 @@
 """Shared state, constants, collaborators (DEPS), input loaders, and ledger unit helpers for wp_scheduler."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import io
@@ -275,7 +273,7 @@ def _waiting_result_entry(task: dict) -> dict | None:
         raw = result_path.read_text(encoding="utf-8")
         repaired, _ = repair_acsl_json_text(raw)
         res = json.loads(repaired)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         return None
     if _validate_result_for_task(res, task, aid_str):
         return None
@@ -903,7 +901,8 @@ class Ctx:
         norm_c_file = norm_path(file) if file else None
         mod = module if module and module != "unknown" else None
         harness_names = self.harness_modules(mod) if mod else []
-        names = list(dict.fromkeys([*([mod] if mod else []), *harness_names]))
+        raw_names: list[str] = [*([mod] if mod else []), *harness_names]
+        names: list[str] = list(dict.fromkeys(raw_names))
         out: list[dict] = []
         for name in names:
             raw_unknowns = (self._eva_by_report.get(name) or {}).get(fn, [])

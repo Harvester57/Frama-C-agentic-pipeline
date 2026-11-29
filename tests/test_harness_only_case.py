@@ -1,7 +1,5 @@
 """Runtime single-case filtering via FRAMAC_FUZZ_ONLY_CASE in templates/harness_dual.c.template."""
 
-from __future__ import annotations
-
 import os
 import shlex
 import shutil

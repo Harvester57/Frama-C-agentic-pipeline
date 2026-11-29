@@ -9,8 +9,6 @@ never wiped (`secret_unwiped`) or wiped (`secret_wiped`). Its Phase 0 model and 
 the unwiped key leaves the L6 unit unproven, the wipe proves it.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import shutil

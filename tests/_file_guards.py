@@ -1,7 +1,6 @@
 """Parsers for tests that guard Dockerfiles, the Makefile template, and WP logs."""
 
-from __future__ import annotations
-
+import copy
 import re
 import shlex
 from typing import NamedTuple
@@ -65,7 +64,7 @@ def dockerfile_stages(text: str) -> list[_DockerStage]:
             stages.append(_DockerStage(m.group("base"), m.group("name") or "", ""))
         elif stages:
             last = stages[-1]
-            stages[-1] = last._replace(text=f"{last.text}{keyword} {args}\n")
+            stages[-1] = copy.replace(last, text=f"{last.text}{keyword} {args}\n")
     return stages
 
 
@@ -190,7 +189,7 @@ def makefile_rules(text: str) -> list[MakeRule]:
         if line.startswith("\t"):
             assert current is not None, f"recipe line outside a rule: {line!r}"
             if line.strip():
-                current = current._replace(recipe=(*current.recipe, line[1:].strip()))
+                current = copy.replace(current, recipe=(*current.recipe, line[1:].strip()))
             continue
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):

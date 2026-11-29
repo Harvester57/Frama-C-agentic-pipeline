@@ -1,8 +1,6 @@
 """Frame skeleton projection (scripts/frame_skeleton.py): AutoFraming-style deterministic
 `\\separated` / `assigns ... \\from ...` clauses computed from function facts."""
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

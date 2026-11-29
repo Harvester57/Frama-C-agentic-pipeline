@@ -1,7 +1,5 @@
 """Unit tests for scripts/crash_triage.py (P5 crash clustering, probe selection, circuit breaker)."""
 
-from __future__ import annotations
-
 import copy
 import random
 from typing import Any

@@ -8,8 +8,6 @@ one passed GUARDRAIL_MAX_EXCLUDED_INPUTS and the guardrail ended `guardrail_erro
 paid for a second, function-scoped guardrail.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

@@ -76,8 +76,6 @@ Without a threat model only L3 is generated and the status says why. `run` write
   2  the model recorded an invalid threat model (the errors are printed).
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -630,7 +628,7 @@ def _share_path() -> str | None:
                     ["frama-c", "-print-share-path"], capture_output=True, text=True, timeout=30, check=False
                 )
                 found = res.stdout.strip() or None
-            except (OSError, subprocess.SubprocessError):
+            except OSError, subprocess.SubprocessError:
                 found = None
         _SHARE.append(found)
     return _SHARE[0]

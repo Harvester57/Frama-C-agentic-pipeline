@@ -6,8 +6,6 @@ usage: drive.py FIXTURE_DIR PROPS_ON PROPS_OFF
 PROPS_ON turns the `eacsl` engine on (`meta_engines`), PROPS_OFF is the same document with it off.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re

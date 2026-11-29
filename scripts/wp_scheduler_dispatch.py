@@ -1,7 +1,5 @@
 """Parent task descriptions, brief rendering, and init/next dispatch commands for wp_scheduler."""
 
-from __future__ import annotations
-
 import concurrent.futures
 import contextlib
 import inspect
@@ -725,7 +723,7 @@ def cmd_next(slots: str = "auto", prepare: bool = False, max_agents: int | None 
         sched = state  # the schedule the snapshot was taken from: negotiate evidence reads callers and agents
         try:
             _prepare_params = inspect.signature(DEPS.prepare_agent).parameters
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             _prepare_params = {}  # type: ignore[assignment]
         _pass_eva_obligations = "eva_unknown_obligations" in _prepare_params
         # Passed once prepare_agent accepts it (the brief then names the calls whose callee has no contract).

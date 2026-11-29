@@ -9,8 +9,6 @@ remain for tools that look at one source file at a time: the WP runner (macro lo
 definitions), the fuzz harness linker, the function slicer and the benchmark briefs.
 """
 
-from __future__ import annotations
-
 import re
 import sys
 from collections.abc import Mapping

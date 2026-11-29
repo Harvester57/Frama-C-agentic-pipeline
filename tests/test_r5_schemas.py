@@ -7,8 +7,6 @@ problems producers record as warnings; the sidecar's `scope_files` survives a re
 trust when a same-named function elsewhere has another.
 """
 
-from __future__ import annotations
-
 import copy
 import json
 from pathlib import Path

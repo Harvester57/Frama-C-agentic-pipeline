@@ -1,7 +1,5 @@
 """Regression tests for large/sharded Eva reports, flow deduplication/spilling, and Phase-3 prepare scalability."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import subprocess

@@ -7,8 +7,6 @@ Callers reach these functions as `fuzz_build.<name>` (D12), so a test patch on t
 caller. No module here imports run_eacsl_fuzz.
 """
 
-from __future__ import annotations
-
 import contextlib
 import functools
 import hashlib
@@ -402,7 +400,7 @@ def copied_library_globals(binary: Path) -> list[str] | None:
         proc = subprocess.run(
             [readelf, "-rW", str(binary)], capture_output=True, text=True, timeout=READELF_TIMEOUT_S, check=False
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     if proc.returncode != 0:
         return None
@@ -1810,7 +1808,7 @@ def selftest_blocks_eacsl(selftest_json: Path | None, runner=subprocess.run) -> 
         return None
     try:
         data = json.loads(Path(selftest_json).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return None
     if data.get("ok", True):
         return None
@@ -1854,7 +1852,7 @@ def _dag_symbol_tables(dag_path: Path) -> tuple[dict[str, tuple[str, str]], dict
     """
     try:
         dag = json.loads(Path(dag_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}, {}
     dag = dag if isinstance(dag, dict) else {}
     parsed: dict[str, tuple[str, str]] = {}

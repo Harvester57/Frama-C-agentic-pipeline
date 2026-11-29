@@ -1,8 +1,6 @@
 """Public header functions as API entry points (docs/plans/header-entry-points-plan.md, H1): the Phase 0
 model's per-unit `header_api`, the DAG's `candidate_entry_points` and `model_api()`."""
 
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 

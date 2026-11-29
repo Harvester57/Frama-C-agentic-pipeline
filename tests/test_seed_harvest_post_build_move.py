@@ -9,8 +9,6 @@ CryptoLib's `test/CMakeLists.txt` attaches a `POST_BUILD` command to every unit 
 relinks, and places the wrapped binary at every in-tree `installed_as` copy.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

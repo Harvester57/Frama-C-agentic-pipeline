@@ -42,8 +42,6 @@ Usage:
   python scripts/contract_refinement.py compare --file NEW.c --previous-file OLD.c --function f [...]
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re
@@ -54,7 +52,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -200,7 +198,7 @@ class FunctionContract:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> FunctionContract:
+    def from_dict(cls, data: dict[str, Any]) -> Self:
         def piece(raw: Any) -> Piece | None:
             if not isinstance(raw, dict):
                 return None

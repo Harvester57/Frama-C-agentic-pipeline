@@ -2,8 +2,6 @@
 cannot stand for a projected `\\separated` / `assigns` clause the contract lacks (workspace_overlay merge
 check and the proof-carry publish gate)."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

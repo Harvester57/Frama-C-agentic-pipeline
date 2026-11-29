@@ -1,7 +1,5 @@
 """Tests for scripts/pipeline_make.py: the generated Makefile, tuning, run summaries, ingestion and the WP sweep."""
 
-from __future__ import annotations
-
 import contextlib
 import io
 import json

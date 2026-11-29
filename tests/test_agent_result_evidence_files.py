@@ -6,8 +6,6 @@ evidence[].tool_output. Its own agent-result check passed, then `wp_scheduler.py
 happens to a scratch evidence file above the 1 MiB promotion limit.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

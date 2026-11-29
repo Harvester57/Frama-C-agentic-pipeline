@@ -71,10 +71,9 @@ A capture whose outputs are all x86_64 clears the status.
 `propose` prints a recipe guessed from the build files, for the agent to confirm with the user.
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -540,7 +539,7 @@ def job_count() -> int:
         return int(raw)
     try:
         return max(1, len(os.sched_getaffinity(0)))  # type: ignore[attr-defined]
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         return max(1, os.cpu_count() or 1)
 
 
@@ -553,7 +552,7 @@ def expand_response_files(args: list[str], cwd: str) -> list[str]:
             try:
                 out += shlex.split(p.read_text(encoding="utf-8", errors="replace"))
                 continue
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 pass
         out.append(a)
     return out
@@ -1632,8 +1631,8 @@ def dpkg_owners(paths: Iterable[str]) -> dict[str, str]:
     wanted = {p: _path_variants(p) for p in paths}
     queries = sorted({v for vs in wanted.values() for v in vs})
     found: dict[str, str] = {}
-    for i in range(0, len(queries), 200):
-        _, out, _ = run_tool(["dpkg", "-S", *queries[i : i + 200]], timeout=TOOL_TIMEOUT_S)
+    for batch in itertools.batched(queries, 200, strict=False):
+        _, out, _ = run_tool(["dpkg", "-S", *batch], timeout=TOOL_TIMEOUT_S)
         found.update(parse_dpkg_s(out))
     result: dict[str, str] = {}
     for p, vs in wanted.items():
@@ -2337,7 +2336,7 @@ def copy_target(target: Path, tree: Path) -> int:
         return skip
 
     shutil.copytree(target, tree, symlinks=True, ignore=ignore)
-    return sum(len(fs) for _, _, fs in os.walk(tree))
+    return sum(len(fs) for _, _, fs in tree.walk())
 
 
 def run_sandboxed_shell(

@@ -1,7 +1,5 @@
 """libc gap report (tools/libc_gap_report.py, plan step S7), on fixture headers and models."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

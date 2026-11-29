@@ -10,8 +10,6 @@ The guardrail report used here is the one recorded from the analysis image under
 (`unb_requires.json`, status `passed_dynamic_oracle`).
 """
 
-from __future__ import annotations
-
 import json
 import subprocess
 from pathlib import Path

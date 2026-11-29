@@ -10,8 +10,6 @@ C. Link repair added back a file the target fuzzer generator left out (sidecar
    `target_fuzzer.link.excluded_sources`): "global var audit_msg ... has different initializer".
 """
 
-from __future__ import annotations
-
 import json
 import os
 import subprocess

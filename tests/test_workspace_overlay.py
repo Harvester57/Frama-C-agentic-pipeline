@@ -1,7 +1,5 @@
 """Tests for workspace_overlay.py parent reverify scoping (Item 6)."""
 
-from __future__ import annotations
-
 import json
 import os
 import posixpath

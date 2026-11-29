@@ -6,8 +6,6 @@ Unit tests for scripts/workspace_overlay.py:
 - Conflicting predicate profile detection and diagnostics during agent merge
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

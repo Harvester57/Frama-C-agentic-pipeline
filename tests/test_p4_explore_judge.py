@@ -2,8 +2,6 @@
 P5a/P5d telemetry, P6a floor pass, P2e eacsl-fuzz, smoke integration, and JSON schemas.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path

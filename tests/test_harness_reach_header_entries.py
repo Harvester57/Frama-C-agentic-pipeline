@@ -1,8 +1,6 @@
 """Both reach gates hold a library to the functions it defines in its public headers once the DAG lists
 them as entry points (docs/plans/header-entry-points-plan.md, H1), with no change to harness_reach.py."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

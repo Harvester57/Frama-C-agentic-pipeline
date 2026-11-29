@@ -32,8 +32,6 @@ Exit codes: 0 facts written; 1 CodeQL failed (status in the report); 2 not enabl
 CodeQL CLI here (nothing written).
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json

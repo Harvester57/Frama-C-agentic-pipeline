@@ -20,8 +20,6 @@ when it is outside the documented domain, so a recorded seed keeps its meaning a
      is freed after the call.
 """
 
-from __future__ import annotations
-
 import re
 from typing import Any
 

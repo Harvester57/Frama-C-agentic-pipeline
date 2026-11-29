@@ -1,7 +1,5 @@
 """Campaign round orchestration, multi-engine merging, single-process fallback, and floor passes."""
 
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import os
@@ -135,10 +133,11 @@ def run_campaign_rounds(
     if not n_cases:
         if not eff_explore_judge:
             res = _strip_private(dict(campaign(binary, max_time, True)))
-            res["keep_going"] = {"mode": "fork"}
+            kg_no_judge: dict[str, object] = {"mode": "fork"}
             if res.get("single_process_reason"):
-                res["keep_going"]["single_process_reason"] = res["single_process_reason"]
-                res["keep_going"]["stops_at_first_crash"] = True
+                kg_no_judge["single_process_reason"] = res["single_process_reason"]
+                kg_no_judge["stops_at_first_crash"] = True
+            res["keep_going"] = kg_no_judge
             if isinstance(res.get("telemetry"), dict):
                 res["telemetry"] = merge_telemetry([res["telemetry"]], build_s=build_s)
             return res
@@ -209,29 +208,32 @@ def run_campaign_rounds(
                 omitted["duplicates"] = omitted.get("duplicates", 0) + dropped_dups
                 out["artifacts_omitted"] = omitted
             blind2 = detect_fork_blinding(merged_tel, merged_arts, threshold=fork_blinding_threshold)
+            kg_second: dict[str, object]
             if blind2 is not None:
                 out["status"] = "blinded"
                 out["partial_blinded"] = False
                 out["blinded_fingerprint"] = blind2.get("fingerprint")
                 out["blinded_remedies"] = list(blind2.get("remedies") or BLINDING_REMEDIES)
                 out["unspent_budget_s"] = round(max(0.0, max_time - total_spent) * eff_w, 3)
-                out["keep_going"] = {"mode": "fork", "stopped": "blinded"}
+                kg_second = {"mode": "fork", "stopped": "blinded"}
             else:
                 if out.get("status") != "insufficient_memory":
                     out["status"] = classify_campaign(
                         out.get("returncode") or 0, bool(out.get("timed_out")), merged_arts
                     )
-                out["keep_going"] = {"mode": "fork"}
+                kg_second = {"mode": "fork"}
             if out.get("single_process_reason"):
-                out["keep_going"]["single_process_reason"] = out["single_process_reason"]
-                out["keep_going"]["stops_at_first_crash"] = True
+                kg_second["single_process_reason"] = out["single_process_reason"]
+                kg_second["stops_at_first_crash"] = True
+            out["keep_going"] = kg_second
             return out
 
         res = _strip_private(dict(first))
-        res["keep_going"] = {"mode": "fork"}
+        kg_first: dict[str, object] = {"mode": "fork"}
         if res.get("single_process_reason"):
-            res["keep_going"]["single_process_reason"] = res["single_process_reason"]
-            res["keep_going"]["stops_at_first_crash"] = True
+            kg_first["single_process_reason"] = res["single_process_reason"]
+            kg_first["stops_at_first_crash"] = True
+        res["keep_going"] = kg_first
         if isinstance(res.get("telemetry"), dict):
             res["telemetry"] = merge_telemetry([res["telemetry"]], build_s=build_s)
         return res

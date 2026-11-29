@@ -14,8 +14,6 @@ dependency on `~`. Verifies:
      or any untrusted `.c` file is `< 50%` covered.
 """
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

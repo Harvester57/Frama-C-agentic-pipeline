@@ -1,7 +1,5 @@
 """run_eacsl_fuzz.py build / replay / replay-candidates, and the replay report's ingest-verifier contract."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import sys

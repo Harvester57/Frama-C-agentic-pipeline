@@ -6,8 +6,6 @@ pointer-alignment RTE goal `\\aligned(node.data, 8)` stayed Unknown for Eva alth
 aligned at run time (two Adversarial Breakers of Phase 3 came back `clean` on it).
 """
 
-from __future__ import annotations
-
 import re
 from typing import Any
 
