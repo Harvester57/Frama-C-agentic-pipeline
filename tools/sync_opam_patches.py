@@ -491,12 +491,7 @@ def _sha256_bytes(data: bytes) -> str:
 def _render_opam_patch_block(entries: list[tuple[str, str]]) -> str:
     patch_lines = "\n".join(f'  "{name}"' for name, _ in entries)
     extra_lines = "\n".join(f'  ["{name}" "sha256={digest}"]' for name, digest in entries)
-    return (
-        f"{BEGIN_MARKER}\n"
-        f"patches: [\n{patch_lines}\n]\n"
-        f"extra-files: [\n{extra_lines}\n]\n"
-        f"{END_MARKER}\n"
-    )
+    return f"{BEGIN_MARKER}\npatches: [\n{patch_lines}\n]\nextra-files: [\n{extra_lines}\n]\n{END_MARKER}\n"
 
 
 def _update_opam_text(original: str, entries: list[tuple[str, str]]) -> str:

@@ -3,17 +3,17 @@
 Measures what a change to the pipeline's filters, Eva configuration or briefs actually does. Run it before and after a change and read the differences. Its primary failure signal is losing a confirmed bug.
 
 - **Repository Root:** [`../../README.md`](../../README.md)
-- **Runner:** [`../../scripts/benchmark.py`](../../scripts/benchmark.py), comparison rules in [`../../scripts/benchmark_compare.py`](../../scripts/benchmark_compare.py)
+- **Runner:** [`../../benchmark/benchmark.py`](../../benchmark/benchmark.py), comparison rules in [`../../benchmark/benchmark_compare.py`](../../benchmark/benchmark_compare.py)
 - **What it runs:** [`../../benchmark/manifest.json`](../../benchmark/manifest.json)
-- **Stored baselines:** [`../../benchmark/baselines/`](../../benchmark/baselines/): one per Phase 0 step that changed units (`phase0-i0`, `phase0-i5a`, `phase0-i5b`, `phase0-i9`, `phase0-i10`, `phase0-r1`). The latest is `phase0-r1`: compare against it. `default.json` is the pre-redesign baseline (run `dagfix-2`), kept as history: its modules are lexer modules, so nearly every count differs from a run of today's pipeline.
-- **Seeded set:** [`../../scripts/benchmark_seeded.py`](../../scripts/benchmark_seeded.py), on the projects in [`../../tests/fixtures/phase0/seeded/`](../../tests/fixtures/phase0/seeded/)
+- **Stored baselines:** `benchmark/baselines/` (created locally by `benchmark/benchmark.py baseline --run <run.json> --name <name>`; historical baselines are not committed in git).
+- **Seeded set:** [`../../benchmark/benchmark_seeded.py`](../../benchmark/benchmark_seeded.py), on the projects in [`../../tests/fixtures/phase0/seeded/`](../../tests/fixtures/phase0/seeded/)
 
 ## Usage
 
 Run the deterministic part (Phases 0 to 2 plus reproducer replay, no LLM) and compare it with the latest stored baseline:
 
 ```bash
-python3 scripts/benchmark.py run --compare phase0-r1
+python3 benchmark/benchmark.py run --compare phase0-r1
 ```
 
 `--compare default` compares with `default.json`, the pre-redesign `dagfix-2` run: use it only to see what the redesign changed, not as a regression check.
@@ -31,11 +31,11 @@ The run file records the capture, the model and the seeds under each target's `b
 Narrower runs while you iterate:
 
 ```bash
-python3 scripts/benchmark.py run --set recall --no-fuzz --compare phase0-r1
+python3 benchmark/benchmark.py run --set recall --no-fuzz --compare phase0-r1
 ```
 
 ```bash
-python3 scripts/benchmark.py run --target minmea --target oscs-stmr --compare phase0-r1
+python3 benchmark/benchmark.py run --target minmea --target oscs-stmr --compare phase0-r1
 ```
 
 `--profile quick|standard|deep` overrides the manifest's profile. Under `quick`, Tier 3 modules are deferred and their missing Eva reports are not counted as problems.
@@ -43,11 +43,11 @@ python3 scripts/benchmark.py run --target minmea --target oscs-stmr --compare ph
 Compare two run files later, or store a run as the baseline after you accept its differences. Several runs can be merged, so a slow target can be re-baselined alone: later runs win per target and, within a bug, per replay. A replay the later run did not run keeps its earlier outcome, and the bug's status is decided again over the merged replays (QCBOR-02 and QCBOR-03 replay on two targets). Storing refuses a run that loses a bug unless you pass `--force`.
 
 ```bash
-python3 scripts/benchmark.py compare phase0-r1 path/to/run.json --verbose
+python3 benchmark/benchmark.py compare phase0-r1 path/to/run.json --verbose
 ```
 
 ```bash
-python3 scripts/benchmark.py baseline --run path/to/run.json --name phase0-<step>
+python3 benchmark/benchmark.py baseline --run path/to/run.json --name phase0-<step>
 ```
 
 A selection that skips a bug or target reports it as `not_compared`, never as a pass or a loss. `compare --require-all` turns a bug that did not run into a failure.
@@ -71,7 +71,7 @@ The Spec-Skill paper's per-call-layer x509-parser results are in the manifest's 
 **Phase 0 (seeded bugs).** Small libraries (`s01` to `s09`), each with one verified bug that Phases 1 and 2 find only when Phase 0 reports the right sources, flags and entry points, plus decoys that a wrong Phase 0 turns into false positives. `s08` needs a well-formed input, so it is found only with the seeds recorded from its tests. A fixed mechanical harness policy replaces the manifest's harnesses (one dispatch harness per link unit or split cluster, one case per callable entry point), so Phase 0 alone decides what gets fuzzed and analysed. The run passes when every bug is found and no decoy fires.
 
 ```bash
-python3 scripts/benchmark.py seeded [--project s04_force_include] [--fuzz-budget 30] [--no-seeds] [--dry-run]
+python3 benchmark/benchmark.py seeded [--project s04_force_include] [--fuzz-budget 30] [--no-seeds] [--dry-run]
 ```
 
 `benchmark.py seeded` passes its arguments to `benchmark_seeded.py run`. Results go to `<work-dir>/results/<run-id>.json` and `.md`; `benchmark_seeded.py score RESULTS.json` re-scores existing run directories.
@@ -144,7 +144,7 @@ Each of these is real behavior of the pipeline today. They show up in every comp
 The deterministic run leaves each target's run directory ready for Phase 3 (`<work-dir>/runs/<run-id>/<target>/run-1`). Drive `/framac-wp` on it from an LLM host, then add its metrics to the run file:
 
 ```bash
-python3 scripts/benchmark.py measure-llm --run-file run.json --target minmea --out run-llm.json
+python3 benchmark/benchmark.py measure-llm --run-file run.json --target minmea --out run-llm.json
 ```
 
 This adds per-wave function rates, stalls, dispatches, WP containers and goal counts. Tokens and exact prover iterations exist only if the host reports them through `--host-usage` (`{"agents": {"<id>": {"input_tokens": N, "output_tokens": N, "iterations": N}}}`); otherwise they stay null rather than estimated.
@@ -155,22 +155,22 @@ The projected frame skeleton (`scripts/frame_skeleton.py`, facts schema 2) can b
 
 ## A/B testing prover briefs
 
-[`../../scripts/benchmark_briefs.py`](../../scripts/benchmark_briefs.py) uses the 901 small assert programs of the spectool dataset (autobench, live24, live25). The dataset stays outside this repository and its path is always a parameter, because some file names look like student identifiers. [`../../benchmark/briefs_sample.json`](../../benchmark/briefs_sample.json) holds only content digests, so never add file names to it. The sample is 10 programs per corpus, ranked by a salted digest of their content, so moving or renaming the dataset does not change it.
+[`../../benchmark/benchmark_briefs.py`](../../benchmark/benchmark_briefs.py) uses the 901 small assert programs of the spectool dataset (autobench, live24, live25). The dataset stays outside this repository and its path is always a parameter, because some file names look like student identifiers. [`../../benchmark/briefs_sample.json`](../../benchmark/briefs_sample.json) holds only content digests, so never add file names to it. The sample is 10 programs per corpus, ranked by a salted digest of their content, so moving or renaming the dataset does not change it.
 
 The unannotated programs give a floor with no LLM: none of the 30 is proved in the stored baseline, so every program can tell briefs apart. It took 26 minutes, and `run --briefs-dataset <dir>` also stores it in the run file.
 
 ```bash
-python3 scripts/benchmark_briefs.py control --dataset path/to/dataset
+python3 benchmark/benchmark_briefs.py control --dataset path/to/dataset
 ```
 
 To compare briefs, write one task per program and arm, have an LLM host answer each `task.md` by writing `answer.c` (and optionally `usage.json`) next to it, then judge:
 
 ```bash
-python3 scripts/benchmark_briefs.py prepare --dataset path/to/dataset --out ab --arm current=skills/framac-wp/prover_brief.md --arm candidate=path/to/new_brief.md
+python3 benchmark/benchmark_briefs.py prepare --dataset path/to/dataset --out ab --arm current=skills/framac-wp/prover_brief.md --arm candidate=path/to/new_brief.md
 ```
 
 ```bash
-python3 scripts/benchmark_briefs.py judge --dir ab
+python3 benchmark/benchmark_briefs.py judge --dir ab
 ```
 
 The judge uses this pipeline's oracles, not the dataset's:
@@ -191,4 +191,4 @@ Add an entry to the manifest's `targets` with:
 - one harness per harness module, with its link `unit` (a module is the unit itself or a sub-module of it). Harnesses use `generate_harness.py`'s options, so `call_expr`, or `eva_expr` and `fuzz_expr`, say what Eva and LibFuzzer call;
 - optionally a `threat_model` (a file under [`../../benchmark/assets/`](../../benchmark/assets/), pinned by sha256) and the reach-gate exemptions its harnesses need (`reach_exempt_modules`, `reach_gaps_accepted`), each with a reason.
 
-Files the harness needs go under `benchmark/assets/`. `python3 scripts/benchmark.py check-manifest` validates the result, and `run --target <id> --phase0-only` checks the build and the harness without the analysis. Phase 0 stops when a harness's `unit` does not match the DAG. `python3 scripts/benchmark.py migrate-units --dag <target>=<callgraph_dag.json>` fills in each module's `unit` from the DAG of a run (`--dry-run` prints the changes). Changing a target's harness, scope or tuning warns in the next comparison, because its counts are no longer like for like. The recipe and the threat model are not part of the harness digest.
+Files the harness needs go under `benchmark/assets/`. `python3 benchmark/benchmark.py check-manifest` validates the result, and `run --target <id> --phase0-only` checks the build and the harness without the analysis. Phase 0 stops when a harness's `unit` does not match the DAG. `python3 benchmark/benchmark.py migrate-units --dag <target>=<callgraph_dag.json>` fills in each module's `unit` from the DAG of a run (`--dry-run` prints the changes). Changing a target's harness, scope or tuning warns in the next comparison, because its counts are no longer like for like. The recipe and the threat model are not part of the harness digest.

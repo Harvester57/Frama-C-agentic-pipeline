@@ -104,5 +104,5 @@ def test_moved_pdf_leaves_an_orphan_but_hand_written_markdown_is_ignored(tmp_pat
 
 
 def test_committed_reference_markdown_is_up_to_date():
-    # Regenerate with `python scripts/extract_references.py` after adding or replacing a PDF.
+    # Regenerate with `python tools/extract_references.py` after adding or replacing a PDF.
     assert stale_outputs(DEFAULT_ROOT) == []

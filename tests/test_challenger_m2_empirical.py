@@ -5,7 +5,7 @@ Author: challenger_m2_1
 Empirically challenges:
 1. `function_id` pattern across schemas (build_capture, phase0_model, security_props)
 2. Threat model `size` pattern in schemas/threat_model.schema.json
-3. `benchmark.assert_no_host_paths` in scripts/benchmark.py
+3. `benchmark.assert_no_host_paths` in benchmark/benchmark.py
 4. `minischema.compile_pattern` in scripts/minischema.py
 """
 
@@ -221,7 +221,7 @@ class TestThreatModelSizePattern:
 
 
 class TestBenchmarkAssertNoHostPaths:
-    """Adversarial stress-test for host path detection in scripts/benchmark.py."""
+    """Adversarial stress-test for host path detection in benchmark/benchmark.py."""
 
     @pytest.mark.parametrize(
         "host_path",

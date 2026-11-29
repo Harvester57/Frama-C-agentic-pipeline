@@ -2,17 +2,10 @@
 *
 
 # Allow only the directories copied by Dockerfile
+# (benchmark/ and tools/ stay excluded by the default `*` rule; scripts/image_toolchain.py stays
+# in scripts/ because CI runs it inside both containers)
 !scripts/
 !scripts/**
-# Exclude non-product scripts from Docker images (kept in git for host-side benchmarking/maintenance;
-# scripts/image_toolchain.py stays in the image because CI runs it inside both containers)
-scripts/benchmark.py
-scripts/benchmark_briefs.py
-scripts/benchmark_compare.py
-scripts/benchmark_seeded.py
-scripts/extract_references.py
-scripts/libc_gap_report.py
-scripts/wp_residual_census.py
 !templates/
 !templates/**
 templates/**/*.md

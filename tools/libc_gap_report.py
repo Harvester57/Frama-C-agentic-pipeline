@@ -48,8 +48,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from acsl_ast import AcslError, Token, tokenize_c_acsl
-from patterns import ASSIGNS_RE
+_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from acsl_ast import AcslError, Token, tokenize_c_acsl  # noqa: E402
+from patterns import ASSIGNS_RE  # noqa: E402
 
 MODEL_REL = Path("workspace") / "reports" / "phase0_model.json"
 _RUN_DIR_RE = re.compile(r"run-\d+\Z")

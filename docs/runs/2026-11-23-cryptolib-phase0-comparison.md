@@ -90,7 +90,7 @@ Run 2 did not continue past the reach gate, so its ledger seed and the Eva/fuzz 
 4. **Seeds from CryptoLib's tests:** **fixed on `main` in `4c88db5`** (see the first rerun below). The 16 unit tests were copied to `build/internal/bin/` and deleted by a CMake `POST_BUILD` step, so the seed recorder found none of them (`not_built`). Every baseline since `phase0-i9` had this.
 5. **Keep the recorded global setup in trace-derived cases:** **fixed on `main` in `f7784ce`** for sequence cases (see the second rerun below). The 164 single cases still run without configuration.
 6. **A threat model for CryptoLib** would bring back Layers 4 to 6 (0 security properties today) and replace the default trust split (193 untrusted / 39 trusted).
-7. **`--phase0-only` comparisons:** **fixed on `main` in `8ef9c98`** in [`../../scripts/benchmark.py`](../../scripts/benchmark.py) and [`../../scripts/benchmark_compare.py`](../../scripts/benchmark_compare.py) (`selection.phase0_only: true`, post-Phase-0 stages reported as `not_compared`, per-stage `stage_time` rows; see [`../troubleshooting/resources-and-infra.md`](../troubleshooting/resources-and-infra.md)).
+7. **`--phase0-only` comparisons:** **fixed on `main` in `8ef9c98`** in [`../../benchmark/benchmark.py`](../../benchmark/benchmark.py) and [`../../benchmark/benchmark_compare.py`](../../benchmark/benchmark_compare.py) (`selection.phase0_only: true`, post-Phase-0 stages reported as `not_compared`, per-stage `stage_time` rows; see [`../troubleshooting/resources-and-infra.md`](../troubleshooting/resources-and-infra.md)).
 
 ## Rerun After the Seed Fix (`4c88db5`)
 

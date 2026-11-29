@@ -10,7 +10,7 @@ directory's README and each project's truth.json). Acceptance: 9/9 bugs found, 0
     benchmark_seeded.py score RESULTS.json [--work-dir DIR] [--corpus DIR]   # re-score existing run dirs
     benchmark_seeded.py inner --repo NAME [--fuzz-budget 30]                 # container side, from `run`
 
-Host side (`run`), per project, every stage through the real wrapper (scripts/benchmark.py `run_stage`):
+Host side (`run`), per project, every stage through the real wrapper (benchmark/benchmark.py `run_stage`):
 
   1. the project, without `repro/` and `truth.json`, is copied to <work-dir>/runs/<run-id>/<project>/target
      (the read-only mount); the run directory is <work-dir>/runs/<run-id>/<project>/run-1;
@@ -79,16 +79,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent
+_HOST_SCRIPTS = _HERE.parent / "scripts"
+for _p in (_HERE, _HOST_SCRIPTS if _HOST_SCRIPTS.is_dir() else Path("/opt/framac-pipeline/scripts")):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import benchmark  # noqa: E402
 import harness_smoke  # noqa: E402
 import resources  # noqa: E402
 from patterns import KERNEL_RENAME_RE  # noqa: E402
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
+SCRIPTS_DIR = benchmark.SCRIPTS_DIR
 CORPUS = benchmark.PIPELINE_ROOT / "tests" / "fixtures" / "phase0" / "seeded"
-CONTAINER_SELF = f"{benchmark.CONTAINER_SCRIPTS}/benchmark_seeded.py"
+CONTAINER_SELF = f"{benchmark.CONTAINER_BENCH}/benchmark_seeded.py"
 PM = f"python3 {benchmark.CONTAINER_SCRIPTS}/pipeline_make.py"
 DEFAULT_FUZZ_BUDGET = 30
 MAX_CASES = 64
@@ -872,6 +876,7 @@ def run_project(proj: Path, work_dir: Path, run_id: str, fuzz_budget: int, seeds
         raise benchmark.BenchmarkError(f"{base} already exists: pass a new --run-id")
     shutil.copytree(proj, mount, ignore=shutil.ignore_patterns(*TARGET_EXCLUDES))
     (run_dir / benchmark.BENCH_SUBDIR).mkdir(parents=True)
+    benchmark.stage_runner_scripts(run_dir)
     spec = project_spec(proj, truth, seeds)
     benchmark.write_json(run_dir / benchmark.BENCH_SUBDIR / "spec.json", spec)
     repo = spec["repo"]

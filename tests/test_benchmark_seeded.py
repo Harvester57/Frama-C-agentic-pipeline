@@ -1,4 +1,4 @@
-"""The benchmark's `phase0` seeded-bug set (scripts/benchmark_seeded.py): harness policy and scoring, no Docker."""
+"""The benchmark's `phase0` seeded-bug set (benchmark/benchmark_seeded.py): harness policy and scoring, no Docker."""
 
 import json
 import shutil

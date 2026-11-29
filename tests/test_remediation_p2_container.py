@@ -170,11 +170,9 @@ def test_image_is_usable_by_a_non_root_uid_and_ships_docs_references():
     assert "!docs/references/" in ignore and "!docs/references/**" in ignore
     assert "docs/references/**/*.pdf" in ignore
     assert "!docs/" not in ignore and "!docs/**" not in ignore  # the rest of docs/ stays out of the context
+    assert "!benchmark/" not in ignore and "!benchmark/**" not in ignore  # benchmark runners stay out of the image
+    assert "!tools/" not in ignore and "!tools/**" not in ignore  # maintenance/diagnostic tools stay out of the image
     for excluded in (
-        "scripts/benchmark.py",
-        "scripts/extract_references.py",
-        "scripts/libc_gap_report.py",
-        "scripts/wp_residual_census.py",
         "skills/run-supervisor/",
         "skills/paper-assessment/",
         "skills/upstream-bug-report/",

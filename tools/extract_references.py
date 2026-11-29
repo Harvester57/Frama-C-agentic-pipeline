@@ -41,7 +41,7 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent / "docs" / "references"
 INDEX_NAME = "INDEX.md"
-GENERATOR = "scripts/extract_references.py"
+GENERATOR = "tools/extract_references.py"
 
 _HASH_RE = re.compile(r"<!-- source: (?P<pdf>\S+) sha256:(?P<sha>[0-9a-f]{64}) ")
 

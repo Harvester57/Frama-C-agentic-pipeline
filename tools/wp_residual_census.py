@@ -38,7 +38,7 @@ Fail closed: a report that cannot be read or has the wrong shape is counted and 
 `reports.unreadable`, never dropped. A missing WP report directory is an error.
 
 Usage:
-  python scripts/wp_residual_census.py --run-dir <run> [--out f.json] [--format json|table] [--near-miss N]
+  python tools/wp_residual_census.py --run-dir <run> [--out f.json] [--format json|table] [--near-miss N]
 """
 
 from __future__ import annotations
@@ -53,7 +53,17 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from framac_common import ArtifactError, atomic_write_json, load_json_optional, load_json_strict, to_run_relative
+_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from framac_common import (  # noqa: E402
+    ArtifactError,
+    atomic_write_json,
+    load_json_optional,
+    load_json_strict,
+    to_run_relative,
+)
 
 # Where promoted WP reports live, in the order wp_scheduler.py looks for them.
 WP_REPORT_DIRS = ("workspace/reports/wp", "reports/wp")

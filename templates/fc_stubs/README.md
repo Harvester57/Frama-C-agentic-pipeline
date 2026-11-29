@@ -355,7 +355,7 @@ are in `fc_link.h` because `stub_check.py shipped` compiles `link.h` without `_G
 `struct dl_phdr_info` is incomplete.
 - The header assumes x86_64 LP64 (ioctl encoding, syscall numbers, `long` literals) and says so
   with a `_Static_assert` on `sizeof(long)` and `sizeof(void *)`: another machdep stops at parse time.
-- **What to add next:** [`../../scripts/libc_gap_report.py`](../../scripts/libc_gap_report.py) lists, over
+- **What to add next:** [`../../tools/libc_gap_report.py`](../../tools/libc_gap_report.py) lists, over
   the Phase 0 models of one or more runs, the external functions called that neither `__fc_libc` nor
   these stubs give a contract with `assigns` (run it in the analysis image, where it finds the libc
   through `frama-c -print-share-path`). Gaps come first, most-called first.

@@ -238,14 +238,14 @@ frama-c/
 │   │                           #   function_facts, function_slice, frame_skeleton, spec_kb, proof_carry,
 │   │                           #   decision_point_check
 │   │                           # Phase 4: ledger, validate_artifacts, generate_report
-│   │                           # Measurement: benchmark*, mutation_check, wp_residual_census
+│   │                           # Measurement: mutation_check
 │   └──                         # Infrastructure: pipeline_make, resources, cache, sandbox_exec
 ├── schemas/                    # JSON Schemas, one per shared artifact
 ├── templates/                  # pipeline.mk, the dual harness template, E-ACSL runtime and canary, fc_stubs/, acsl/,
 │                               # metacsl/ (Layers 4-6) and codeql/
-├── benchmark/                  # Benchmark manifest, harness assets, fixed brief sample & stored baseline
+├── benchmark/                  # Benchmark runners (benchmark*.py), manifest, harness assets & fixed brief sample
 ├── tests/                      # Pytest unit and integration test suite
-├── tools/                      # Repository guardrails, skill mirror sync, and upstream filing tools
+├── tools/                      # Repository guardrails, diagnostics (wp_residual_census, libc_gap_report), reference extraction, skill mirror sync & upstream filing tools
 └── docs/                       # Documentation hub
     ├── guides/                 # How the pipeline works today
     ├── troubleshooting/        # Symptom, cause and fix catalogs
