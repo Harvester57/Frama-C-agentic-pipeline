@@ -236,29 +236,6 @@ def test_struct_return_records_a_not_applicable_stub(tmp_path: Path) -> None:
     assert not any("{ return 0; }" in text for text in calls)
 
 
-def test_stub_switch_off_drops_only_the_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FRAMAC_MUTATION_STUB", "OFF")
-    c_file = _write(tmp_path, "a.c", ADD_SRC)
-    f = mc.check_function(
-        c_file, "add", "-I.", tmp_path / "out", wp_runner=lambda *a, **k: _unproven(("ensures", "Unknown"))
-    )
-    assert "trivial_body_rejected" not in f
-    assert not any(d["mutant"].startswith("trivial") for d in f["details"])
-    assert f["impl_mutants"] == 0 and f["precision"] is None
-    # The corrected criterion still applies to the other mutants.
-    v = mc.check_function(
-        _write(tmp_path, "c.c", VOID_SRC),
-        "clamp",
-        "-I.",
-        tmp_path / "o2",
-        wp_runner=lambda *a, **k: _unproven(("ensures", "Unknown")),
-    )
-    assert v["rejected"] == v["impl_mutants"] == 1
-    run_dir = _fake_run(tmp_path)
-    totals = mc.run_mutation_check(run_dir, wp_runner=lambda *a, **k: {"status": "all_proven"})["totals"]
-    assert "trivial_body_checked" not in totals
-
-
 def test_run_mutation_check_trivial_body_totals(tmp_path: Path) -> None:
     run_dir = _fake_run(tmp_path)
     work = run_dir / "workspace" / "work"
@@ -1313,26 +1290,6 @@ def test_by_value_struct_runs_param_stub_without_synthetic_na(
     assert res["trivial_body_rejected"] is expected
     assert res["impl_mutants"] == 1 and res["impl_not_applicable"] == 0
     assert res["precision"] == (1.0 if expected else 0.0)
-
-
-@pytest.mark.unit
-def test_stub_switch_off_drops_param_stubs_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FRAMAC_MUTATION_STUB", "off")
-    add_file = _write(tmp_path, "a.c", ADD_SRC)
-    res_add = mc.check_function(
-        add_file, "add", "-I.", tmp_path / "out_add", wp_runner=lambda *a, **k: _unproven(("ensures", "Unknown"))
-    )
-    assert "trivial_body_rejected" not in res_add
-    assert not any(d["mutant"].startswith("trivial") for d in res_add["details"])
-    assert res_add["impl_mutants"] == 0 and res_add["precision"] is None
-
-    sum_file = _write(tmp_path, "m.c", SRC)
-    res_sum = mc.check_function(
-        sum_file, "sum", "-I.", tmp_path / "out_sum", wp_runner=lambda *a, **k: _unproven(("ensures", "Invalid"))
-    )
-    assert "trivial_body_rejected" not in res_sum
-    assert [d["mutant"] for d in res_sum["details"] if d["kind"] == "impl"] == ["flip-<", "return-0-to-1"]
-    assert res_sum["impl_mutants"] == 2 and res_sum["rejected"] == 2 and res_sum["precision"] == 1.0
 
 
 @pytest.mark.unit

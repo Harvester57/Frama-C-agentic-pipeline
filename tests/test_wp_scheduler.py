@@ -1166,28 +1166,6 @@ def test_requeue_stale_agents_and_accept_a_late_result(sim):
     assert S.cmd_complete("prove-g")["action"] == "stale_agent"
 
 
-def test_waves_mode_keeps_a_barrier_between_waves(sim, monkeypatch):
-    sim.build(
-        {
-            "a": ("src/m/a.c", "m", ["b"]),
-            "b": ("src/m/b.c", "m", ["c"]),
-            "c": ("src/m/c.c", "m", []),
-            "d": ("src/m/d.c", "m", []),
-        }
-    )
-    S.cmd_init()
-    monkeypatch.setenv("FRAMAC_SCHEDULER", "waves")
-    nxt = S.cmd_next("auto", prepare=True)
-    assert nxt["mode"] == "waves" and sorted(ids(nxt)) == ["prove:src/m/c.c#c", "prove:src/m/d.c#d"]
-    sim.finish("prove-c", "c", "src/m/c.c", force=True)
-    assert ready() == []  # wave 0 still has d running
-    monkeypatch.delenv("FRAMAC_SCHEDULER")
-    assert ready() == ["prove:src/m/b.c#b"]  # the ready queue would not wait
-    monkeypatch.setenv("FRAMAC_SCHEDULER", "waves")
-    sim.finish("prove-d", "d", "src/m/d.c")
-    assert ids(S.cmd_next("auto", prepare=True)) == ["prove:src/m/b.c#b"]
-
-
 def test_real_overlay_prepare_and_merge_round_trip(sim, monkeypatch):
     """The scheduler against the real prepare_agent / merge_agent_batch (only the WP subprocess is faked)."""
     target = sim.run_dir.parent / "target"
@@ -2326,14 +2304,8 @@ def test_negotiate_evidence_caps_goals_and_finds_the_callee_by_name(run_dir, mon
     assert S._callee_history(state, neg) is None  # no prover of g recorded a candidate
 
 
-def test_negotiate_evidence_is_off_with_the_switch_and_never_raises(run_dir, monkeypatch):
+def test_negotiate_evidence_never_raises(run_dir):
     state, neg = _negotiate_evidence_state(run_dir)
-    monkeypatch.setenv("FRAMAC_NEGOTIATE_EVIDENCE", "OFF")
-    kw = S._prepare_kwargs(neg, state)
-    assert "caller_evidence" not in kw and "callee_history" not in kw
-    assert "caller_evidence_goals" not in S._describe(neg, None, state)
-
-    monkeypatch.setenv("FRAMAC_NEGOTIATE_EVIDENCE", "on")
     (run_dir / "agents/prove-f/artifacts/wp_f.json").write_text("{not json", encoding="utf-8")
     (run_dir / "agents/prove-g/scratch/candidates").mkdir(parents=True)
     (run_dir / "agents/prove-g/scratch/candidates/state.json").write_text("[]", encoding="utf-8")

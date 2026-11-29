@@ -43,26 +43,18 @@ form) or left out; the prover must check it against the code. `assigns \\nothing
 the function writes nothing caller-visible directly AND every call it makes reaches a module
 function that writes nothing either, transitively (`write_free_callees`, computed over the
 module by function_facts); otherwise a function without direct writes gets no assigns entry,
-status `partial`, and a note naming the calls that may write. FRAMAC_FRAME_SKELETON=off disables
-the projection (A/B ablation), yielding {"status": "disabled"}.
+status `partial`, and a note naming the calls that may write.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Collection
 
-SKELETON_ENV = "FRAMAC_FRAME_SKELETON"
 MAX_BLOCKERS_SHOWN = 6
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _INT_RE = re.compile(r"\d+[uUlL]*")
-
-
-def enabled() -> bool:
-    """FRAMAC_FRAME_SKELETON=off: no skeleton, for A/B comparisons."""
-    return (os.environ.get(SKELETON_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
 
 
 # ---------------------------------------------------------------------------
@@ -584,8 +576,6 @@ def compute(record: dict, write_free_callees: Collection[str] | None = None) -> 
     memory, even through their own calls. `assigns \\nothing` is projected only for a function with no
     direct write whose every call reaches one of them; None means "unknown", so any call blocks it.
     """
-    if not enabled():
-        return {"status": "disabled"}
     try:
         return _compute(record, write_free_callees)
     except Exception as exc:  # a skeleton is a hint; never break facts generation

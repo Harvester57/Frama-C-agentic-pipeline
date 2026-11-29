@@ -602,62 +602,6 @@ def test_p2a_explore_mode_gated_by_flag_and_uses_prebuilt_san(tmp_path: Path, mo
     schema = minischema.load_schema(FUZZ_REPORT_SCHEMA)
     assert minischema.validate(rep, schema) == []
 
-    # 2. With FRAMAC_FUZZ_EXPLORE_JUDGE=off (legacy default): --engine auto runs dual-engine 50/50 split!
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    executed_bins.clear()
-    executed_times.clear()
-
-    def fake_build(srcs, out_b, **opts):
-        eng = opts.get("engine", "auto")
-        if eng == "sanitizers":
-            return {
-                "compile": {"returncode": 0, "binary": str(san_bin), "engine": "sanitizers"},
-                "engine_used": "sanitizers",
-                "engine_fallback_reason": None,
-                "eacsl_compile_attempt": None,
-                "sources": list(srcs),
-            }
-        return {
-            "compile": {"returncode": 0, "binary": str(eacsl_bin), "engine": "eacsl"},
-            "engine_used": "eacsl",
-            "engine_fallback_reason": None,
-            "eacsl_compile_attempt": None,
-            "sources": list(srcs),
-        }
-
-    monkeypatch.setattr(fuzz_build, "build_module_binary", fake_build)
-    legacy_json = tmp_path / "legacy.json"
-    rc_leg = R.main(
-        [
-            "campaign",
-            "--module",
-            "mod",
-            "--sources",
-            str(harness),
-            "--out-bin",
-            str(tmp_path / "fuzz_mod"),
-            "--engine",
-            "auto",
-            "--max-time",
-            "80",
-            "--workers",
-            "2",
-            "--corpus-dir",
-            str(corpus),
-            "--artifacts-dir",
-            str(artifacts),
-            "--out-json",
-            str(legacy_json),
-        ]
-    )
-    assert rc_leg == 0
-    leg_rep = json.loads(legacy_json.read_text(encoding="utf-8"))
-    assert leg_rep["engine_used"] == R.DUAL_ENGINE
-    assert "discovering_step" not in leg_rep
-    assert executed_bins == [san_bin, eacsl_bin]
-    assert executed_times == [40, 40]
-    assert minischema.validate(leg_rep, schema) == []
-
 
 # --- 5. P2d standalone `judge` subcommand ----------------------------------------------------
 

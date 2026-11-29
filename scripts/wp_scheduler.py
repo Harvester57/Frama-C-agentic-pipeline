@@ -26,7 +26,7 @@ negotiate:<file>#<callee>, plus virtual gate:<module> nodes.
 
 State lives in state/wp_schedule.json and is only read and written under the run-wide `ledger`
 lock. Merges run outside that lock: they take the `merge` lock themselves, and the lock order is
-always ledger -> merge. FRAMAC_SCHEDULER=waves restores wave-by-wave dispatch with barriers.
+always ledger -> merge.
 """
 
 from __future__ import annotations
@@ -57,8 +57,6 @@ import acsl_ast  # noqa: E402
 import checkpoint  # noqa: E402
 import contract_negotiator  # noqa: E402
 import crash_triage  # noqa: E402
-import function_facts  # noqa: E402
-import harness_smoke  # noqa: E402
 import ledger  # noqa: E402
 import loop_seeds  # noqa: E402
 import phase0_gates  # noqa: E402
@@ -131,9 +129,7 @@ MAX_NEGOTIATION_ROUNDS_PER_CALLEE = 3
 # NEGOTIATION_CLOSED_AFTER_DISPATCH instead (`_negotiation_request_note`).
 NOT_DISPATCHED = spec_kb.STRUCTURAL_REJECTION_PREFIX
 NEGOTIATION_CLOSED_AFTER_DISPATCH = "closed after dispatch"
-# Seam evidence in a negotiate brief (A/B switch FRAMAC_NEGOTIATE_EVIDENCE, `off` disables): each caller's unproven
-# goals at the call site and the callee's previous prover run.
-NEGOTIATE_EVIDENCE_ENV = "FRAMAC_NEGOTIATE_EVIDENCE"
+# Seam evidence in a negotiate brief: each caller's unproven goals at the call site and the callee's previous prover run.
 MAX_EVIDENCE_GOALS_PER_CALLER = 12
 _SEAM_BUCKETS = frozenset({"step_c_caller_precondition", "step_c_contract_postcondition"})
 MAX_MERGE_ATTEMPTS = 2  # a prover whose merge fails twice is blocked
@@ -168,24 +164,9 @@ _STARTS_WITH_ACSL_CLAUSE_RE = re.compile(
     r"(?:loop\s+(?:invariant|assigns|variant|allocates|frees)|"
     r"requires|ensures|assumes|assigns|allocates|frees|terminates|exits|breaks|continues|returns|decreases|invariant|variant)\b"
 )
-FUZZ_EXPLORE_JUDGE_ENV = "FRAMAC_FUZZ_EXPLORE_JUDGE"
 _EXCLUDED_CANDIDATE_STATUSES = frozenset({"quarantined_by_smoke", "superseded_by_repair"})
 _EXCLUDED_CANDIDATE_KINDS = frozenset({"toolchain_startup_error"})
 _VERIFIER_DECISIONS = frozenset({"confirmed", "needs_validation", "rejected"})
-
-
-def _fuzz_explore_judge_enabled() -> bool:
-    """Whether fuzz explore/judge loop is enabled (`FRAMAC_FUZZ_EXPLORE_JUDGE`, default on; `=off` disables)."""
-    return resources.fuzz_explore_judge_enabled()
-
-
-def _fast_fuzz_repair_enabled() -> bool:
-    """Whether fast fuzz-only repair actions apply when no Eva report exists yet."""
-    return (
-        crash_triage.verifier_breaker_enabled()
-        or harness_smoke.harness_smoke_enabled()
-        or _fuzz_explore_judge_enabled()
-    )
 
 
 def _candidate_excluded_reason(cand: dict) -> str | None:
@@ -604,7 +585,7 @@ def _key(task: dict) -> str:
 
 
 def scheduler_mode() -> str:
-    return "waves" if (os.environ.get("FRAMAC_SCHEDULER") or "").strip().lower() == "waves" else "ready_queue"
+    return "ready_queue"
 
 
 def _tarjan(nodes: Iterable[str], succ: dict[str, list[str]]) -> list[list[str]]:
@@ -2276,24 +2257,6 @@ def _priority_key(task: dict) -> tuple:
     return (tagged, shell_leaf, -int(task.get("height") or 0), -int(task.get("eva_unknowns") or 0), task["id"])
 
 
-def _waves_filter(state: dict) -> Callable[[dict], bool]:
-    """FRAMAC_SCHEDULER=waves: verification, then architects, then prove waves 0..K with barriers."""
-    open_tasks = [t for t in state["tasks"].values() if t["state"] not in TERMINAL]
-    verify_open = any(t["kind"] in ("verify", "repair") for t in open_tasks)
-    arch_open = any(t["kind"] == "arch" for t in open_tasks)
-    waves = [int(t.get("wave") or 0) for t in open_tasks if t["kind"] == "prove"]
-    current = min(waves) if waves else None
-
-    def allowed(task: dict) -> bool:
-        if task["kind"] == "arch":
-            return not verify_open
-        if task["kind"] == "prove":
-            return not verify_open and not arch_open and int(task.get("wave") or 0) == current
-        return True
-
-    return allowed
-
-
 def _verify_task_belongs_to_module(task: dict, module: str, ctx: Ctx | None) -> bool:
     return task.get("kind") == "verify" and (
         task.get("module") == module or _verify_harness_module(task, ctx) == module
@@ -2346,14 +2309,12 @@ def _probe_allowed_verify_ids(
     ctx: Ctx | None,
 ) -> tuple[set[str] | None, dict[str, int]]:
     """
-    When `FRAMAC_VERIFIER_BREAKER` is enabled, restrict ready `verify:*` tasks per module:
+    Restrict ready `verify:*` tasks per module via the verifier circuit breaker:
       - If `state["breaker_tripped"][mod]` is set, suppress all pending `verify:*` tasks of `mod`.
       - Otherwise delegate to `crash_triage.select_probe_batch(...)` so modules with `> 3` candidates
         dispatch only up to 2 clustered probes until the probe batch resolves, while modules with
         `<= 3` candidates release immediately.
     """
-    if not crash_triage.verifier_breaker_enabled():
-        return None, {}
     ready_verify_mods: dict[str, list[dict]] = defaultdict(list)
     for t in ready_tasks:
         if t.get("kind") == "verify":
@@ -2456,10 +2417,10 @@ def _hold_verify_siblings(state: dict, ordered: list[dict]) -> list[dict]:
     return out
 
 
-def _ready(state: dict, mode: str, ctx: Ctx | None = None) -> list[dict]:
+def _ready(state: dict, mode: str = "ready_queue", ctx: Ctx | None = None) -> list[dict]:
+    del mode
     view = _View(state, ctx=ctx)
-    allowed = _waves_filter(state) if mode == "waves" else (lambda _task: True)
-    ready_tasks = [t for t in state["tasks"].values() if view.ready(t) and allowed(t)]
+    ready_tasks = [t for t in state["tasks"].values() if view.ready(t)]
     allowed_verify, probe_rank = _probe_allowed_verify_ids(state, ready_tasks, view.ctx)
     if allowed_verify is not None:
         ready_tasks = [t for t in ready_tasks if t["kind"] != "verify" or t["id"] in allowed_verify]
@@ -2723,10 +2684,6 @@ def _replay_reports(fingerprint: str, cand: dict) -> list[str]:
     return found
 
 
-def negotiate_evidence_enabled() -> bool:
-    return os.environ.get(NEGOTIATE_EVIDENCE_ENV, "on").strip().lower() != "off"
-
-
 def _agents_of(state: dict | None, task_id: str) -> list[str]:
     """Agent ids assigned to a task, most recent first (state["agents"] keeps assignment order)."""
     agents = (state or {}).get("agents") or {}
@@ -2889,7 +2846,7 @@ def _task_prepare_kwargs(task: dict, state: dict | None = None) -> dict:
             "c_file": task["file"],
             "header_file": task.get("header"),
             "requests": [by_id[r] for r in task.get("requests") or [] if r in by_id],
-            **(_negotiate_evidence(state, task) if negotiate_evidence_enabled() else {}),
+            **_negotiate_evidence(state, task),
         }
     if kind == "arch":
         return {"module": module, "header_file": task.get("header")}
@@ -2923,12 +2880,11 @@ def _describe(task: dict, ctx: Ctx | None = None, state: dict | None = None) -> 
         by_id = {r.get("id"): r for r in _requests()}
         out["requests"] = [by_id[r] for r in task.get("requests") or [] if r in by_id]
         out["callers"] = list(task.get("callers") or [])
-        if negotiate_evidence_enabled():
-            try:
-                evidence = _caller_evidence(state, task)
-            except Exception:
-                evidence = []
-            out["caller_evidence_goals"] = sum(len(e["goals"]) for e in evidence)
+        try:
+            evidence = _caller_evidence(state, task)
+        except Exception:
+            evidence = []
+        out["caller_evidence_goals"] = sum(len(e["goals"]) for e in evidence)
     elif task["kind"] == "breaker" and task.get("wp_report"):
         out["wp_report"] = task["wp_report"]  # the stalled prover's promoted WP report (unproven goals)
     if task.get("brief_file"):
@@ -2999,15 +2955,13 @@ def _describe_repair(task: dict) -> dict:
     # records it again; build-check needs no re-run (the gate reads the current build report).
     actions.append(f"python3 {SCRIPTS}/pipeline_make.py run reach-gate")
     eva_report = EVA_DIR / f"{mod}.json"
-    if _fast_fuzz_repair_enabled() and not eva_report.is_file():
+    if not eva_report.is_file():
         # Fast fuzz-only repair before Phase 2 Eva: avoid multi-hour module-<mod> (Fuzz + Eva)
         # when no Eva report exists on disk yet.
         actions.append(f"python3 {SCRIPTS}/pipeline_make.py run build-{mod}")
-        if harness_smoke.harness_smoke_enabled():
-            actions.append(f"python3 {SCRIPTS}/pipeline_make.py run smoke-{mod}")
+        actions.append(f"python3 {SCRIPTS}/pipeline_make.py run smoke-{mod}")
         actions.append(f"python3 {SCRIPTS}/pipeline_make.py run fuzz-{mod}")
-        if _fuzz_explore_judge_enabled():
-            actions.append(f"python3 {SCRIPTS}/pipeline_make.py run judge-{mod}")
+        actions.append(f"python3 {SCRIPTS}/pipeline_make.py run judge-{mod}")
         actions.append(
             f"python3 {SCRIPTS}/wp_scheduler.py refresh --module {mod}"
             "  # refuses to close (repair: stale_evidence) until fuzz was re-run on the repaired harness"
@@ -3135,7 +3089,7 @@ def _write_wp_queue(state: dict) -> None:
         {
             "generated_by": "wp_scheduler.py init",
             "generated_at": utc_now(),
-            "scheduler": "ready_queue (FRAMAC_SCHEDULER=waves for the wave procedure)",
+            "scheduler": "ready_queue",
             "queue": [
                 {
                     "task": t["id"],
@@ -3646,8 +3600,6 @@ def _promote_loop_seeds(task: dict, agent_id: str, errors: list) -> str | None:
     records which seeds each prover was offered. Hints only: nothing that decides a status reads it,
     and a missing or malformed report is simply not copied.
     """
-    if not function_facts.loop_seeds_enabled():
-        return None
     function = str(task.get("function") or "")
     src = Path("agents") / agent_id / "scratch" / f"loop_seeds_{function}.json"
     try:
@@ -4704,7 +4656,7 @@ def _complete_verifier(state: dict, ctx: Ctx, task: dict, res: dict, result_path
     if harness_induced and not ing.get("harness_exhausted"):
         # The harness to repair (`pipeline_make.py run module-<harness>`), never a bare link unit.
         _ensure_repair(state, harness_mod, f"harness_induced: {fp}", out, ctx=ctx)
-    if crash_triage.verifier_breaker_enabled() and not ing.get("harness_exhausted"):
+    if not ing.get("harness_exhausted"):
         _maybe_trip_verifier_breaker(state, harness_mod, ctx, out)
     out.update(action="ingested", decision=ing.get("decision"), harness_exhausted=ing.get("harness_exhausted"))
     if ing.get("sink_conflicts"):
@@ -5450,7 +5402,7 @@ def _stale_repair_evidence(ctx: Ctx, module: str) -> tuple[list[dict], list[str]
             path = Path(f"workspace/reports/{kind}/{harness}.json")
             reason = None
             if not path.is_file():
-                if kind == "eva" and _fast_fuzz_repair_enabled():
+                if kind == "eva":
                     # Pre-Phase-2 fast fuzz-only repair: no Eva report exists on disk yet.
                     continue
                 reason = "missing"

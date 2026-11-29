@@ -32,9 +32,7 @@ class TestBenchmarkPostPhase0Stages:
         ("smoke", "judge", "expected"),
         [
             (None, None, ["build", "smoke", "fuzz", "judge", "eva", "coverage", "replay", "ingest", "gate", "queue"]),
-            ("off", "off", ["build", "fuzz", "eva", "coverage", "replay", "ingest", "gate", "queue"]),
             ("on", "off", ["build", "smoke", "fuzz", "eva", "coverage", "replay", "ingest", "gate", "queue"]),
-            ("off", "on", ["build", "fuzz", "judge", "eva", "coverage", "replay", "ingest", "gate", "queue"]),
             ("on", "on", ["build", "smoke", "fuzz", "judge", "eva", "coverage", "replay", "ingest", "gate", "queue"]),
         ],
     )
@@ -60,9 +58,7 @@ class TestBenchmarkPostPhase0Stages:
     @pytest.mark.parametrize(
         ("smoke", "judge", "expected"),
         [
-            ("off", "off", ["build", "eva", "coverage", "ingest", "queue"]),
             ("on", "off", ["build", "smoke", "eva", "coverage", "ingest", "queue"]),
-            ("off", "on", ["build", "eva", "coverage", "ingest", "queue"]),
             ("on", "on", ["build", "smoke", "eva", "coverage", "ingest", "queue"]),
         ],
     )
@@ -99,9 +95,7 @@ class TestBenchmarkSeededStages:
         ("smoke", "judge", "expected_post"),
         [
             (None, None, ["build", "smoke", "fuzz", "judge", "eva", "coverage", "ingest"]),
-            ("off", "off", ["build", "fuzz", "eva", "coverage", "ingest"]),
             ("on", "off", ["build", "smoke", "fuzz", "eva", "coverage", "ingest"]),
-            ("off", "on", ["build", "fuzz", "judge", "eva", "coverage", "ingest"]),
             ("on", "on", ["build", "smoke", "fuzz", "judge", "eva", "coverage", "ingest"]),
         ],
     )

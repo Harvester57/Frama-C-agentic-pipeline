@@ -21,17 +21,6 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 
 
-def test_api_trust_schema_env_flag():
-    assert ah.api_trust_schema_enabled({}) is True
-    assert ah.api_trust_schema_enabled({ah.API_TRUST_SCHEMA_ENV: ""}) is True
-    assert ah.api_trust_schema_enabled({ah.API_TRUST_SCHEMA_ENV: "off"}) is False
-    assert ah.api_trust_schema_enabled({ah.API_TRUST_SCHEMA_ENV: "0"}) is False
-    assert ah.api_trust_schema_enabled({ah.API_TRUST_SCHEMA_ENV: "false"}) is False
-    assert ah.api_trust_schema_enabled({ah.API_TRUST_SCHEMA_ENV: "no"}) is False
-    for val in ("on", "ON", "1", "true", "True", "yes", "YES"):
-        assert ah.api_trust_schema_enabled({ah.API_TRUST_SCHEMA_ENV: val}) is True
-
-
 # ---------------------------------------------------------------------------
 # nanopb-shaped fixture (S1, S2, S3, SD1b, corpus mapping, Eva soundness)
 # ---------------------------------------------------------------------------
@@ -392,7 +381,6 @@ def _nanopb_fixture(
 
 
 def test_nanopb_s1_s2_s3_trusted_schema_never_fuzzed_and_capped_at_4(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _nanopb_fixture()
 
     planned = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts)
@@ -488,7 +476,6 @@ def test_nanopb_s1_s2_s3_trusted_schema_never_fuzzed_and_capped_at_4(monkeypatch
 
 
 def test_nanopb_trusted_param_without_instance_is_auto_exempt(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _nanopb_fixture(include_globals=False)
 
     planned = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts)
@@ -502,7 +489,6 @@ def test_nanopb_trusted_param_without_instance_is_auto_exempt(monkeypatch: pytes
 
 
 def test_nanopb_fallback_input_sources_when_dag_lacks_per_fn_roles(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _nanopb_fixture(per_fn_trust=False, fallback_input_sources=True)
 
     planned = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts)
@@ -515,11 +501,10 @@ def test_nanopb_fallback_input_sources_when_dag_lacks_per_fn_roles(monkeypatch: 
     assert decode_lays[0]["builder"] == "pb_istream_from_buffer"
 
 
-def test_nanopb_flags_off_preserves_legacy_behavior(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
+def test_nanopb_flags_off_preserves_legacy_behavior():
     dag, model, layouts = _nanopb_fixture()
 
-    planned = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts)
+    planned = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts, trust_schema=False)
 
     assert planned["auto_exempt"] == {}
     # Every entry (including pb_ostream_from_buffer and pb_trusted_helper) gets a legacy single case.
@@ -538,7 +523,6 @@ def test_nanopb_flags_off_preserves_legacy_behavior(monkeypatch: pytest.MonkeyPa
 
 def test_nanopb_end_to_end_generate_sidecar_schema_and_corpus_mapping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _nanopb_fixture()
 
     reports = tmp_path / "workspace" / "reports"
@@ -609,15 +593,8 @@ def test_nanopb_end_to_end_generate_sidecar_schema_and_corpus_mapping(tmp_path: 
     written = sorted(p.read_bytes() for p in (tmp_path / "workspace" / "imported_corpus" / "nanopb").iterdir())
     assert written == [bytes([sel]) + seed_payload for sel in sorted(decode_selectors)]
 
-    # With FRAMAC_API_TRUST_SCHEMA=off, fuzz_assets preserves legacy behavior (does not follow builder inits).
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    legacy_sels = fa._whole_input_selectors(sidecar, harness_c, {"pb_decode"})
-    assert legacy_sels == []
-
-
 def test_generate_harness_cli_passes_globals_and_trust(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _nanopb_fixture()
 
     reports = tmp_path / "workspace" / "reports"
@@ -731,7 +708,6 @@ def _libmodbus_fixture() -> tuple[dict[str, Any], dict[str, Any], ah.Declared]:
 def test_libmodbus_backend_matched_constructors(monkeypatch: pytest.MonkeyPatch):
     dag, model, visible = _libmodbus_fixture()
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     planned_on = ah.plan(dag, model, "modbus", "modbus", 256, struct_layouts={}, visible=visible)
     by_fn_on = {
         lay["calls"][0]: stmt
@@ -744,9 +720,8 @@ def test_libmodbus_backend_matched_constructors(monkeypatch: pytest.MonkeyPatch)
     assert "modbus_new_rtu(" in by_fn_on["modbus_rtu_set_serial_mode"]
     assert "modbus_new_tcp(" in by_fn_on["modbus_read_bits"]
 
-    # With flag off, legacy behavior picks fewest-param / alphabetically-first constructor (`modbus_new_tcp`).
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    planned_off = ah.plan(dag, model, "modbus", "modbus", 256, struct_layouts={}, visible=visible)
+    # With trust_schema=False, legacy behavior picks fewest-param / alphabetically-first constructor (`modbus_new_tcp`).
+    planned_off = ah.plan(dag, model, "modbus", "modbus", 256, struct_layouts={}, visible=visible, trust_schema=False)
     by_fn_off = {
         lay["calls"][0]: stmt
         for stmt, lay in zip(planned_off["cases"], planned_off["layouts"], strict=True)
@@ -886,7 +861,6 @@ def _sudo_fixture() -> tuple[dict[str, Any], dict[str, Any], dict[str, dict[str,
 def test_sudo_tailq_stailq_init_and_refcount_skips(monkeypatch: pytest.MonkeyPatch):
     dag, model, layouts = _sudo_fixture()
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     planned = ah.plan(dag, model, "sudo", "sudo", 256, struct_layouts=layouts)
     by_fn = {lay["calls"][0]: stmt for stmt, lay in zip(planned["cases"], planned["layouts"], strict=True)}
 
@@ -907,9 +881,8 @@ def test_sudo_tailq_stailq_init_and_refcount_skips(monkeypatch: pytest.MonkeyPat
         assert planned["skipped"][key] == ah.REFCOUNT_EXEMPT_REASON
         assert key.split("#")[1] not in by_fn
 
-    # Legacy mode (flag off): no TAILQ init, no refcount skip.
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    planned_off = ah.plan(dag, model, "sudo", "sudo", 256, struct_layouts=layouts)
+    # Legacy mode (trust_schema=False): no TAILQ init, no refcount skip.
+    planned_off = ah.plan(dag, model, "sudo", "sudo", 256, struct_layouts=layouts, trust_schema=False)
     by_fn_off = {lay["calls"][0]: stmt for stmt, lay in zip(planned_off["cases"], planned_off["layouts"], strict=True)}
     assert "tqh_last = &c0a0.tqh_first" not in by_fn_off["tailq_push"]
     assert "sudo_rcstr_addref" in by_fn_off
@@ -934,7 +907,6 @@ def test_s2_builder_with_param_sizes_feeds_whole_input_rest_and_maps_corpus(
     (`slots=2, rest=None`) and made `fuzz_assets._whole_input_selectors` map 0 cases.
     """
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _nanopb_fixture(include_globals=False)
     # Real nanopb internal call site records param_sizes=10 on pb_istream_from_buffer(buf, msglen).
     model["functions"]["pb_decode.c#pb_istream_from_buffer"]["param_sizes"] = {"0": {"min": 10, "max": 10}}
@@ -1065,10 +1037,8 @@ def test_s2_builder_with_param_sizes_feeds_whole_input_rest_and_maps_corpus(
     # Also maps when mapped directly to `pb_decode_varint`.
     assert fa._whole_input_selectors(sidecar, harness_c, {"pb_decode_varint"}) == [varint_lay["selector"]]
 
-    # Flag off: legacy behavior preserved (no builder rest mapping in fuzz_assets, no S2 by-value builder).
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    assert fa._whole_input_selectors(sidecar, harness_c, {"pb_decode_varint"}) == []
-    planned_off = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts)
+    # trust_schema=False: legacy behavior preserved (no S2 by-value builder).
+    planned_off = ah.plan(dag, model, "nanopb", "nanopb", 256, struct_layouts=layouts, trust_schema=False)
     varint_off = next(
         (s, lay)
         for s, lay in zip(planned_off["cases"], planned_off["layouts"], strict=True)
@@ -1120,7 +1090,6 @@ def test_s2_pointer_init_builder_with_param_sizes_feeds_whole_input_rest(monkeyp
         },
     }
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     planned = ah.plan(dag, model, "m", "m", 256, struct_layouts={})
     assert len(planned["layouts"]) == 1
     stmt, lay = planned["cases"][0], planned["layouts"][0]
@@ -1131,9 +1100,8 @@ def test_s2_pointer_init_builder_with_param_sizes_feeds_whole_input_rest(monkeyp
     assert "static uint8_t c1a1_empty[1] = {0};" in stmt
     assert "(fuzz_len > fuzz_off) ? (fuzz_buf + fuzz_off) : c1a1_empty" in stmt
 
-    # Flag off: legacy behavior keeps 12-byte param_sizes stack buffer and rest=None.
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    planned_off = ah.plan(dag, model, "m", "m", 256, struct_layouts={})
+    # trust_schema=False: legacy behavior keeps 12-byte param_sizes stack buffer and rest=None.
+    planned_off = ah.plan(dag, model, "m", "m", 256, struct_layouts={}, trust_schema=False)
     parse_off = next(
         (s, lay)
         for s, lay in zip(planned_off["cases"], planned_off["layouts"], strict=True)
@@ -1285,7 +1253,6 @@ def test_nullable_default_allocator_trusted_pointer_and_strict_schema_guardrail(
         "global_variables": {},
     }
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     planned = ah.plan(dag, model, "liblogsrv_a", "liblogsrv_a", 256, struct_layouts={})
     by_fn = {lay["calls"][0]: (stmt, lay) for stmt, lay in zip(planned["cases"], planned["layouts"], strict=True)}
 
@@ -1306,9 +1273,8 @@ def test_nullable_default_allocator_trusted_pointer_and_strict_schema_guardrail(
         == "trusted parameter desc has no instance"
     )
 
-    # Flag off: legacy behavior does NOT pass NULL for allocator without null_defaults doc comment.
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    planned_off = ah.plan(dag, model, "liblogsrv_a", "liblogsrv_a", 256, struct_layouts={})
+    # trust_schema=False: legacy behavior does NOT pass NULL for allocator without null_defaults doc comment.
+    planned_off = ah.plan(dag, model, "liblogsrv_a", "liblogsrv_a", 256, struct_layouts={}, trust_schema=False)
     by_fn_off = {lay["calls"][0]: stmt for stmt, lay in zip(planned_off["cases"], planned_off["layouts"], strict=True)}
     assert "client_message__unpack(NULL," not in by_fn_off["client_message__unpack"]
     assert "client_message__unpack(&c0a0," in by_fn_off["client_message__unpack"]
@@ -1349,7 +1315,6 @@ def test_static_functions_recorded_in_api_auto_exempt(tmp_path: Path, monkeypatc
     dag_path.write_text(json.dumps(dag), encoding="utf-8")
     model_path.write_text(json.dumps(model), encoding="utf-8")
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     res_on = ah.generate(
         module="nanopb",
         header="none",
@@ -1371,8 +1336,7 @@ def test_static_functions_recorded_in_api_auto_exempt(tmp_path: Path, monkeypatc
         assert sidecar_on["api_auto_exempt"][key] == ah.STATIC_NOT_CALLABLE_REASON
         assert res_on["api_auto_exempt"][key] == ah.STATIC_NOT_CALLABLE_REASON
 
-    # Flag off: static functions stay in api_skipped only; api_auto_exempt is absent.
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
+    # trust_schema=False: static functions stay in api_skipped only; api_auto_exempt is absent.
     res_off = ah.generate(
         module="nanopb",
         header="none",
@@ -1381,6 +1345,7 @@ def test_static_functions_recorded_in_api_auto_exempt(tmp_path: Path, monkeypatc
         out_dir=harnesses,
         unit="nanopb",
         auto_prelude=False,
+        trust_schema=False,
         probe=False,
         dag_path=dag_path,
         model_path=model_path,
@@ -1478,7 +1443,6 @@ def test_trusted_cstring_param_is_bound_to_a_literal_not_exempted(monkeypatch: p
     so the text-label map search was never driven. A trusted `const char *` is bound to a fixed
     NUL-terminated literal, a value the application could pass, never to fuzz bytes.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture()
 
     planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts)
@@ -1499,7 +1463,6 @@ def test_trusted_cstring_param_is_bound_to_a_literal_not_exempted(monkeypatch: p
 
 def test_trusted_cstring_param_prefers_the_literal_the_tests_pass(monkeypatch: pytest.MonkeyPatch):
     """The recorded seed traces give the label the target's own tests pass (most frequent wins)."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture()
     traces = [
         [
@@ -1522,7 +1485,6 @@ def test_trusted_cstring_param_prefers_the_literal_the_tests_pass(monkeypatch: p
 
 
 def test_trusted_cstring_recorded_literal_is_escaped(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture()
     text = b'say "hi"? \\'
     traces = [[{"fn": "lookup", "args": {"1": [["s", 0, text.hex()]]}}, {"fn": "other", "args": {}}]]
@@ -1534,7 +1496,6 @@ def test_trusted_cstring_recorded_literal_is_escaped(monkeypatch: pytest.MonkeyP
 
 
 def test_attacker_cstring_param_is_still_fuzzed(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture(attacker=("c", "szLabel", "out"))
 
     planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts)
@@ -1558,7 +1519,6 @@ def test_attacker_cstring_param_is_still_fuzzed(monkeypatch: pytest.MonkeyPatch)
     ],
 )
 def test_trusted_non_string_pointer_stays_exempt(monkeypatch: pytest.MonkeyPatch, variant: dict[str, Any]):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture(**variant)
 
     planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts)
@@ -1584,7 +1544,6 @@ def test_trusted_cstring_beside_a_trusted_scalar_gets_the_literal(
     the unsigned scalar after the label looks like a length, but the threat model leaves it trusted,
     so it is zeroed and the label still gets its literal.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture(after_label=after_label)
 
     planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts)
@@ -1598,7 +1557,6 @@ def test_trusted_cstring_beside_a_trusted_scalar_gets_the_literal(
 
 def test_trusted_cstring_beside_an_attacker_length_stays_exempt(monkeypatch: pytest.MonkeyPatch):
     """A length the attacker controls beside a literal would read past it: no case, as before."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture(after_label=("unsigned long", "uLen"), attacker=("c", "uLen", "out"))
 
     planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts)
@@ -1606,11 +1564,10 @@ def test_trusted_cstring_beside_an_attacker_length_stays_exempt(monkeypatch: pyt
     assert planned["auto_exempt"]["lookup.c#lookup"] == "trusted parameter szLabel has no instance"
 
 
-def test_trusted_cstring_flag_off_is_unchanged(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
+def test_trusted_cstring_flag_off_is_unchanged():
     dag, model, layouts = _cstring_fixture()
 
-    planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts)
+    planned = ah.plan(dag, model, "qcbor", "qcbor", 256, struct_layouts=layouts, trust_schema=False)
 
     assert planned["auto_exempt"] == {}
     (stmt, lay), *_ = _lookup_cases(planned)
@@ -1622,7 +1579,6 @@ def test_trusted_cstring_generate_sidecar_valid_and_both_copies_bind_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _cstring_fixture()
     reports = tmp_path / "workspace" / "reports"
     harnesses = tmp_path / "workspace" / "harnesses"
@@ -1791,7 +1747,6 @@ def test_a_closer_on_a_fresh_context_gets_its_opener_and_data_first(monkeypatch:
     never ran. A closer gets a case that opens first (its paired opener) and adds data from the input,
     since the encoder's initializer reads none.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _stateful_fixture()
 
     planned = ah.plan(dag, model, "lib", "lib", 256, struct_layouts=layouts)
@@ -1821,7 +1776,6 @@ def test_an_in_map_accessor_gets_the_enter_call_first_and_keeps_its_trusted_labe
     the decoder's initializer reads the document, so no data call is added, and the trusted label stays
     a literal, as in the single case.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _stateful_fixture()
 
     planned = ah.plan(dag, model, "lib", "lib", 256, struct_layouts=layouts)
@@ -1854,7 +1808,6 @@ def test_a_recorded_chain_binds_trusted_parameters_as_the_single_cases_do(monkey
     now binds it as the single case does (the recorded literal), and a trusted scalar the application
     chose (the type of map to enter) takes one of the values the target's tests passed, not zero.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _stateful_fixture()
     trace = [
         {"fn": "dec_init", "args": {"2": [["i", 0, "0400000000000000"]]}, "addrs": {"0": "d0"}},
@@ -1892,7 +1845,6 @@ def test_a_by_value_builder_of_a_shared_buffer_assigns_through_its_type(monkeypa
     array, and the by-value builder of its struct was assigned to the array. The drop was silent: a
     sequence case names no entry point, so nothing went to `api_skipped`.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _stateful_fixture()
     trace = [
         {"fn": "enc_init", "args": {}, "addrs": {"0": "e0"}},
@@ -1920,7 +1872,6 @@ def test_stateful_cases_go_first_over_the_case_limit(monkeypatch: pytest.MonkeyP
     The stateful cases come after every single case, a public header function's included: over the
     case limit they are cut first, so no entry point loses its only case to an extra stateful one.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _stateful_fixture()
     hdr = "inc/lib.h#h_peek"
     dag["functions"][hdr] = {"name": "h_peek", "file": "inc/lib.h", "is_static": True, "header": True, "module": "lib"}
@@ -1964,7 +1915,6 @@ def test_generate_reports_a_dropped_sequence_case_and_keeps_both_copies_equal(
     no entry point is reported instead of vanishing.
     """
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _stateful_fixture()
     reports = tmp_path / "workspace" / "reports"
     harnesses = tmp_path / "workspace" / "harnesses"

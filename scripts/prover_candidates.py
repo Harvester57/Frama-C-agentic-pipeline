@@ -13,7 +13,6 @@ either order or in parallel. Only candidates that pass the guardrail are compare
 can raise the proof ratio by excluding inputs. The rank is (failed goals, invalid invariants, trivial clauses added,
 -effective proved goals), lower is better: a clause the prover added that holds whatever the code does (`\\true`,
 `x == x`, `1 <= 2`; acsl_ast.is_trivial_predicate) earns no credit, so it can neither win a tie nor count as progress.
-FRAMAC_CANDIDATE_RANK=legacy restores the earlier (failed, invalid, -proved) rank and progress test.
 
 State, under agents/<id>/scratch/candidates/:
   state.json   the best candidate, the candidates seen, and one history entry per recorded oracle run
@@ -90,9 +89,6 @@ NO_PROGRESS_FOCUS = "no_progress_restore_best_and_finish"
 SCOPE_VIOLATION_FOCUS = "remove_top_level_acsl_declarations"
 DROP_TRIVIAL_FOCUS = "drop_trivial_clauses"
 
-# A/B switch for the rank: "legacy" restores (failed, invalid, -proved); anything else is trivial-aware.
-RANK_MODE_ENV = "FRAMAC_CANDIDATE_RANK"
-LEGACY_RANK = "legacy"
 # Clauses whose goals inflate `proved` when their predicate holds whatever the code does. `requires` is left out: a
 # trivial precondition adds no goal of the function's own, and dropping it changes nothing.
 TRIVIAL_CANDIDATE_KINDS = frozenset({"ensures", "assert", "check", "invariant", "loop invariant"})
@@ -439,17 +435,11 @@ def trivial_added_clauses(scratch: Path, budget: dict, contents: dict[str, bytes
     return found
 
 
-def _legacy_rank() -> bool:
-    return os.environ.get(RANK_MODE_ENV, "trivial_aware").strip().lower() == LEGACY_RANK
-
-
 def _effective_proved(wp: dict) -> int:
     """
-    The proved goals the rank credits. Trivial-aware mode drops one goal per trivial clause added: an under-estimate
+    The proved goals the rank credits. Drops one goal per trivial clause added: an under-estimate
     for a `loop invariant`, which yields two (established and preserved), accepted to keep the count conservative.
     """
-    if _legacy_rank():
-        return int(wp["proved"])
     return max(0, int(wp["proved"]) - int(wp.get("trivial_added") or 0))
 
 
@@ -477,11 +467,9 @@ def _is_refuted(wp: dict, guard: dict) -> bool:
 
 def _rank_key(rank: dict) -> tuple[int, ...]:
     # Fewer failed goals first; among equals, fewer INVALID invariants (establishment/preservation
-    # failures, which must be dropped/regenerated) before more proved goals. Trivial-aware mode then
-    # prefers fewer trivial clauses added and credits only the proved goals they did not add. A rank
-    # written before trivial-aware mode existed has neither field: it counts as no trivial clause.
-    if _legacy_rank():
-        return (rank["failed"], rank.get("invalid", 0), -rank["proved"])
+    # failures, which must be dropped/regenerated) before fewer trivial clauses added, then more
+    # effective proved goals. A rank written before trivial-aware mode existed has neither field:
+    # it counts as no trivial clause.
     effective = rank.get("effective_proved")
     return (
         rank["failed"],
@@ -493,14 +481,13 @@ def _rank_key(rank: dict) -> tuple[int, ...]:
 
 def _highest_proved(state: dict) -> int | None:
     """
-    The highest proved count of any eligible evaluation so far, unless later runs refuted those files. Trivial-aware
-    mode uses the effective count where the history entry has one (entries written before it have only `proved`).
+    The highest effective proved count of any eligible evaluation so far, unless later runs refuted those files
+    (entries written before trivial-aware mode have only `proved`).
     """
     refuted = {digest for digest, cand in state["candidates"].items() if cand["refuted"]}
-    key = "proved" if _legacy_rank() else "effective_proved"
     return max(
         (
-            h["proved"] if h.get(key) is None else h[key]
+            h["proved"] if h.get("effective_proved") is None else h["effective_proved"]
             for h in state["history"]
             if h["eligible"] and h["digest"] not in refuted
         ),
@@ -568,7 +555,7 @@ def _evaluate(scratch: Path, state: dict, digest: str, contents: dict[str, bytes
     else:
         next_action = "continue" if progress else "restore_best_and_finish"
     verdict = {"eligible": True, "rank": rank, "progress": progress, "next_action": next_action}
-    if trivial_added and wp["status"] != "all_proven" and not _legacy_rank():
+    if trivial_added and wp["status"] != "all_proven":
         verdict["next_synthesis_focus"] = DROP_TRIVIAL_FOCUS
     return verdict
 

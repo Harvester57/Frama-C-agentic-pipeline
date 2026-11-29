@@ -1403,14 +1403,6 @@ def _prover_wp_config(
     return reduced, wp_model, model_own, wrap_code_lines
 
 
-def _collect_existing_header_declarations(work_dir: Path, exclude_rels: set[str]) -> set[str]:
-    """Collect top-level ACSL declaration profile keys from all `.h`/`.acsl` files in `work_dir` except `exclude_rels`."""
-    names: set[str] = set()
-    for d in _collect_all_header_declarations_with_metadata(work_dir, exclude_rels):
-        names.add(d.get("profile_key") or d["name"])
-    return names
-
-
 def _supports_kwarg(func: Any, kwarg: str) -> bool:
     """Return True if `func` accepts `kwarg` as a named parameter or via `**kwargs`."""
     try:
@@ -4253,9 +4245,8 @@ def prepare_agent(
             facts_record=facts_record,
         )
         tpl = function_facts.render_conditionals(tpl, features)
-        if spec_kb.enabled():
-            kb_section = spec_kb.kb_section_for(overlay, facts_record)
-    if role in ("prover", "breaker") and spec_kb.enabled():
+        kb_section = spec_kb.kb_section_for(overlay, facts_record)
+    if role in ("prover", "breaker"):
         # Dead ends: clauses refuted on this function (earlier dispatches included) and rejected callee requests.
         kb_section += spec_kb.obstructions_section_for(
             overlay,

@@ -20,7 +20,6 @@ KBSpec's C@All, 2606.21339v2), complementing WP pass/fail:
   the result (`trivial_body_rejected` is True iff every applicable stub is
   rejected, False if any survives, None when none are applicable). Trivial stubs
   are prepended to the implementation mutants (outside max_mutants);
-  FRAMAC_MUTATION_STUB=off disables all of them for A/B runs.
 
 Rejection criterion. The original function is all_proven with the same solver
 budget, so a mutant goal the solvers can no longer prove is evidence that the
@@ -52,7 +51,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import tempfile
@@ -174,11 +172,6 @@ def _flip_rel_ops(clause_text: str) -> str:
         return s
 
     return _ACSL_REL_FLIP_RE.sub(repl, clause_text)
-
-
-def stub_enabled() -> bool:
-    """The trivial-stub mutant runs unless FRAMAC_MUTATION_STUB=off (A/B switch)."""
-    return os.environ.get("FRAMAC_MUTATION_STUB", "on").strip().lower() != "off"
 
 
 def _acsl_text_of_span(span: Span | DeclSpan) -> str:
@@ -778,23 +771,22 @@ def check_function(
     impl = impl_mutants(body, max_mutants)
     stub_names: set[str] = set()
     stub_results: list[bool] = []
-    if stub_enabled():
-        result["trivial_body_rejected"] = None
-        stubs = trivial_stub_mutants(span.text, brace, body_text=body)
-        if not stubs:
-            result["details"].append(
-                {
-                    "mutant": "trivial-stub",
-                    "kind": "impl",
-                    "rejected": False,
-                    "verdict": "not_applicable",
-                    "status": None,
-                    "reason": "no stub body for this return type (struct/union by value, or unparsed declarator)",
-                }
-            )
-        else:
-            stub_names = {name for name, _ in stubs}
-            impl = [*stubs, *impl]  # trivial stubs do not count against max_mutants
+    result["trivial_body_rejected"] = None
+    stubs = trivial_stub_mutants(span.text, brace, body_text=body)
+    if not stubs:
+        result["details"].append(
+            {
+                "mutant": "trivial-stub",
+                "kind": "impl",
+                "rejected": False,
+                "verdict": "not_applicable",
+                "status": None,
+                "reason": "no stub body for this return type (struct/union by value, or unparsed declarator)",
+            }
+        )
+    else:
+        stub_names = {name for name, _ in stubs}
+        impl = [*stubs, *impl]  # trivial stubs do not count against max_mutants
     first_preprocess_error = ""
     with tempfile.TemporaryDirectory(prefix="framac-mutation-") as tmp:
         tmp_path = Path(tmp)
@@ -862,8 +854,7 @@ def check_function(
                             "",
                         )
                 result["details"].append(detail)
-    if stub_enabled():
-        result["trivial_body_rejected"] = all(stub_results) if stub_results else None
+    result["trivial_body_rejected"] = all(stub_results) if stub_results else None
     if result["spec_mutants"]:
         result["completeness"] = round(1 - result["equivalent"] / result["spec_mutants"], 4)
     if result["impl_mutants"]:
@@ -1200,12 +1191,11 @@ def run_mutation_check(
         "impl_not_applicable": sum(f.get("impl_not_applicable", 0) for f in doc["functions"].values()),
         "preprocessing_failed": sum(f.get("preprocessing_failed", 0) for f in doc["functions"].values()),
     }
-    if stub_enabled():
-        checked = [fn for fn, f in doc["functions"].items() if f.get("trivial_body_rejected") is not None]
-        accepted = sorted(fn for fn in checked if doc["functions"][fn]["trivial_body_rejected"] is False)
-        totals["trivial_body_checked"] = len(checked)
-        totals["trivial_body_accepted"] = len(accepted)
-        totals["trivial_body_accepted_functions"] = accepted
+    checked = [fn for fn, f in doc["functions"].items() if f.get("trivial_body_rejected") is not None]
+    accepted = sorted(fn for fn in checked if doc["functions"][fn]["trivial_body_rejected"] is False)
+    totals["trivial_body_checked"] = len(checked)
+    totals["trivial_body_accepted"] = len(accepted)
+    totals["trivial_body_accepted_functions"] = accepted
     comps = [f["completeness"] for f in doc["functions"].values() if f.get("completeness") is not None]
     precs = [f["precision"] for f in doc["functions"].values() if f.get("precision") is not None]
     totals["completeness"] = round(sum(comps) / len(comps), 4) if comps else None

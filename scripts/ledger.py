@@ -48,7 +48,6 @@ result is never written. Every read-modify-write holds the run-wide `ledger` loc
 A rejected candidate is reopened when a tool later reproduces a failure at its sink (a breaker
 crash_found, a guardrail code_fault with a crash input, a new fuzz reproducer), unless the verifier
 cited a refuting tool output (`refutation_basis: checked`); see tool_evidence_on_verified_candidate.
-FRAMAC_REJECTION_REOPEN=off restores the earlier behaviour (the signal is evidence only).
 """
 
 from __future__ import annotations
@@ -562,8 +561,6 @@ def upsert_candidate(
 # ------------------------------------------------- reopening a rejected candidate
 #
 # A rejection made on reasoning alone must not silence a later reproduced crash at the same sink.
-# FRAMAC_REJECTION_REOPEN=off restores the earlier behaviour: the signal is recorded as evidence only.
-REOPEN_ENV = "FRAMAC_REJECTION_REOPEN"
 UNSTATED_BASIS = "unstated"
 # `checked` because ingest read "not reached" from a report (see _dead_code_on_disk): a reproduced
 # crash at that location contradicts the report's reading, so such a rejection is reopened.
@@ -574,11 +571,6 @@ INGEST_RAISED_BASIS_SOURCES = frozenset({"eva_dead", "fuzz_coverage"})
 # `max_repair_attempts` repairs.
 DEFAULT_MAX_REOPENINGS = 2
 HARNESS_DIR = Path("workspace/harnesses")
-
-
-def rejection_reopen_enabled() -> bool:
-    """FRAMAC_REJECTION_REOPEN=off: tool evidence never reopens a rejected candidate (A/B switch)."""
-    return os.environ.get(REOPEN_ENV, "on").strip().lower() != "off"
 
 
 def _harness_state(module: str) -> dict:
@@ -3008,7 +3000,7 @@ def _ingest_judge_report_into_state(
 @ledger_locked
 def cmd_ingest_fuzz(paths: list[Path], judge_reports: list[Path] | None = None) -> dict:
     units, candidates = load_state()
-    reopen = rejection_reopen_enabled()
+    reopen = True
     findings = {f["fingerprint"]: f for f in load_json_optional(FINDINGS, [])}
     mm = ModuleMap.load(".")
     # A failure lands on the function its line lies in, as Eva rows do (a renamed static, `f_0`,
@@ -3465,7 +3457,7 @@ def cmd_ingest_fuzz(paths: list[Path], judge_reports: list[Path] | None = None) 
 def cmd_ingest_judge(paths: list[Path]) -> dict:
     """Ingest one or more P2d E-ACSL judge reports (`workspace/reports/judge/<mod>.json`)."""
     units, candidates = load_state()
-    reopen = rejection_reopen_enabled()
+    reopen = True
     findings = {f["fingerprint"]: f for f in load_json_optional(FINDINGS, [])}
     mm = ModuleMap.load(".")
     index = _dag_line_index(dag=mm.dag)
@@ -5598,8 +5590,8 @@ def cmd_ingest_agent_hypothesis(result_path: Path, module: str | None = None) ->
         raise LedgerError(f"ingest-agent-hypothesis expects prover or breaker result (got {role!r})")
 
     units, candidates = load_state()
-    reopen = rejection_reopen_enabled()
-    findings = {f["fingerprint"]: f for f in load_json_optional(FINDINGS, [])} if reopen else {}
+    reopen = True
+    findings = {f["fingerprint"]: f for f in load_json_optional(FINDINGS, [])}
     reopen_outcomes: list[str] = []
     aid = res["agent_id"]
     file = normalize_file(res["file"])
@@ -6564,8 +6556,6 @@ def _reconcile_sink_conflicts(
         cand = next((c for c in cands if c["fingerprint"] == neg), cands[0] if cands else None)
         if cand is None:
             entry["outcome"] = "awaiting_verdict"
-        elif not rejection_reopen_enabled():
-            entry["outcome"] = "not_reopened"
         elif any((r.get("evidence") or {}).get("source") == SIBLING_VERDICT_SOURCE for r in cand.get("reopened") or []):
             entry["outcome"] = "already_reverified"
         else:
@@ -7079,7 +7069,7 @@ def cmd_ingest_verifier(
     # What a later tool signal needs to know about this rejection (tool_evidence_on_verified_candidate).
     cand.pop("last_rejection", None)
     resolved_recs = [findings[x] for x in resolved_fps]
-    if rejection_reopen_enabled() and all(r["verdict"] == "rejected" for r in resolved_recs):
+    if all(r["verdict"] == "rejected" for r in resolved_recs):
         harness = _harness_state(module)
         last: dict[str, Any] = {
             "at": utc_now(),

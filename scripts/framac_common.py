@@ -193,6 +193,14 @@ def is_pipeline_output_dir(path: Path | str) -> bool:
     return any((p / marker).is_file() for marker in PIPELINE_OUTPUT_MARKERS)
 
 
+ENV_OFF_VALUES = frozenset({"off", "0", "false", "no", "disabled"})
+
+
+def is_env_off(name: str) -> bool:
+    """Return True when environment variable `name` is explicitly set to a disabled value."""
+    return (os.environ.get(name) or "").strip().lower() in ENV_OFF_VALUES
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 

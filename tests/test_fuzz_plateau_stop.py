@@ -301,7 +301,6 @@ def test_plateau_monitor_polls_worker_logs_sends_sigterm_and_records_cpu_saved(
 
     # Now verify `_run_fuzz_campaign_once` + `run_campaign_rounds` surface `stopped_reason='plateau'`,
     # `status='clean'` even when SIGTERM produced rc=-15, and positive `cpu_saved_s`.
-    monkeypatch.delenv(R.FUZZ_PLATEAU_STOP_ENV, raising=False)
     monkeypatch.setattr(R, "enforced_memory_mb", lambda: None)
     monkeypatch.setattr(R, "defined_process_launchers", lambda _b: [])
     # Ensure sandbox_exec.run_sandboxed is untouched so plateau monitor path runs.
@@ -360,14 +359,8 @@ def test_plateau_monitor_polls_worker_logs_sends_sigterm_and_records_cpu_saved(
     assert minischema.validate(report_doc, minischema.load_schema(FUZZ_REPORT_SCHEMA)) == []
 
 
-def test_plateau_stop_env_rollback_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`FRAMAC_FUZZ_PLATEAU_STOP=off` disables the plateau monitor and reports `stopped_reason='budget'`."""
-    assert R.fuzz_plateau_stop_enabled({}) is True
-    assert R.fuzz_plateau_stop_enabled({R.FUZZ_PLATEAU_STOP_ENV: "on"}) is True
-    for off_val in ("off", "OFF", "0", "false", "no"):
-        assert R.fuzz_plateau_stop_enabled({R.FUZZ_PLATEAU_STOP_ENV: off_val}) is False
-
-    monkeypatch.setenv(R.FUZZ_PLATEAU_STOP_ENV, "off")
+def test_plateau_stop_explicit_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Passing `plateau_enabled=False` and `stop_on_crash=False` disables the monitor and reports `stopped_reason='budget'`."""
     monkeypatch.setattr(R, "enforced_memory_mb", lambda: None)
     monkeypatch.setattr(R, "defined_process_launchers", lambda _b: [])
 
@@ -376,7 +369,7 @@ def test_plateau_stop_env_rollback_off(tmp_path: Path, monkeypatch: pytest.Monke
     def fail_if_monitor(*_a, **_kw):
         nonlocal monitor_called
         monitor_called = True
-        raise AssertionError("plateau monitor must not run when FRAMAC_FUZZ_PLATEAU_STOP=off")
+        raise AssertionError("plateau monitor must not run when disabled")
 
     monkeypatch.setattr(R, "_run_sandboxed_with_plateau_monitor", fail_if_monitor)
     monkeypatch.setattr(
@@ -394,7 +387,14 @@ def test_plateau_stop_env_rollback_off(tmp_path: Path, monkeypatch: pytest.Monke
     binary = tmp_path / "fuzz_mod.san"
     binary.write_bytes(b"bin")
     res = R.run_fuzz_campaign(
-        binary, tmp_path / "corpus", tmp_path / "arts", max_time=60, workers=4, profile="standard"
+        binary,
+        tmp_path / "corpus",
+        tmp_path / "arts",
+        max_time=60,
+        workers=4,
+        profile="standard",
+        plateau_enabled=False,
+        stop_on_crash=False,
     )
     assert monitor_called is False
     assert res["status"] == "clean"

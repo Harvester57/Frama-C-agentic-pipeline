@@ -197,7 +197,8 @@ def test_a_campaign_after_build_compiles_nothing(tmp_path, monkeypatch):
     # the campaign's two builds, with its arguments, restore from the cache
     options = R._build_options(args)
     campaign = fuzz_build.build_module_binary(args.sources, args.out_bin, **options)
-    second = fuzz_build.build_module_binary(args.sources, args.out_bin, **{**options, "engine": "sanitizers"})
+    san_out = args.out_bin.with_name(f"{args.out_bin.name}.san")
+    second = fuzz_build.build_module_binary(args.sources, san_out, **{**options, "engine": "sanitizers"})
     assert campaign["compile"]["cache"]["hit"] and second["compile"]["cache"]["hit"]
     assert len(fake.builds()) == builds
 

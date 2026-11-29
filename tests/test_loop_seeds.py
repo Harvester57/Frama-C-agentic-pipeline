@@ -644,34 +644,9 @@ def test_nothing_to_seed_is_reported_not_raised(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_flag_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ff.LOOP_SEEDS_ENV, raising=False)
-    assert ff.loop_seeds_enabled() is True
-    for value in ("on", "1", "TRUE", " yes ", ""):
-        monkeypatch.setenv(ff.LOOP_SEEDS_ENV, value)
-        assert ff.loop_seeds_enabled() is True
-    for value in ("off", "0", "FALSE", " no ", "disabled"):
-        monkeypatch.setenv(ff.LOOP_SEEDS_ENV, value)
-        assert ff.loop_seeds_enabled() is False
-
-
-@pytest.mark.unit
-def test_cli_is_inert_when_the_flag_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    monkeypatch.setenv(ff.LOOP_SEEDS_ENV, "off")
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "sum.c").write_text(SUM_INT, encoding="utf-8")
-    monkeypatch.setattr(ls, "default_wp_runner", lambda *a, **k: pytest.fail("WP must not run"))
-    assert ls.main(["--file", "sum.c", "--function", "sum_int", "--module", "m"]) == 0
-    report = json.loads((tmp_path / ls.REPORT_DIR / "m" / "sum_int.json").read_text(encoding="utf-8"))
-    assert report["status"] == "disabled" and report["candidates"] == []
-    assert "status: disabled" in capsys.readouterr().out
-
-
-@pytest.mark.unit
 def test_cli_finds_facts_runs_the_filters_and_writes_the_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    monkeypatch.setenv(ff.LOOP_SEEDS_ENV, "on")
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "agents" / "p1" / "scratch" / "work" / "src" / "sum.c"
     src.parent.mkdir(parents=True)
@@ -721,7 +696,6 @@ def test_cli_finds_facts_runs_the_filters_and_writes_the_report(
 
 @pytest.mark.unit
 def test_cli_survives_a_crashing_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    monkeypatch.setenv(ff.LOOP_SEEDS_ENV, "on")
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sum.c").write_text(SUM_INT, encoding="utf-8")
     monkeypatch.setattr(ls, "find_facts", lambda *a: _sum_int_record())
@@ -782,13 +756,9 @@ def _features(**on) -> dict[str, bool]:
 
 
 @pytest.mark.unit
-def test_brief_shows_the_seed_step_only_with_the_flag_and_a_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_brief_shows_the_seed_step_only_with_a_loop() -> None:
     marker = "scripts/loop_seeds.py --file agents/{agent_id}/scratch/work/{c_file}"
     assert BRIEF.count(marker) == 1
-    monkeypatch.setenv(ff.LOOP_SEEDS_ENV, "off")
-    assert marker not in ff.render_conditionals(BRIEF, _features(loops=True))
-    assert marker not in ff.render_conditionals(BRIEF, None)
-    monkeypatch.delenv(ff.LOOP_SEEDS_ENV, raising=False)
     with_loop = ff.render_conditionals(BRIEF, _features(loops=True))
     assert marker in with_loop
     for rule in (
@@ -836,7 +806,6 @@ def test_scheduler_copies_the_provers_report_to_the_run_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ff.LOOP_SEEDS_ENV, "on")
     task = {"function": "sum_int", "file": "src/sum.c", "module": "m"}
     scratch = tmp_path / "agents" / "p1" / "scratch"
     scratch.mkdir(parents=True)
@@ -852,16 +821,12 @@ def test_scheduler_copies_the_provers_report_to_the_run_reports(
         copied["file"] == "src/sum.c" and copied["agent_file"].startswith("agents/p1/") and copied["agent_id"] == "p1"
     )
     assert copied["proven"] == ["seed_1"]
-    # Another function's report, a malformed one, or the flag off: not copied.
+    # Another function's report or a malformed one: not copied.
     (tmp_path / dest).unlink()
     src.write_text(json.dumps({**report, "function": "other", "candidates": []}), encoding="utf-8")
     assert wp_scheduler._promote_loop_seeds(task, "p1", errors) is None
     src.write_text("{not json", encoding="utf-8")
     assert wp_scheduler._promote_loop_seeds(task, "p1", errors) is None
-    src.write_text(json.dumps({**report, "candidates": []}), encoding="utf-8")
-    monkeypatch.setenv(ff.LOOP_SEEDS_ENV, "off")
-    assert wp_scheduler._promote_loop_seeds(task, "p1", errors) is None
-    assert not (tmp_path / dest).exists()
 
 
 @pytest.mark.unit

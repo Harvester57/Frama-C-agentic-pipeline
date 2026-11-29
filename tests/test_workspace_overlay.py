@@ -628,8 +628,7 @@ def _brief(run_dir: Path, agent_id: str, role: str) -> str:
 
 
 @pytest.mark.parametrize("role", ["prover", "breaker"])
-def test_prover_and_breaker_briefs_list_known_dead_ends(tmp_path, monkeypatch, role):
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
+def test_prover_and_breaker_briefs_list_known_dead_ends(tmp_path, role):
     run_dir = _dead_end_run(tmp_path)
     assert "Known Dead Ends (Do Not Repeat)\n" not in _brief(run_dir, f"{role}-before", role)
     _store_dead_ends(run_dir)
@@ -638,13 +637,9 @@ def test_prover_and_breaker_briefs_list_known_dead_ends(tmp_path, monkeypatch, r
     assert "## Known Dead Ends (Do Not Repeat)" in brief
     assert "`x <= 64` (line 2, label `small`): failed under E-ACSL" in brief
     assert "Callee `parse_hdr`: `ensures \\result >= 0;` was requested by `parse`" in brief
-    monkeypatch.setenv(spec_kb.KB_ENV, "off")
-    off = _brief(run_dir, f"{role}-off", role)
-    assert "## Known Dead Ends" not in off and spec_kb.KB_SENTINEL not in off
 
 
-def test_a_redispatched_prover_sees_the_refutations_of_its_earlier_attempt(tmp_path, monkeypatch):
-    monkeypatch.delenv(spec_kb.KB_ENV, raising=False)
+def test_a_redispatched_prover_sees_the_refutations_of_its_earlier_attempt(tmp_path):
     run_dir = _dead_end_run(tmp_path)
     _brief(run_dir, "prove-parse", "prover")
     scratch = run_dir / "agents" / "prove-parse" / "scratch"

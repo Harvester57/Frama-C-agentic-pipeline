@@ -31,7 +31,6 @@ import argparse
 import bisect
 import hashlib
 import json
-import os
 import re
 import shlex
 import sys
@@ -59,7 +58,6 @@ from framac_common import (  # noqa: E402
 # 2: frame_skeleton; 3: loop var_classes + loop_graph (SESpec/InvWeaver-style loop templates);
 # 4: `assigns \nothing` only when no call may write (calls carry the callee's kernel name)
 FACTS_SCHEMA = 4
-LOOP_SEEDS_ENV = "FRAMAC_LOOP_SEEDS"
 FACTS_DIR = "workspace/reports/facts"
 CONTEXT_SENTINEL = "<!-- deterministic-context -->"
 
@@ -778,8 +776,6 @@ def write_free_functions(records: dict[str, dict]) -> set[str]:
 
 def _close_frames_over_calls(records: dict[str, dict]) -> None:
     """Re-project the frame skeletons of callers with the module verdict on what their callees write."""
-    if not frame_skeleton.enabled():
-        return
     free = write_free_functions(records)
     for record in records.values():
         if record.get("calls"):
@@ -872,8 +868,8 @@ def _condition_holds(expr: str, features: dict[str, bool] | None) -> bool:
         if name == "facts":
             value = features is not None
         elif name == "loop_seeds":
-            # Requires facts to seed from and FRAMAC_LOOP_SEEDS enabled (default on).
-            value = loop_seeds_enabled() and features is not None and bool(features.get("loops"))
+            # Requires facts with loops to seed from.
+            value = features is not None and bool(features.get("loops"))
         elif features is None:
             value = True
         else:
@@ -1323,14 +1319,6 @@ def render_section(
             )
         lines += ["", "```c", str(slice_result["text"]).rstrip(), "```"]
     return "\n".join(lines) + "\n"
-
-
-def loop_seeds_enabled() -> bool:
-    """
-    FRAMAC_LOOP_SEEDS=off: disable loop invariant candidates filtered by WP and by the corpus
-    (loop_seeds.py), for A/B comparisons. On by default.
-    """
-    return (os.environ.get(LOOP_SEEDS_ENV) or "").strip().lower() not in ("off", "0", "false", "no", "disabled")
 
 
 def main(argv: list[str] | None = None) -> int:

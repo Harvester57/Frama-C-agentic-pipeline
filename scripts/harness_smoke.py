@@ -29,7 +29,6 @@ import argparse
 import collections
 import hashlib
 import json
-import os
 import re
 import shutil
 import sys
@@ -57,6 +56,7 @@ from failure_identity import (  # noqa: E402
     stack_frames,
 )
 from framac_common import (  # noqa: E402
+    ENV_OFF_VALUES,
     ArtifactError,
     atomic_write_json,
     load_json_strict,
@@ -91,7 +91,7 @@ MAX_NON_DISPATCH_SEEDS = 4
 LOG_TAIL_CHARS = 3000
 STACK_TRACE_MAX_CHARS = 4000
 
-_OFF_VALUES = frozenset({"off", "0", "false", "no"})
+_OFF_VALUES = ENV_OFF_VALUES
 PROBE_STATUSES = ("never_reached", "init_always_fails", "constant_return", "low_samples", "healthy")
 PROBE_FLAGGED_STATUSES = frozenset({"never_reached", "init_always_fails", "constant_return"})
 _RUNNING_RE = re.compile(r"^Running:\s+(?P<path>\S+)\s*$", re.MULTILINE)
@@ -103,13 +103,8 @@ _ERROR_LINE_RE = re.compile(
 
 
 def harness_smoke_enabled() -> bool:
-    """Whether the standalone harness smoke gate is enabled (`FRAMAC_HARNESS_SMOKE`, default on; `=off` disables)."""
-    return (os.environ.get("FRAMAC_HARNESS_SMOKE") or "").strip().lower() not in _OFF_VALUES
-
-
-def harness_probe_enabled() -> bool:
-    """Whether the advisory per-case health probe pass is enabled (`FRAMAC_HARNESS_PROBE`, default on; `=off` disables)."""
-    return (os.environ.get("FRAMAC_HARNESS_PROBE") or "").strip().lower() not in _OFF_VALUES
+    """Standalone harness smoke gate is permanently enabled (kept for callers like benchmark.py)."""
+    return True
 
 
 @dataclass(frozen=True)
@@ -1218,9 +1213,7 @@ def run_smoke(
     `out_json`, and return `(report, exit_code)`.
     """
     t0 = time.monotonic()
-    effective_probe_secs = (
-        (DEFAULT_PROBE_SECS if harness_probe_enabled() else 0) if probe_secs is None else max(0, int(probe_secs))
-    )
+    effective_probe_secs = DEFAULT_PROBE_SECS if probe_secs is None else max(0, int(probe_secs))
     sidecar = load_json_strict(sidecar_path)
     if not isinstance(sidecar, dict):
         raise ArtifactError(f"sidecar is not a JSON object: {sidecar_path}")
@@ -1420,11 +1413,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--probe-secs",
         type=int,
-        default=DEFAULT_PROBE_SECS if harness_probe_enabled() else 0,
-        help=(
-            "Duration in seconds for the advisory per-case health probe pass "
-            f"(default: {DEFAULT_PROBE_SECS} when FRAMAC_HARNESS_PROBE is enabled, 0 otherwise)"
-        ),
+        default=DEFAULT_PROBE_SECS,
+        help=f"Duration in seconds for the advisory per-case health probe pass (default: {DEFAULT_PROBE_SECS})",
     )
     return parser
 

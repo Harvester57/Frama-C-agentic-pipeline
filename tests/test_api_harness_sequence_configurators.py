@@ -221,7 +221,6 @@ def test_mempool_configurator_stays_in_recorded_sequence_and_has_no_single_case(
     `QCBORDecode_SetMemPool` even though it is `no-attacker-data` (absent from `records`), backs
     `UsefulBuf Pool` with W1-A's fixed harness array, and emits zero single cases for it.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture(mempool_in_entries=mempool_in_entries)
     trace = [
         {"fn": "QCBORDecode_Init", "args": {}, "addrs": {"0": "0xctx1"}},
@@ -296,7 +295,6 @@ def test_configurator_binds_trusted_cstring_and_recorded_scalar(monkeypatch: pyt
     A configurator's non-shared `const char *` binds via F1's trusted C-string literal, and its
     non-`_Bool` scalar binds via recorded trace values (never arbitrary fuzz bytes).
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture(
         extra_fns={
             "QCBORDecode_ConfigureTag": {
@@ -337,7 +335,6 @@ def test_configurator_binds_trusted_cstring_and_recorded_scalar(monkeypatch: pyt
 
 def test_trace_with_only_no_attacker_data_calls_produces_no_sequence_case(monkeypatch: pytest.MonkeyPatch):
     """A trace containing only `no-attacker-data` configurator calls emits zero sequence cases."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture()
     trace = [
         {"fn": "QCBORDecode_SetMemPool", "args": {}, "addrs": {"0": "0xctx1"}},
@@ -363,7 +360,6 @@ def test_trace_with_only_no_attacker_data_calls_produces_no_sequence_case(monkey
 
 def test_external_unknown_call_filtered_without_breaking_chain(monkeypatch: pytest.MonkeyPatch):
     """An external/unknown call outside both `records` and `api.records` is stripped without breaking the chain."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture()
     trace = [
         {"fn": "QCBORDecode_Init", "args": {}, "addrs": {"0": "0xctx1"}},
@@ -446,7 +442,6 @@ def test_disallowed_configurator_categories_are_filtered_out(
     bad_spec: dict[str, Any],
 ):
     """Trusted-only, static, header-static, variadic, and path-taking calls are never admitted as configurators."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture(extra_fns={bad_name: bad_spec})
     visible = ah.Declared({"QCBORDecode_Init", "QCBORDecode_GetNext", bad_name})
     trace = [
@@ -465,7 +460,6 @@ def test_disallowed_configurator_categories_are_filtered_out(
 
 def test_invisible_configurator_is_filtered_when_layout_probe_ran(monkeypatch: pytest.MonkeyPatch):
     """A configurator not declared in the included headers (`visible`) is excluded once the layout probe runs."""
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture()
     visible = ah.Declared({"QCBORDecode_Init", "QCBORDecode_GetNext"})  # SetMemPool intentionally absent
     trace = [
@@ -513,7 +507,6 @@ def test_configurator_with_unsupported_trusted_param_fails_safely(
     A configurator with an unsupported trusted parameter (opaque pointer or const-pointer struct
     with no schema instance) cleanly fails in `sequence_case` and never crashes `plan()`.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture(
         extra_fns={
             cfg_name: {
@@ -573,7 +566,6 @@ def test_stateful_prefixes_keep_recorded_configurator_and_fallback_when_unbuilda
     `stateful_prefixes` retains valid configurators inside recorded context segments (e.g.
     `SetMemPool -> EnterMap -> GetIntInMapSZ`) and falls back cleanly if a configurator fails.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture(
         extra_fns={
             "QCBORDecode_EnterMap": {
@@ -631,8 +623,9 @@ def test_flag_off_restores_legacy_sequence_filtering_and_ordering(monkeypatch: p
         {"fn": "QCBORDecode_GetNext", "args": {}, "addrs": {"0": "0xctx1"}},
     ]
 
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "off")
-    planned = ah.plan(dag, model, "libqcbor_a", "libqcbor.a", 256, traces=[trace], struct_layouts=layouts)
+    planned = ah.plan(
+        dag, model, "libqcbor_a", "libqcbor.a", 256, traces=[trace], struct_layouts=layouts, trust_schema=False
+    )
     seqs = _recorded_sequences(planned)
     assert len(seqs) == 1
     assert seqs[0][1]["calls"] == ["QCBORDecode_Init", "QCBORDecode_GetNext"]
@@ -656,7 +649,6 @@ def test_flag_off_restores_legacy_sequence_filtering_and_ordering(monkeypatch: p
 def test_generate_sidecar_valid_and_eva_fuzz_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """`api_harness.generate` emits a schema-valid sidecar and identical configurator sequences in Eva and Fuzz."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     dag, model, layouts = _qcbor_like_fixture(mempool_in_entries=False)
 
     reports = tmp_path / "workspace" / "reports"
@@ -723,7 +715,6 @@ def test_qcbor_run1_mempool_sequence_syntax_and_compile(tmp_path: Path, monkeypa
     Verifies exact C bindings and, when clang or the analysis Docker image is available, confirms
     `clang -fsyntax-only -std=c11 -Wall -Wextra` succeeds against QCBOR's real headers.
     """
-    monkeypatch.setenv(ah.API_TRUST_SCHEMA_ENV, "on")
     model = json.loads(_QCBOR_MODEL.read_text(encoding="utf-8"))
     dag = json.loads(_QCBOR_DAG.read_text(encoding="utf-8"))
     layouts = {

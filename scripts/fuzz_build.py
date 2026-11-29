@@ -19,14 +19,12 @@ import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import cache
 import fc_cpp_wrapper_eacsl
 import include_context
-import resources
 import target_env
 from c_definitions import TYPE_MODIFIERS_AND_PRIMITIVES, extract_functions_from_code
 from eacsl_toolchain import (
@@ -96,15 +94,6 @@ from fuzz_common import (
 # Part of the build cache key: the shape of `ignored_annotations` in a build result. Raise it when
 # the list's fields or the rule that attributes an entry to a function change.
 IGNORED_ANNOTATIONS_VERSION = 1
-
-HARNESS_PROBE_ENV = "FRAMAC_HARNESS_PROBE"
-_OFF_VALUES = frozenset({"off", "0", "false", "no"})
-
-
-def harness_probe_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether fuzz-only per-case probe telemetry is enabled (`FRAMAC_HARNESS_PROBE`, default on; `=off` disables)."""
-    src = os.environ if env is None else env
-    return (src.get(HARNESS_PROBE_ENV) or "").strip().lower() not in _OFF_VALUES
 
 
 def _decode(data) -> str:
@@ -196,16 +185,9 @@ def _discover_slice_functions(
 def _resolve_eacsl_gcc() -> tuple[str, bool]:
     """
     Return (binary_path, is_modern_cli).
-    Frama-C <= 32 installs `e-acsl-gcc.sh` (long-option CLI).
     Frama-C 33+ installs `e-acsl-gcc` (short-option CLI: -G, -F, -E, -e, -l, -o instrumented.c, -O binary).
     """
-    modern = shutil.which("e-acsl-gcc")
-    legacy = shutil.which("e-acsl-gcc.sh")
-    if modern and not modern.endswith(".sh"):
-        return modern, True
-    if legacy:
-        return legacy, False
-    return "e-acsl-gcc.sh", False
+    return shutil.which("e-acsl-gcc") or "e-acsl-gcc", True
 
 
 # What `_run_tool` returns and appends to stderr when a build step outlives its time limit; build-check
@@ -1776,7 +1758,7 @@ def compile_sanitizer_binary(
     """
     san_flags = "-fsanitize=fuzzer,address,undefined" if fuzzer_flag else "-fsanitize=address,undefined"
     instrument_flags = [san_flags, "-fno-sanitize-recover=all"]
-    if fuzzer_flag and harness_probe_enabled():
+    if fuzzer_flag:
         instrument_flags.append("-DFRAMAC_FUZZ_PROBE_TELEMETRY")
     return _compile_clang_binary(
         "sanitizers",
@@ -3366,9 +3348,7 @@ def build_module_binary(
     """
 
     out_bin = Path(out_bin)
-    dual_prebuilt = (
-        (resources.fuzz_explore_judge_enabled() and engine == "auto") if dual_prebuilt is None else bool(dual_prebuilt)
-    )
+    dual_prebuilt = (engine == "auto") if dual_prebuilt is None else bool(dual_prebuilt)
     # e-acsl-gcc already writes the instrumented executable to `<out_bin>.e-acsl` (select_eacsl_binary),
     # while Clang writes the sanitizer binary directly to `san_out` (`<out_bin>.san` under P7f).
     eacsl_out = out_bin

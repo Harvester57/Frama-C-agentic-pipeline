@@ -375,7 +375,6 @@ JUDGE_CORPUS_CAP_BY_PROFILE: dict[str, int] = {
 JUDGE_BATCH_SIZE = 64
 JUDGE_DEFAULT_MAX_TIME_S = 1800
 # W1-D two-tier coverage-frontier E-ACSL judge selection (docs/plans/phase1-qcbor-lessons-plan.md).
-JUDGE_FRONTIER_ENV = "FRAMAC_JUDGE_FRONTIER"
 JUDGE_FRONTIER_CAP_BY_PROFILE: dict[str, int] = {
     "quick": 2048,
     "standard": 8192,
@@ -411,7 +410,6 @@ _SLOW_MOUNT_FSTYPES: frozenset[str] = frozenset(
 )
 
 # W1-D execution-count plateau stop (strictly execution-counted to preserve P3 hardware independence).
-FUZZ_PLATEAU_STOP_ENV = "FRAMAC_FUZZ_PLATEAU_STOP"
 PLATEAU_POLL_INTERVAL_S = 15.0
 PLATEAU_MAX_FT_REL_GROWTH = 0.005  # < 0.5% relative ft growth
 PLATEAU_SIGTERM_GRACE_S = 15.0
@@ -426,8 +424,7 @@ PLATEAU_CONFIG_BY_PROFILE: dict[str, tuple[int, int]] = {
 # jobs == workers and lets surviving workers run until -max_total_time, losing the dead worker's
 # budget and leaving the crashed dispatch case live. Ending the round promptly on a fatal worker
 # exit lets `run_campaign_rounds` skip the crashed case and restart all workers with the remaining
-# budget. Set FRAMAC_FUZZ_CRASH_STOP=off to roll back.
-FUZZ_CRASH_STOP_ENV = "FRAMAC_FUZZ_CRASH_STOP"
+# budget.
 CRASH_POLL_INTERVAL_S = 1.0
 _LF_JOB_EXITED_RE = re.compile(
     r"^=+\s*Job\s+(?P<job>\d+)\s+exited\s+with\s+exit\s+code\s+(?P<rc>-?\d+)\s*=+\s*$",
@@ -436,27 +433,6 @@ _LF_JOB_EXITED_RE = re.compile(
 _FATAL_ARTIFACT_KINDS = frozenset({"crash", "leak", "timeout", "oom"})
 
 _ORIG_RUN_SANDBOXED = sandbox_exec.run_sandboxed
-
-
-def judge_frontier_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True unless FRAMAC_JUDGE_FRONTIER is explicitly off/0/false/no (default on)."""
-    src = os.environ if env is None else env
-    raw = (src.get(JUDGE_FRONTIER_ENV) or "").strip().lower()
-    return raw not in ("0", "false", "no", "off")
-
-
-def fuzz_plateau_stop_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True unless FRAMAC_FUZZ_PLATEAU_STOP is explicitly off/0/false/no (default on)."""
-    src = os.environ if env is None else env
-    raw = (src.get(FUZZ_PLATEAU_STOP_ENV) or "").strip().lower()
-    return raw not in ("0", "false", "no", "off")
-
-
-def fuzz_crash_stop_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True unless FRAMAC_FUZZ_CRASH_STOP is explicitly off/0/false/no (default on)."""
-    src = os.environ if env is None else env
-    raw = (src.get(FUZZ_CRASH_STOP_ENV) or "").strip().lower()
-    return raw not in ("0", "false", "no", "off")
 
 
 def plateau_config_for_profile(profile: str = "standard") -> tuple[int, int]:
@@ -1831,7 +1807,7 @@ def run_campaign_rounds(
     - Non-dispatch fork mode stops early as `blinded` at `64` crashing jobs with `corp == 0` and
       `0` passing executions, recording remaining budget as `unspent_budget_s`.
     """
-    eff_explore_judge = resources.fuzz_explore_judge_enabled() if explore_judge is None else bool(explore_judge)
+    eff_explore_judge = True if explore_judge is None else bool(explore_judge)
     smoke_list = sorted({int(c) for c in (smoke_skipped_cases or []) if int(c) >= 0})
 
     def _strip_private(doc: dict[str, Any]) -> dict[str, Any]:
@@ -2405,6 +2381,7 @@ def run_fuzz_campaign(
     dispatch_cases: int | None = None,
     dispatch_selector: str | None = None,
     stop_on_crash: bool | None = None,
+    plateau_enabled: bool | None = None,
 ) -> dict:
     """
     `corpus_dir` receives new units (writable); `extra_corpus` directories are read-only
@@ -2446,6 +2423,7 @@ def run_fuzz_campaign(
         "dispatch_cases": dispatch_cases,
         "dispatch_selector": dispatch_selector,
         "stop_on_crash": stop_on_crash,
+        "plateau_enabled": plateau_enabled,
     }
     multi = fork or max(1, int(workers or 1)) > 1 or max(1, int(jobs or 1)) > 1
     reason = single_process_reason if multi else None
@@ -2593,9 +2571,9 @@ def _run_fuzz_campaign_once(
 
         wall_timeout = max_time * waves + 180
         cpu_mult = max(2, eff_workers + 1)
-        oom_before = resources.read_cgroup_oom_kills() if resources.fuzz_explore_judge_enabled() else None
-        eff_plateau = fuzz_plateau_stop_enabled() if plateau_enabled is None else bool(plateau_enabled)
-        eff_crash_stop = fuzz_crash_stop_enabled() if stop_on_crash is None else bool(stop_on_crash)
+        oom_before = resources.read_cgroup_oom_kills()
+        eff_plateau = True if plateau_enabled is None else bool(plateau_enabled)
+        eff_crash_stop = True if stop_on_crash is None else bool(stop_on_crash)
         use_monitor = (
             (eff_plateau or eff_crash_stop)
             and not fork
@@ -6447,7 +6425,7 @@ def run_judge(
     """
     prof = (profile or "standard").strip().lower()
     cap = int(max_corpus_inputs) if max_corpus_inputs is not None else JUDGE_CORPUS_CAP_BY_PROFILE.get(prof, 2048)
-    eff_frontier_enabled = judge_frontier_enabled() if frontier_enabled is None else bool(frontier_enabled)
+    eff_frontier_enabled = True if frontier_enabled is None else bool(frontier_enabled)
     eff_frontier_cap = (
         max(0, int(frontier_cap)) if frontier_cap is not None else JUDGE_FRONTIER_CAP_BY_PROFILE.get(prof, 8192)
     )
@@ -7370,28 +7348,18 @@ def _run_eacsl_fuzz_mode(args) -> dict:
 
 
 def _run_campaign_mode(args) -> dict:
-    explore_judge = resources.fuzz_explore_judge_enabled()
     profile = str(getattr(args, "profile", "standard") or "standard").strip().lower()
     smoke_skipped = load_smoke_skipped_cases(getattr(args, "smoke_report", None))
     eff_sources = _sources_for_mode(args)
     build_json_path: Path | None = getattr(args, "build_json", None)
 
     workers = resolve_workers(args.workers)
-    effective_budget = (
-        explore_budget_cpu_s(args.fuzz_budget, profile)
-        if (explore_judge and args.fuzz_budget is not None)
-        else args.fuzz_budget
-    )
-    if (
-        explore_judge
-        and str(args.workers).strip().lower() == "auto"
-        and effective_budget is not None
-        and effective_budget > 0
-    ):
+    effective_budget = explore_budget_cpu_s(args.fuzz_budget, profile) if args.fuzz_budget is not None else None
+    if str(args.workers).strip().lower() == "auto" and effective_budget is not None and effective_budget > 0:
         workers = max(1, min(workers, max(1, effective_budget // MIN_FUZZ_WALL_S)))
     jobs = args.jobs if args.jobs else workers
     effective_max_time = args.max_time
-    if explore_judge and effective_max_time is not None and args.fuzz_budget is None and profile == "deep":
+    if effective_max_time is not None and args.fuzz_budget is None and profile == "deep":
         effective_max_time = max(1, (effective_max_time * 4) // 5)
     max_time = campaign_wall_time(effective_max_time, effective_budget, workers)
     sizing = {
@@ -7428,11 +7396,11 @@ def _run_campaign_mode(args) -> dict:
         }
     use_cache = not getattr(args, "no_cache", False)
 
-    # P2a Explore mode under FRAMAC_FUZZ_EXPLORE_JUDGE + --engine auto (or --engine sanitizers):
+    # P2a Explore mode under --engine auto (or --engine sanitizers):
     # executes ASan+UBSan using the pre-built .san binary (or compiled sanitizer binary when
     # --build-json is omitted), setting discovering_step = "explore", with 100% budget (quick/standard)
     # or 4/5 budget (deep). E-ACSL judging runs in the standalone `judge` subcommand.
-    if explore_judge and args.engine in ("auto", "sanitizers"):
+    if args.engine in ("auto", "sanitizers"):
         return _run_explore_campaign_mode(
             args,
             eff_sources=eff_sources,
@@ -7542,7 +7510,7 @@ def _run_campaign_mode(args) -> dict:
                 selector=selector,
                 workers=workers,
                 initial_skipped=smoke_skipped or None,
-                explore_judge=explore_judge,
+                explore_judge=True,
                 build_s=eng_build_s,
                 smoke_skipped_cases=smoke_skipped or None,
             )

@@ -1379,22 +1379,18 @@ def test_main_records_engine_fallback_reason(tmp_path, monkeypatch):
         "compile_sanitizer_binary",
         lambda *a, **k: {"engine": "sanitizers", "returncode": 0, "binary": str(tmp_path / "fuzz_mod")},
     )
-    monkeypatch.setattr(
-        R,
-        "run_fuzz_campaign",
-        lambda binary, *a, **k: {"status": "clean", "artifacts": [], "builder": k.get("attribution_builder")},
+    out = fuzz_build.build_module_binary(
+        [str(tmp_path / "a.c")],
+        tmp_path / "fuzz_mod",
+        engine="auto",
+        selftest_json=tmp_path / "missing_selftest.json",
+        use_cache=False,
     )
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    monkeypatch.setattr(sys, "argv", _campaign_argv(tmp_path))
-    R.main()
-    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert out["engine_used"] == "sanitizers"
     assert out["engine_fallback_reason"] == "eacsl_binary_not_instrumented"
-    assert out["builder"] is None  # no differential replay for a sanitizer-only campaign
 
 
 def test_failed_selftest_skips_eacsl_for_same_version(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
     st = tmp_path / "selftest.json"
     st.write_text(
         json.dumps(
@@ -1418,10 +1414,13 @@ def test_failed_selftest_skips_eacsl_for_same_version(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fuzz_build, "compile_sanitizer_binary", lambda *a, **k: {"engine": "sanitizers", "returncode": 0, "binary": "b"}
     )
-    monkeypatch.setattr(R, "run_fuzz_campaign", lambda *a, **k: {"status": "clean", "artifacts": []})
-    monkeypatch.setattr(sys, "argv", _campaign_argv(tmp_path))
-    R.main()
-    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    out = fuzz_build.build_module_binary(
+        [str(tmp_path / "a.c")],
+        tmp_path / "fuzz_mod",
+        engine="auto",
+        selftest_json=st,
+        use_cache=False,
+    )
     assert called == [] and out["engine_fallback_reason"].startswith("eacsl_selftest_failed")
 
 

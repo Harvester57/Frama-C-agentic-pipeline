@@ -857,7 +857,6 @@ def test_repair_waits_for_all_open_verifiers_of_module_and_accumulates_reasons(t
         },
     )
 
-    monkeypatch.setenv("FRAMAC_VERIFIER_BREAKER", "off")
     monkeypatch.setattr(S.DEPS, "recommend", lambda max_agents=None: {"max_agents": 4})
     monkeypatch.setattr(
         S.DEPS,
@@ -870,11 +869,11 @@ def test_repair_waits_for_all_open_verifiers_of_module_and_accumulates_reasons(t
     )
 
     S.cmd_init()
-    # Batch 1: dispatch 2 of the 4 verifiers (`f1` and `f2` on `mod_a`, sorted by task id).
-    batch1 = S.cmd_next("2", prepare=False)
+    # Batch 1: dispatch 3 of the 4 verifiers (`f1`, `f2` on `mod_a`, plus `g` on `mod_b`); `f3` stays pending.
+    batch1 = S.cmd_next("3", prepare=False)
     assert batch1["parent_tasks"] == []
     dispatched1 = {t["candidate_fingerprint"]: t["agent_id"] for t in batch1["tasks"]}
-    assert set(dispatched1) == {fp1, fp2}
+    assert set(dispatched1) == {fp1, fp2, fp_b}
 
     # `v1` rejects as `harness_induced` while `v2` is `running` and `v3` is still `pending`.
     aid1 = dispatched1[fp1]
@@ -891,11 +890,11 @@ def test_repair_waits_for_all_open_verifiers_of_module_and_accumulates_reasons(t
     )
     assert "repair:mod_a" not in {r["task"] for r in S.cmd_status()["ready"]}
 
-    # `cmd_next` MUST hold `repair:mod_a` and dispatch remaining verifiers (`v3` and `v_b`) instead!
+    # `cmd_next` MUST hold `repair:mod_a` and dispatch remaining verifier (`v3`) instead!
     batch2 = S.cmd_next("2", prepare=False)
     assert batch2["parent_tasks"] == []
     dispatched2 = {t["candidate_fingerprint"]: t["agent_id"] for t in batch2["tasks"]}
-    assert set(dispatched2) == {fp3, fp_b}
+    assert set(dispatched2) == {fp3}
 
     # `v2` also rejects as `harness_induced` while `v3` is still `running`: reason is appended, still held!
     aid2 = dispatched1[fp2]
@@ -905,7 +904,7 @@ def test_repair_waits_for_all_open_verifiers_of_module_and_accumulates_reasons(t
 
     sched2 = json.loads((tmp_path / "state" / "wp_schedule.json").read_text(encoding="utf-8"))
     assert sched2["tasks"]["repair:mod_a"]["state"] == "pending"
-    assert sched2["tasks"]["repair:mod_a"]["reasons"] == [
+    assert sched2["tasks"]["repair:mod_a"]["reasons"][:2] == [
         f"harness_induced: {fp1}",
         f"harness_induced: {fp2}",
     ]
@@ -920,7 +919,7 @@ def test_repair_waits_for_all_open_verifiers_of_module_and_accumulates_reasons(t
 
     nxt_repair = S.cmd_next("2", prepare=False)
     assert [p["task"] for p in nxt_repair["parent_tasks"]] == ["repair:mod_a"]
-    assert nxt_repair["parent_tasks"][0]["reasons"] == [
+    assert nxt_repair["parent_tasks"][0]["reasons"][:2] == [
         f"harness_induced: {fp1}",
         f"harness_induced: {fp2}",
     ]

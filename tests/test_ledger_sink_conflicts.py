@@ -30,11 +30,6 @@ FUZZ = "workspace/reports/fuzz/snmp.json"
 CRASH = "workspace/crashes/snmp/crash-pos"
 
 
-@pytest.fixture(autouse=True)
-def _reopen_on(monkeypatch):
-    monkeypatch.delenv(ledger.REOPEN_ENV, raising=False)
-
-
 def _load(run_dir: Path, name: str):
     return json.loads((run_dir / name).read_text(encoding="utf-8"))
 
@@ -258,16 +253,6 @@ def test_a_checked_rejection_is_kept_against_a_needs_validation_sibling(run_dir)
     assert entry["source"] == "sibling_verdict" and entry["reason"] == "checked_rejection"
     assert _findings(run_dir)[FP_NEG]["conflicts_with"] == [FP_POS]
     assert validate_run_dir(run_dir) == []
-
-
-def test_conflicts_are_recorded_with_reopening_switched_off(run_dir, monkeypatch):
-    monkeypatch.setenv(ledger.REOPEN_ENV, "off")
-    _seed(run_dir)
-    _positive(run_dir)
-    out = _negative(run_dir)
-    assert out["sink_conflicts"] == [{"positive": FP_POS, "negative": FP_NEG, "outcome": "not_reopened"}]
-    assert _cands(run_dir)[FP_NEG]["status"] == "verified"
-    assert _findings(run_dir)[FP_POS]["conflicts_with"] == [FP_NEG]
 
 
 def test_a_verifier_cannot_supply_conflicts_with(run_dir):

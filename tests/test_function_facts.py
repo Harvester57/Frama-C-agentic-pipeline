@@ -1021,20 +1021,6 @@ def test_section_renders_the_projected_skeleton_as_a_required_minimum() -> None:
     assert "merge check rejects" in section
 
 
-def test_section_omits_the_skeleton_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FRAMAC_FRAME_SKELETON", "off")
-    raw = _raw(
-        "parse_value",
-        "m.c:1",
-        formals=[_formal("buf", "pointer", "uint16_t"), _formal("len"), _formal("eaten", "pointer", "uint16_t")],
-        writes=[_access("*eaten", "eaten")],
-        reads=[_access("*(buf + 0)", "buf")],
-    )
-    rec = _record(raw, "int parse_value(const uint16_t *buf, uint16_t len, uint16_t *eaten) {\n  return 0;\n}\n")
-    assert rec["frame_skeleton"] == {"status": "disabled"}
-    assert "Projected frame skeleton" not in ff.render_section(rec, function="parse_value")
-
-
 def _nested_loop_raw() -> dict:
     """Bubble-sort-like: outer for + inner while with an in-place swap."""
     return _raw(

@@ -22,8 +22,6 @@ function's file and of its header (every ACSL annotation and comment stripped, s
 being carried does not key itself), the contracts of its direct callees on the current tree, the
 module's WP cppflags and extra sources, and the machdep; `cache.make_key` adds the toolchain and
 the scripts/templates digest.
-
-FRAMAC_PROOF_CARRY=off disables both publishing and replay (A/B switch; default on).
 """
 
 from __future__ import annotations
@@ -65,7 +63,6 @@ STATE_REL = "state/proof-carry"
 LEDGER_JSON = "coverage-ledger.json"
 DAG_JSON = "workspace/reports/callgraph_dag.json"
 CARRIED_RESULT = "carried_forward_reproven"
-_OFF = ("off", "0", "false", "no", "disabled")
 _LINE_DIRECTIVE_RE = re.compile(r"^\s*#\s*(?:line\s+)?\d+")
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -76,11 +73,6 @@ MergeFn = Callable[..., dict]
 IngestFn = Callable[[str], tuple[bool, str]]
 # (report, entry, key) -> credited coverage ids
 MarkFn = Callable[[str, str, str], list[str]]
-
-
-def flag_enabled() -> bool:
-    """FRAMAC_PROOF_CARRY: anything but an explicit off value keeps carry-forward on."""
-    return (os.environ.get("FRAMAC_PROOF_CARRY") or "").strip().lower() not in _OFF
 
 
 def _slug(file: str, function: str) -> str:
@@ -347,8 +339,6 @@ def publish_proof(
     wp_extra_flags: list[str] | None = None,
 ) -> tuple[bool, str]:
     """Publish one swept function's proof; (published, reason when not)."""
-    if not flag_enabled():
-        return False, "FRAMAC_PROOF_CARRY=off"
     if not cache.enabled(run_dir):
         return False, "cache disabled"
     if entry.get("eva_only"):
@@ -648,9 +638,7 @@ def replay(
         "generated_at": utc_now(),
     }
     reason = None
-    if not flag_enabled():
-        reason = "FRAMAC_PROOF_CARRY=off"
-    elif not cache.enabled(run_dir):
+    if not cache.enabled(run_dir):
         reason = "cache disabled (FRAMAC_CACHE=off or not a run directory)"
     if reason:
         summary.update(skipped=True, reason=reason)

@@ -177,31 +177,8 @@ Direct leak of 64 byte(s) in 1 object(s) allocated from:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "val,expected",
-    [
-        (None, True),
-        ("", True),
-        ("off", False),
-        ("0", False),
-        ("false", False),
-        ("no", False),
-        ("on", True),
-        ("1", True),
-        ("true", True),
-        ("yes", True),
-        ("YES", True),
-        (" yes ", True),
-        ("ON", True),
-        (" True ", True),
-    ],
-)
-def test_harness_smoke_enabled_flag(monkeypatch, val, expected):
-    if val is None:
-        monkeypatch.delenv("FRAMAC_HARNESS_SMOKE", raising=False)
-    else:
-        monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", val)
-    assert HS.harness_smoke_enabled() is expected
+def test_harness_smoke_enabled_always_true():
+    assert HS.harness_smoke_enabled() is True
 
 
 # ---------------------------------------------------------------------------

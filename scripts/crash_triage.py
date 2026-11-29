@@ -1,7 +1,7 @@
 """Pure, deterministic crash clustering, probe selection, and verifier circuit-breaker logic.
 
-Used by Phase-3 scheduling (``wp_scheduler.py``) when ``FRAMAC_VERIFIER_BREAKER`` is enabled
-to avoid dispatching dozens of redundant crash-verifier agents against a broken harness
+Used by Phase-3 scheduling (``wp_scheduler.py``) to avoid dispatching dozens of redundant
+crash-verifier agents against a broken harness
 (e.g. a 38-fingerprint NULL-deref burst caused by a single uninitialized harness input).
 
 All functions in this module are pure and side-effect free (no filesystem I/O, no mutation
@@ -10,19 +10,16 @@ of caller inputs).
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable
 from typing import Any
 
-VERIFIER_BREAKER_ENV = "FRAMAC_VERIFIER_BREAKER"
 DEFAULT_FANOUT_THRESHOLD = 3
 DEFAULT_MAX_PROBES = 2
 DEFAULT_MIN_HARNESS_INDUCED = 2
 DEFAULT_MIN_RATIO = 2 / 3
 TINY_INPUT_THRESHOLD_BYTES = 4
 
-_OFF_VALUES = frozenset({"off", "0", "false", "no"})
 _RATIO_EPS = 1e-9
 
 # Known RTE / E-ACSL alarm kinds (aligned with scripts/fingerprint.py).
@@ -98,12 +95,6 @@ _HARNESS_MARKER_RE = re.compile(
 _RTE_LABEL_RE = re.compile(r"\brte(?:/|\s*:\s*)([a-z][a-z0-9_]+)\b", re.IGNORECASE)
 _FP_KIND_RE = re.compile(r"::([A-Za-z0-9_]+)::[0-9a-f]{10}$")
 _SIGNAL_RE = re.compile(r"\b(SIG(?:SEGV|ABRT|FPE|BUS|ILL|TRAP|SYS))\b", re.IGNORECASE)
-
-
-def verifier_breaker_enabled() -> bool:
-    """Return True unless ``FRAMAC_VERIFIER_BREAKER`` is ``off``, ``0``, ``false``, or ``no`` (default ``on``)."""
-    raw = (os.environ.get(VERIFIER_BREAKER_ENV) or "").strip().lower()
-    return raw not in _OFF_VALUES
 
 
 def _slug(value: str, default: str = "unknown") -> str:

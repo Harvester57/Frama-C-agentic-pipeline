@@ -229,18 +229,6 @@ def test_run_targets_smoke_before_fuzz_and_eva_under_smoke_flag(tmp_path, monkey
     assert [c[7:] for c in fake.calls] == [["build"], ["smoke"], ["fuzz"], ["eva"]]
 
 
-def test_run_targets_preserves_legacy_grouping_when_flags_off(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "off")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    run = _make_run(tmp_path)
-    pm.generate(run, templates_dir=ACSL)
-    fake = _FakeMake()
-
-    rc, _ = pm.run_targets(["ingest", "fuzz", "eva", "report"], run, jobs=1, make_runner=fake, templates_dir=ACSL)
-    assert rc == 0
-    assert [c[7:] for c in fake.calls] == [["fuzz", "eva"], ["ingest"], ["report"]]
-
-
 # ---------------------------------------------------------------------------
 # 2. Makefile targets and flag-conditional wiring
 # ---------------------------------------------------------------------------
@@ -305,35 +293,29 @@ def test_pipeline_mk_new_targets_and_flag_wiring():
     assert any("--need smoke" in line for line in eva_rule.recipe)
 
 
-def test_modules_mk_emits_flag_variables_only_when_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "off")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
+def test_modules_mk_always_emits_smoke_probe_and_explore_judge(tmp_path):
     run = _make_run(tmp_path)
-    pm.generate(run, templates_dir=ACSL)
-    mk_off = (run / pm.MODULES_MK).read_text(encoding="utf-8")
-    assert "HARNESS_SMOKE" not in mk_off
-    assert "FUZZ_EXPLORE_JUDGE" not in mk_off
-
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "on")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
     pm.generate(run, templates_dir=ACSL)
     mk_on = (run / pm.MODULES_MK).read_text(encoding="utf-8")
     assert "HARNESS_SMOKE := 1\n" in mk_on
+    assert "HARNESS_PROBE := 1\n" in mk_on
     assert "FUZZ_EXPLORE_JUDGE := 1\n" in mk_on
 
 
-def test_node_deps_and_outputs_reflect_flags_and_profile(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "off")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    run = _make_run(tmp_path, profile="standard")
-    plan_off = pm.build_plan(run, templates_dir=ACSL)
-    assert pm._node_deps("fuzz-mod_a", plan_off) == ["selftest", "build-mod_a"]
-    assert pm._node_deps("module-mod_a", plan_off) == ["fuzz-mod_a", "eva-mod_a"]
-    assert pm._target_nodes("eacsl-fuzz", plan_off) == []
-    assert pm._node_output("eacsl-fuzz-mod_a", plan_off) is None
+def test_node_deps_and_outputs_reflect_profile(tmp_path):
+    run_std = _make_run(tmp_path / "std", profile="standard")
+    plan_std = pm.build_plan(run_std, templates_dir=ACSL)
+    assert pm._node_deps("fuzz-mod_a", plan_std) == ["selftest"]
+    assert pm._node_deps("module-mod_a", plan_std) == [
+        "build-mod_a",
+        "smoke-mod_a",
+        "fuzz-mod_a",
+        "judge-mod_a",
+        "eva-mod_a",
+    ]
+    assert pm._target_nodes("eacsl-fuzz", plan_std) == []
+    assert pm._node_output("eacsl-fuzz-mod_a", plan_std) is None
 
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "on")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
     run_deep = _make_run(tmp_path / "deep", profile="deep")
     plan_on = pm.build_plan(run_deep, templates_dir=ACSL)
     assert pm._node_deps("fuzz-mod_a", plan_on) == ["selftest"]
@@ -450,17 +432,6 @@ def test_p3_worker_clamping_prevents_wall_floor_cpu_inflation():
             assert eff * pm.MIN_FUZZ_WALL_S <= budget
 
 
-def test_legacy_budgets_preserved_when_explore_judge_flag_off(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    for profile in ("quick", "standard", "deep"):
-        run = _make_run(tmp_path / f"legacy_{profile}", profile=profile, cases_by_mod={"mod_a": 40})
-        plan = pm.build_plan(run, templates_dir=ACSL)
-        mod_params = plan.modules["mod_a"].params
-        assert mod_params["fuzz_budget"] == pm.FUZZ_UNIT_CAP_BY_PROFILE[profile]
-        assert mod_params["fuzz_budget_source"] == "unit_cap"
-        assert "fuzz_workers_cap" not in mod_params
-
-
 def test_explicit_params_fuzz_budget_overrides_p3_calculation(tmp_path, monkeypatch):
     monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
     run = _make_run(
@@ -513,10 +484,8 @@ def test_params_set_fuzz_engine_eacsl_emits_dual_engine_warning(tmp_path, capsys
 # ---------------------------------------------------------------------------
 
 
-def test_run_targets_module_target_orders_stages_strictly_under_flags(tmp_path, monkeypatch):
-    # Deep profile + both flags: build -> smoke -> fuzz -> judge -> eacsl-fuzz -> eva -> module (ingest+facts).
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "on")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
+def test_run_targets_module_target_orders_stages_strictly(tmp_path):
+    # Deep profile: build -> smoke -> fuzz -> judge -> eacsl-fuzz -> eva -> module (ingest+facts).
     run_deep = _make_run(tmp_path / "deep", profile="deep")
     pm.generate(run_deep, templates_dir=ACSL)
     fake_deep = _FakeMake()
@@ -532,32 +501,15 @@ def test_run_targets_module_target_orders_stages_strictly_under_flags(tmp_path, 
         ["MODULE_STAGES_DONE=1", "module-mod_a"],
     ]
 
-    # Standard profile + HARNESS_SMOKE only: build -> smoke -> fuzz -> eva -> module.
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "on")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    run_smoke = _make_run(tmp_path / "smoke_only", profile="standard")
-    pm.generate(run_smoke, templates_dir=ACSL)
-    fake_smoke = _FakeMake()
-    rc_s, out_s = pm.run_targets(["module-mod_a"], run_smoke, jobs=2, make_runner=fake_smoke, templates_dir=ACSL)
+    # Standard profile: build -> smoke -> fuzz -> judge -> eva -> module.
+    run_std = _make_run(tmp_path / "std", profile="standard")
+    pm.generate(run_std, templates_dir=ACSL)
+    fake_std = _FakeMake()
+    rc_s, out_s = pm.run_targets(["module-mod_a"], run_std, jobs=2, make_runner=fake_std, templates_dir=ACSL)
     assert rc_s == 0 and out_s["ok"] is True
-    assert [c[7:] for c in fake_smoke.calls] == [
+    assert [c[7:] for c in fake_std.calls] == [
         ["build-mod_a"],
         ["smoke-mod_a"],
-        ["fuzz-mod_a"],
-        ["eva-mod_a"],
-        ["MODULE_STAGES_DONE=1", "module-mod_a"],
-    ]
-
-    # Standard profile + FUZZ_EXPLORE_JUDGE only: build -> fuzz -> judge -> eva -> module.
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "off")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
-    run_ej = _make_run(tmp_path / "ej_only", profile="standard")
-    pm.generate(run_ej, templates_dir=ACSL)
-    fake_ej = _FakeMake()
-    rc_e, out_e = pm.run_targets(["module-mod_a"], run_ej, jobs=2, make_runner=fake_ej, templates_dir=ACSL)
-    assert rc_e == 0 and out_e["ok"] is True
-    assert [c[7:] for c in fake_ej.calls] == [
-        ["build-mod_a"],
         ["fuzz-mod_a"],
         ["judge-mod_a"],
         ["eva-mod_a"],
@@ -565,23 +517,11 @@ def test_run_targets_module_target_orders_stages_strictly_under_flags(tmp_path, 
     ]
 
     # Failure in an earlier expanded stage (smoke-mod_a) propagates to module-mod_a.
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "on")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
     fake_fail = _FakeMake(failing={"smoke-mod_a": 1})
     rc_f, out_f = pm.run_targets(["module-mod_a"], run_deep, jobs=2, make_runner=fake_fail, templates_dir=ACSL)
     assert rc_f == 1 and out_f["ok"] is False
     assert out_f["targets"]["smoke-mod_a"]["status"] == "failed"
     assert out_f["targets"]["module-mod_a"]["status"] == "failed"
-
-    # Legacy flags off: single-stage module-mod_a invocation preserved unchanged.
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "off")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
-    run_leg = _make_run(tmp_path / "legacy", profile="standard")
-    pm.generate(run_leg, templates_dir=ACSL)
-    fake_leg = _FakeMake()
-    rc_l, out_l = pm.run_targets(["module-mod_a"], run_leg, jobs=2, make_runner=fake_leg, templates_dir=ACSL)
-    assert rc_l == 0 and out_l["ok"] is True
-    assert [c[7:] for c in fake_leg.calls] == [["module-mod_a"]]
 
 
 def test_pipeline_mk_module_target_orders_direct_make_and_smoke_records_on_failure():

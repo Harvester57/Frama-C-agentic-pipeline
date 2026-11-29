@@ -89,6 +89,8 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 
+from framac_common import is_env_off
+
 BUILTIN = "__builtin_offsetof"
 DISABLE_ENV = "FRAMAC_CPP_REWRITE"
 LOG_PREFIX = "[fc-cpp]"
@@ -1044,7 +1046,7 @@ def run(cmd: Sequence[str], call: Callable[[list[str]], int] = subprocess.call, 
     if not cmd:
         print(f"usage: {os.path.basename(sys.argv[0])} <subcommand> [args...] (a gcc -wrapper)", file=sys.stderr)
         return 2
-    disabled = os.environ.get(DISABLE_ENV, "").lower() in ("0", "off", "false", "no")
+    disabled = is_env_off(DISABLE_ENV)
     rc = call(list(cmd) if disabled else with_libc_overrides(with_c23_attributes_off(cmd)))
     if rc != 0 or not is_preprocessing(cmd) or disabled:
         return rc

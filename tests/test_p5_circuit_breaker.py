@@ -177,33 +177,6 @@ def _complete_verifier_as(
 
 
 # ---------------------------------------------------------------------------
-# 1. Backwards compatibility when FRAMAC_VERIFIER_BREAKER=off
-# ---------------------------------------------------------------------------
-
-
-def test_breaker_off_preserves_legacy_fanout(sim: Sim) -> None:
-    _seed_sudo_module(sim, n_candidates=38)
-    S.cmd_init()
-
-    nxt = S.cmd_next("auto", prepare=True)
-    # Default max_agents=8: legacy fan-out fills all 8 slots immediately.
-    assert len(nxt["tasks"]) == 8
-    assert all(t["kind"] == "verify" for t in nxt["tasks"])
-
-    # Two harness_induced rejections do NOT pause remaining 30 pending verify tasks when flag is off.
-    out1 = _complete_verifier_as(sim, nxt["tasks"][0], "rejected", rejection_class="harness_induced")
-    out2 = _complete_verifier_as(sim, nxt["tasks"][1], "rejected", rejection_class="harness_induced")
-    assert "circuit_breaker" not in out1
-    assert "circuit_breaker" not in out2
-    sched = load("state/wp_schedule.json")
-    assert not sched.get("breaker_tripped")
-    assert all(t["state"] != "paused_by_breaker" for t in sched["tasks"].values())
-    # repair:sudoers is created, but still waits on all 38 verifiers (not ready yet).
-    assert sched["tasks"]["repair:sudoers"]["state"] == "pending"
-    assert S.cmd_next("auto", prepare=True)["parent_tasks"] == []
-
-
-# ---------------------------------------------------------------------------
 # 2. End-to-end 38-candidate sudo-shaped module with FRAMAC_VERIFIER_BREAKER=on
 # ---------------------------------------------------------------------------
 
@@ -321,19 +294,11 @@ def test_sudo_38_candidates_probe_trip_fast_repair_and_supersede(sim: Sim, monke
 # ---------------------------------------------------------------------------
 
 
-def test_describe_repair_fast_fuzz_only_vs_existing_eva_report(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_describe_repair_fast_fuzz_only_vs_existing_eva_report(sim: Sim) -> None:
     _seed_sudo_module(sim, n_candidates=4, with_eva_report=False)
     repair_task = {"id": "repair:sudoers", "kind": "repair", "module": "sudoers", "reasons": ["harness_induced: fp1"]}
 
-    # Flags off: legacy module-sudoers.
-    actions_off = S._describe_repair(repair_task)["actions"]
-    assert any(a.endswith("pipeline_make.py run module-sudoers") for a in actions_off)
-    assert not any("build-sudoers" in a for a in actions_off)
-
-    # Breaker on + smoke on + explore/judge on, NO Eva report on disk:
-    monkeypatch.setenv("FRAMAC_VERIFIER_BREAKER", "on")
-    monkeypatch.setenv("FRAMAC_HARNESS_SMOKE", "on")
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "on")
+    # NO Eva report on disk: fast fuzz-only repair actions.
     actions_fast = S._describe_repair(repair_task)["actions"]
     idx_reach = next(i for i, a in enumerate(actions_fast) if a.endswith("pipeline_make.py run reach-gate"))
     idx_build = next(i for i, a in enumerate(actions_fast) if a.endswith("pipeline_make.py run build-sudoers"))

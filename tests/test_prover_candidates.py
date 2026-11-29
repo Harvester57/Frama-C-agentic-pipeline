@@ -1643,17 +1643,11 @@ def test_the_wp_oracle_records_trivial_clauses_in_the_candidate_and_history(prov
     assert (state["history"][-1]["trivial_added"], state["history"][-1]["effective_proved"]) == (2, 5)
 
 
-@pytest.mark.parametrize(("mode", "best"), [(None, 1), ("trivial_aware", 1), ("legacy", 2), ("LEGACY", 2)])
-def test_trivial_clauses_lose_the_tie_in_trivial_aware_mode_only(prover, monkeypatch, mode, best):
-    if mode is None:
-        monkeypatch.delenv("FRAMAC_CANDIDATE_RANK", raising=False)
-    else:
-        monkeypatch.setenv("FRAMAC_CANDIDATE_RANK", mode)
+def test_trivial_clauses_lose_the_tie(prover):
     iterate_source(prover, with_trivial("a", 0), failed=2, proved=10)
     block = iterate_source(prover, with_trivial("b", 3), failed=2, proved=12)
-    assert block["best"] == best
-    legacy = best == 2
-    assert ("next_synthesis_focus" in block) is not legacy
+    assert block["best"] == 1
+    assert "next_synthesis_focus" in block
 
 
 def test_adding_only_trivial_clauses_is_not_progress(prover):
@@ -1668,14 +1662,6 @@ def test_real_proved_goals_are_still_progress(prover):
     block = iterate_source(prover, with_trivial("b", 0), failed=2, proved=12)
     assert (block["progress"], block["next_action"], block["best"]) == (True, "continue", 2)
     assert "next_synthesis_focus" not in block
-
-
-def test_legacy_mode_counts_trivial_goals_as_progress(prover, monkeypatch):
-    monkeypatch.setenv("FRAMAC_CANDIDATE_RANK", "legacy")
-    iterate_source(prover, with_trivial("a", 0), failed=2, proved=10)
-    block = iterate_source(prover, with_trivial("b", 2), failed=2, proved=12)
-    assert (block["progress"], block["next_action"], block["best"]) == (True, "continue", 2)
-    assert block["trivial_added"] == 2  # still recorded, for the A/B comparison
 
 
 def test_all_proven_with_trivial_clauses_is_finished_without_a_drop_focus(prover):

@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from acsl_ast import AcslSyntaxError, Token, _conditional_delims, tokenize_c_acsl  # noqa: E402
 from c_definitions import C_KEYWORDS  # noqa: E402
-from framac_common import RunLockTimeout, run_lock, stub_overlay_dir, utc_now  # noqa: E402
+from framac_common import ENV_OFF_VALUES, RunLockTimeout, is_env_off, run_lock, stub_overlay_dir, utc_now  # noqa: E402
 from patterns import parse_make_deps  # noqa: E402
 from patterns import parse_size as _parse_size
 
@@ -93,7 +93,6 @@ _GLOBAL_ACSL_DECL_RE = re.compile(
 _FN_DECL_NAME_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 # Why this thread's last dependency_manifest call failed (builds memoize from several threads).
 _DEPS_SCAN = threading.local()
-_OFF = ("off", "0", "false", "no", "disabled")
 _ON = ("on", "1", "true", "yes", "enabled")
 
 
@@ -108,12 +107,12 @@ def _env(name: str) -> str:
 
 def forced_off() -> bool:
     """FRAMAC_CACHE=off: no cache at all, even an explicitly named one (A/B comparisons)."""
-    return _env("FRAMAC_CACHE") in _OFF
+    return is_env_off("FRAMAC_CACHE")
 
 
 def enabled(cwd: Path | None = None) -> bool:
     mode = _env("FRAMAC_CACHE")
-    if mode in _OFF:
+    if mode in ENV_OFF_VALUES:
         return False
     if mode in _ON:
         return True
@@ -134,7 +133,7 @@ def shared_cache_root() -> Path | None:
     if shared_mode() == "off":
         return None
     raw = (os.environ.get("FRAMAC_SHARED_CACHE_DIR") or "").strip()
-    if raw.lower() in _OFF:
+    if raw.lower() in ENV_OFF_VALUES:
         return None
     root = Path(raw) if raw else SHARED_DEFAULT_DIR
     return root if root.is_dir() else None
@@ -1014,31 +1013,6 @@ def _identify_unrelated_acsl_tokens(tokens: list[Token], target_functions: set[s
         idx += 1
 
     return unrelated_indices
-
-
-def _strip_unrelated_acsl(text: str, target_functions: set[str]) -> str:
-    """
-    Remove ACSL function contracts and statement annotations attached to functions not in
-    `target_functions`, while preserving global ACSL declarations (`predicate`, `axiomatic`, etc.)
-    and all annotations on `target_functions`.
-    """
-    if not target_functions:
-        return text
-    try:
-        tokens = tokenize_c_acsl(text)
-    except AcslSyntaxError:
-        return text  # Fail closed
-    unrelated = _identify_unrelated_acsl_tokens(tokens, target_functions)
-    if not unrelated:
-        return text
-    parts: list[str] = []
-    last_end = 0
-    for idx, tok in enumerate(tokens):
-        if idx in unrelated:
-            parts.append(text[last_end : tok.start])
-            last_end = tok.end
-    parts.append(text[last_end:])
-    return "".join(parts)
 
 
 def normalized_source_digest(path: str | Path, target_functions: Iterable[str] | None = None) -> str | None:

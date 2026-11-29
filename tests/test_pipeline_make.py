@@ -101,7 +101,6 @@ PROFILE := quick
 HARNESS_SMOKE := 1
 HARNESS_PROBE := 1
 HARNESS_PROBE_ARGS := --probe-secs 5
-export FRAMAC_HARNESS_PROBE := on
 FUZZ_EXPLORE_JUDGE := 1
 MODULES := cfg log snmp
 FUZZ_MODULES := cfg log snmp
@@ -613,14 +612,12 @@ def test_run_rejects_unknown_and_excluded_targets(tmp_path):
     assert "no harness sidecar" in out["targets"]["eva-glue"]["error"]
 
 
-def test_run_summary_and_command(tmp_path, monkeypatch):
-    # Legacy mode where fuzz-cfg depends on build-cfg in the same Make stage.
-    monkeypatch.setenv("FRAMAC_FUZZ_EXPLORE_JUDGE", "off")
+def test_run_summary_and_command(tmp_path):
     run = _make_run(tmp_path)
     pm.generate(run, templates_dir=ACSL)
     write_json(run / "workspace/reports/fuzz/log.json", {"status": "crash_found"})  # stale, from an earlier run
     fake = FakeMake(
-        failing={"build-cfg": 1},
+        failing={"fuzz-cfg": 1},
         writes={
             "workspace/reports/eacsl_selftest.json": json.dumps({"ok": True}),
             "workspace/reports/fuzz/snmp.json": json.dumps({"status": "clean"}),
@@ -635,7 +632,7 @@ def test_run_summary_and_command(tmp_path, monkeypatch):
     assert cmd[6] == f"S={pm.SCRIPTS_DIR.as_posix()}" and cmd[7:] == ["fuzz"]
     nodes = out["targets"]["fuzz"]["nodes"]
     assert out["targets"]["fuzz"]["status"] == "failed"
-    assert nodes["fuzz-cfg"]["status"] == "skipped"  # its build failed, so make never ran it
+    assert nodes["fuzz-cfg"]["status"] == "failed"
     assert nodes["fuzz-snmp"] == {
         "status": "ok",
         "output": "workspace/reports/fuzz/snmp.json",
@@ -1084,9 +1081,9 @@ def test_wp_replay_runs_after_the_phase3_gate_and_before_the_scheduler_init():
     assert pm._node_deps("wp-replay", None) == ["ingest"]  # type: ignore[arg-type]
 
 
-def test_wp_replay_switched_off_writes_a_skipped_summary(tmp_path, monkeypatch):
+def test_wp_replay_cache_off_writes_a_skipped_summary(tmp_path, monkeypatch):
     run = _make_run(tmp_path)
-    monkeypatch.setenv("FRAMAC_PROOF_CARRY", "off")
+    monkeypatch.setenv("FRAMAC_CACHE", "off")
     out = pm.wp_replay(run)
     assert out["ok"] is True and out["skipped"] is True
     assert json.loads((run / "workspace/reports/proof-carry/summary.json").read_text(encoding="utf-8"))["skipped"]
@@ -1130,9 +1127,9 @@ def test_sweep_publishes_reproven_functions_to_the_proofs_cache(tmp_path, monkey
     assert json.loads(entries[0].read_text(encoding="utf-8"))["function"] == "ber_decode"
 
 
-def test_sweep_publishes_nothing_with_proof_carry_off(tmp_path, monkeypatch):
+def test_sweep_publishes_nothing_with_cache_off(tmp_path, monkeypatch):
     monkeypatch.setenv("FRAMAC_IMAGE_ID", "test-image")
-    monkeypatch.setenv("FRAMAC_PROOF_CARRY", "off")
+    monkeypatch.setenv("FRAMAC_CACHE", "off")
     run = _make_run(tmp_path)
     _sweep_ledger(run)
     _sweep_proven_ber(run)

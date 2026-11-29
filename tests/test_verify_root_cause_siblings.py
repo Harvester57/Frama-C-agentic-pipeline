@@ -144,9 +144,11 @@ def test_siblings_dispatch_one_representative_and_distinct_candidates_are_not_he
     # While the representative runs, its siblings stay pending.
     assert S.cmd_next("auto", prepare=True)["tasks"] == []
     rep = next(t for t in first["tasks"] if _is_sibling(t["fingerprint"]))
+    distinct = next(t for t in first["tasks"] if not _is_sibling(t["fingerprint"]))
 
-    # Its verdict is ingested: the other two are released together.
+    # Both probes finish `confirmed`: the probe batch resolves and the other two siblings are released together.
     assert _complete_verifier_as(sim, rep, "confirmed")["decision"] == "confirmed"
+    assert _complete_verifier_as(sim, distinct, "confirmed")["decision"] == "confirmed"
     second = S.cmd_next("auto", prepare=True)
     released = sorted(t["fingerprint"] for t in second["tasks"])
     assert len(released) == 2
