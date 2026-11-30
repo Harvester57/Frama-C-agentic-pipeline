@@ -10,6 +10,7 @@ from typing import Any
 
 import decision_point_check
 import phase0_gates
+from acsl_ast import is_trivial_predicate
 from fingerprint import make_fingerprint, normalize_file, normalize_kind
 from framac_common import (
     DEFAULT_JSON_MAX_BYTES,
@@ -22,6 +23,7 @@ from framac_common import (
     load_json_optional,
     load_json_strict,
     utc_now,
+    wp_model_parts,
 )
 from ledger_core import (
     ALLOWED_MANUAL_STATUSES,
@@ -51,6 +53,7 @@ from ledger_core import (
     rel,
     tool_evidence_on_verified_candidate,
     units_for_function,
+    wp_report_models,
 )
 from module_map import ModuleMap
 from promote_artifact import promote_file
@@ -1557,21 +1560,208 @@ def cmd_scaffold_verifier(
     return result_obj
 
 
+_EVA_USE_SPEC_ASSUMPTION_PREFIX = "Eva slice "
+
+
+def _load_report_cached(tool_output: str | None, report_cache: dict[str, dict | None]) -> dict | None:
+    """Safely load a run-relative JSON report at most once per `audit-hypotheses` call."""
+    if not tool_output or not is_safe_relative_path(tool_output):
+        return None
+    if tool_output not in report_cache:
+        p = Path(tool_output)
+        if not p.is_file():
+            report_cache[tool_output] = None
+        else:
+            try:
+                loaded = load_json_strict(p, max_bytes=EVA_REPORT_MAX_BYTES)
+                report_cache[tool_output] = loaded if isinstance(loaded, dict) else None
+            except ArtifactError:
+                report_cache[tool_output] = None
+    return report_cache[tool_output]
+
+
+def _extract_use_spec_from_options(eva_options: object) -> list[str]:
+    if not isinstance(eva_options, dict):
+        return []
+    raw = eva_options.get("use-spec")
+    if raw is None:
+        raw = eva_options.get("use_spec")
+    items: list[str] = []
+    if isinstance(raw, str):
+        items = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, str):
+                items.extend(p.strip() for p in entry.split(",") if p.strip())
+    return sorted(set(items))
+
+
+def _clean_digests_map(raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k).strip(): str(v).strip()
+        for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip() and v.strip() != "missing"
+    }
+
+
+def _unit_wp_audit(unit_obj: dict, report_cache: dict[str, dict | None]) -> dict:
+    """
+    Cross-session WP provenance of a WP-discharged unit: `{wp_models, machdep, header_digests,
+    requires_clauses}`. Reads `bookkeeping.wp_audit` first, falling back to the latest discharging
+    WP evidence entry's `details.limits` and on-disk report JSON for ledgers written before `wp_audit`.
+    """
+    bk = (unit_obj.get("bookkeeping") or {}).get("wp_audit")
+    audit: dict[str, Any] = dict(bk) if isinstance(bk, dict) else {}
+    wp_evs = [
+        e
+        for e in (unit_obj.get("evidence") or [])
+        if isinstance(e, dict) and e.get("phase") == "wp" and e.get("discharging")
+    ]
+    latest_ev = wp_evs[-1] if wp_evs else None
+    if latest_ev is not None:
+        limits = (latest_ev.get("details") or {}).get("limits")
+        if (
+            "requires_clauses" not in audit
+            and isinstance(limits, dict)
+            and isinstance(limits.get("requires_clauses"), list)
+        ):
+            audit["requires_clauses"] = [
+                str(c).strip()
+                for c in limits["requires_clauses"]
+                if isinstance(c, str) and str(c).strip() and not is_trivial_predicate(str(c))
+            ]
+        tool_out = str(audit.get("tool_output") or latest_ev.get("tool_output") or "")
+        need_report = (
+            "wp_models" not in audit
+            or "machdep" not in audit
+            or "header_digests" not in audit
+            or "requires_clauses" not in audit
+        )
+        if need_report and tool_out:
+            rep = _load_report_cached(tool_out, report_cache)
+            if isinstance(rep, dict):
+                if "wp_models" not in audit:
+                    audit["wp_models"] = wp_report_models(rep)
+                if "machdep" not in audit and isinstance(rep.get("machdep"), str) and rep["machdep"].strip():
+                    audit["machdep"] = rep["machdep"].strip()
+                if "header_digests" not in audit:
+                    hd = _clean_digests_map(rep.get("header_digests"))
+                    if hd:
+                        audit["header_digests"] = hd
+                if "requires_clauses" not in audit:
+                    raw_rep_limits = rep.get("limits")
+                    rep_limits = raw_rep_limits if isinstance(raw_rep_limits, dict) else {}
+                    raw_reqs = (
+                        rep_limits.get("requires_clauses")
+                        if "requires_clauses" in rep_limits
+                        else rep.get("requires_clauses")
+                    )
+                    if isinstance(raw_reqs, list):
+                        audit["requires_clauses"] = [
+                            str(c).strip()
+                            for c in raw_reqs
+                            if isinstance(c, str) and str(c).strip() and not is_trivial_predicate(str(c))
+                        ]
+    return audit
+
+
+def _unit_eva_audit(unit_obj: dict, module: str, report_cache: dict[str, dict | None]) -> dict:
+    """Per-module Eva provenance (`machdep`, `header_digests`, `use_spec`) with on-disk report fallback."""
+    bk = ((unit_obj.get("bookkeeping") or {}).get("eva_audit") or {}).get(module)
+    if isinstance(bk, dict):
+        return dict(bk)
+    eva_evs = [
+        e
+        for e in (unit_obj.get("evidence") or [])
+        if isinstance(e, dict) and e.get("phase") == "eva" and e.get("discharging") and e.get("tool_output")
+    ]
+    for ev in reversed(eva_evs):
+        rep = _load_report_cached(str(ev["tool_output"]), report_cache)
+        if not isinstance(rep, dict):
+            continue
+        rep_mod = str(rep.get("module") or Path(str(ev["tool_output"])).stem)
+        if rep_mod != module:
+            continue
+        out: dict[str, Any] = {"tool_output": str(ev["tool_output"])}
+        if isinstance(rep.get("machdep"), str) and rep["machdep"].strip():
+            out["machdep"] = rep["machdep"].strip()
+        hd = _clean_digests_map(rep.get("header_digests"))
+        if hd:
+            out["header_digests"] = hd
+        use_spec = _extract_use_spec_from_options(rep.get("eva_options"))
+        if use_spec:
+            out["use_spec"] = use_spec
+        return out
+    return {}
+
+
+def _wp_base_models(models: object) -> list[str]:
+    """Canonical base WP memory model names (`typed` / `bytes`), defaulting to `['typed']` when omitted."""
+    if not isinstance(models, list) or not models:
+        return ["typed"]
+    bases = {"bytes" if "bytes" in wp_model_parts(m) else "typed" for m in models if isinstance(m, str) and m.strip()}
+    return sorted(bases) or ["typed"]
+
+
+def _cross_session_mismatches(caller_audit: dict, callee_audit: dict, *, check_wp_model: bool = True) -> list[str]:
+    """
+    Detect cross-session verification drift across a call edge:
+    - incompatible WP base memory models (`bytes` vs `typed`),
+    - differing `machdep` architectures when both sessions record one,
+    - differing SHA-256 digests on any overlapping included header.
+    """
+    reasons: list[str] = []
+    if check_wp_model:
+        b1 = _wp_base_models(caller_audit.get("wp_models"))
+        b2 = _wp_base_models(callee_audit.get("wp_models"))
+        if b1 != b2:
+            reasons.append(f"wp_model differs ({'+'.join(b1)} vs {'+'.join(b2)})")
+    md1 = str(caller_audit.get("machdep") or "").strip()
+    md2 = str(callee_audit.get("machdep") or "").strip()
+    if md1 and md2 and md1 != md2:
+        reasons.append(f"machdep differs ({md1} vs {md2})")
+    h1 = _clean_digests_map(caller_audit.get("header_digests"))
+    h2 = _clean_digests_map(callee_audit.get("header_digests"))
+    for hdr in sorted(set(h1) & set(h2)):
+        if h1[hdr] != h2[hdr]:
+            reasons.append(f"header '{hdr}' digest differs")
+    return reasons
+
+
+def _is_wp_hyp_assumption(assumption: dict) -> bool:
+    kind = assumption.get("kind")
+    if kind == "valid_under_hyp":
+        return True
+    if kind == "callee_contract_hypothesis":
+        return not str(assumption.get("description") or "").startswith(_EVA_USE_SPEC_ASSUMPTION_PREFIX)
+    return False
+
+
+def _is_eva_use_spec_assumption(assumption: dict) -> bool:
+    return assumption.get("kind") == "callee_contract_hypothesis" and str(
+        assumption.get("description") or ""
+    ).startswith(_EVA_USE_SPEC_ASSUMPTION_PREFIX)
+
+
 @ledger_locked
 def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.json")) -> dict:
     """
-    Resolve provisional `valid_under_hyp` assumptions on WP-covered units against the call graph:
-    - If every in-scope callee in the DAG is deductively proven by WP (`covered` with discharging
-      `wp` evidence and no `blocked`/`candidate` units), remove `valid_under_hyp` and record
-      `phase="audit"`, `result="hypotheses_discharged"` evidence.
-    - If any callee in the DAG is `blocked`, `candidate`, `planned`, `in_progress`, `deferred`,
-      or covered only by Eva (`phase="eva"`, no discharging `wp` evidence), attach an explicit
-      `callee_contract_hypothesis` assumption referencing the callee's `related_units`.
+    Audit cross-session proof hypotheses and soundness consistency against the call graph:
+    1. WP -> callee (`callee_contract_hypothesis`): resolve `valid_under_hyp` transitively, keeping
+       callers conditional whenever a callee is unproven OR proved under an incompatible session
+       (`wp_model` base, `machdep`, or overlapping `header_digests` drift).
+    2. Reverse-DAG + indirect-call `caller_requires_unverified`: flag every WP-covered unit whose
+       contract carries non-trivial `requires_clauses` when any internal caller is not WP-covered
+       (or has `machdep`/header drift), or when the function is an external entry / open-indirect
+       target; clear the assumption automatically once all callers are WP-verified.
+    3. Eva `-eva-use-spec` audit: flag Eva-covered callers reaching a `-eva-use-spec` callee whose
+       contract is not WP-proven (or drifted on `machdep`/headers).
     """
     units, candidates = load_state()
     dag = load_json_optional(dag_path, {}) if dag_path else {}
     dag_fns = dag.get("functions", {}) if isinstance(dag, dict) else {}
-
     dag_fns = dag_fns if isinstance(dag_fns, dict) else {}
 
     def _ref(key: str) -> tuple[str, str]:
@@ -1582,21 +1772,78 @@ def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.
             return normalize_file(fmeta.get("file") or (file_part if sep else "")), str(fmeta["name"])
         return (normalize_file(file_part), name_part) if sep else ("", str(key))
 
-    # A DAG key is the plain name, or `file#name` when the name collides: callees are resolved to
-    # (file, name) through their own records, never matched by name alone.
+    # A DAG key is the plain name, or `file#name` when the name collides: callees and callers are
+    # resolved to (file, name) through their own records, never matched by name alone.
     callees_by_key: dict[tuple[str, str], list[tuple[str, str]]] = {}
     callees_by_name: dict[str, list[tuple[str, str]]] = {}
+    callers_by_key: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    callers_by_name: dict[str, set[tuple[str, str]]] = {}
+    entry_refs: set[tuple[str, str]] = set()
+    address_taken_refs: set[tuple[str, str]] = set()
+    has_open_indirect = False
+
+    for section_key in ("modules", "submodules"):
+        section = dag.get(section_key) if isinstance(dag, dict) else None
+        if isinstance(section, dict):
+            for mod_meta in section.values():
+                if not isinstance(mod_meta, dict):
+                    continue
+                for ep in mod_meta.get("candidate_entry_points") or []:
+                    if isinstance(ep, str) and ep:
+                        entry_refs.add(_ref(ep))
+
+    if isinstance(dag, dict) and isinstance(dag.get("global_variables"), dict):
+        for gmeta in dag["global_variables"].values():
+            if not isinstance(gmeta, dict):
+                continue
+            for fn_key in gmeta.get("init_functions") or []:
+                if isinstance(fn_key, str) and fn_key:
+                    address_taken_refs.add(_ref(fn_key))
+
     for key, fmeta in dag_fns.items():
         if not isinstance(fmeta, dict):
             continue
         fn_file, fn_name = _ref(key)
+        fn_ref = (fn_file, fn_name)
         raw_callees = fmeta.get("internal_callees") or fmeta.get("direct_callees") or fmeta.get("callees") or []
+        raw_indirect = fmeta.get("indirect_callees") or []
         refs = [_ref(c) for c in raw_callees if isinstance(c, str) and c and c != key]
-        clean_callees = [r for r in refs if r != (fn_file, fn_name)]
+        clean_callees = [r for r in refs if r != fn_ref]
         if fn_file and fn_name:
-            callees_by_key[(fn_file, fn_name)] = clean_callees
+            callees_by_key[fn_ref] = clean_callees
         if fn_name and fn_name not in callees_by_name:
             callees_by_name[fn_name] = clean_callees
+
+        all_callee_refs = list(
+            dict.fromkeys([*clean_callees, *(_ref(c) for c in raw_indirect if isinstance(c, str) and c and c != key)])
+        )
+        for cref in all_callee_refs:
+            if cref == fn_ref:
+                continue
+            if cref[0] and cref[1]:
+                callers_by_key.setdefault(cref, set()).add(fn_ref)
+            if cref[1]:
+                callers_by_name.setdefault(cref[1], set()).add(fn_ref)
+
+        for raw_caller in fmeta.get("internal_callers") or []:
+            if not isinstance(raw_caller, str) or not raw_caller or raw_caller == key:
+                continue
+            caller_ref = _ref(raw_caller)
+            if caller_ref == fn_ref:
+                continue
+            if fn_file and fn_name:
+                callers_by_key.setdefault(fn_ref, set()).add(caller_ref)
+            if fn_name:
+                callers_by_name.setdefault(fn_name, set()).add(caller_ref)
+
+        trust = fmeta.get("trust")
+        if isinstance(trust, dict) and trust.get("input_role") == "entry":
+            entry_refs.add(fn_ref)
+        if fmeta.get("open_indirect_calls"):
+            has_open_indirect = True
+        for addr_key in fmeta.get("address_refs") or []:
+            if isinstance(addr_key, str) and addr_key:
+                address_taken_refs.add(_ref(addr_key))
 
     units_by_fn_name: dict[str, list[dict]] = {}
     units_by_ref: dict[tuple[str, str], list[dict]] = {}
@@ -1610,13 +1857,40 @@ def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.
             for e in (unit_obj.get("evidence") or [])
         )
 
-    hyp_kinds = ("valid_under_hyp", "callee_contract_hypothesis")
+    def _resolve_units_for_ref(
+        target_ref: tuple[str, str],
+        origin_file: str,
+        origin_fn: str,
+        *,
+        warn_role: str | None = None,
+    ) -> list[dict]:
+        tfile, tname = target_ref
+        if tfile:
+            pool = units_by_ref.get((tfile, tname), [])
+        else:
+            pool = units_by_fn_name.get(tname, [])
+            if pool and warn_role is not None:
+                warnings.add(
+                    f"{warn_role} {tname} of {origin_file}#{origin_fn} has no DAG record: its units are matched by name"
+                )
+        cand_units = [
+            cu
+            for cu in pool
+            if cu["status"] not in ("out_of_scope", "not_applicable")
+            and not (normalize_file(cu["file"]) == origin_file and cu["function"] == origin_fn)
+        ]
+        same_file = [cu for cu in cand_units if normalize_file(cu["file"]) == origin_file]
+        return cand_units if tfile else (same_file or cand_units)
+
+    report_cache: dict[str, dict | None] = {}
+    wp_audit_by_id: dict[str, dict] = {}
     audited: dict[str, list[dict]] = {}
     # Name-only resolutions: a stale DAG (no record for the caller, or a callee key without one).
     warnings: set[str] = set()
     for u in units.values():
         if u["status"] != "covered" or not _has_wp_discharge(u):
             continue
+        wp_audit_by_id[u["coverage_id"]] = _unit_wp_audit(u, report_cache)
         u_file = normalize_file(u["file"])
         u_fn = u["function"]
         callee_names = callees_by_key.get((u_file, u_fn))
@@ -1628,35 +1902,36 @@ def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.
                 )
 
         callee_units: list[dict] = []
-        for cfile, cname in callee_names:
-            if cfile:
-                # The callee's own units: same file and name, whatever its DAG key.
-                pool = units_by_ref.get((cfile, cname), [])
-            else:
-                # An old DAG without the callee's record: by name, the caller's file first.
-                pool = units_by_fn_name.get(cname, [])
-                if pool:
-                    warnings.add(f"callee {cname} of {u_file}#{u_fn} has no DAG record: its units are matched by name")
-            cand_units = [
-                cu
-                for cu in pool
-                if cu["status"] not in ("out_of_scope", "not_applicable")
-                and not (normalize_file(cu["file"]) == u_file and cu["function"] == u_fn)
-            ]
-            same_file = [cu for cu in cand_units if normalize_file(cu["file"]) == u_file]
-            callee_units.extend(cand_units if cfile else (same_file or cand_units))
+        for cref in callee_names:
+            callee_units.extend(_resolve_units_for_ref(cref, u_file, u_fn, warn_role="callee"))
         audited[u["coverage_id"]] = callee_units
 
-    # Conditionality is transitive: a caller is proven unconditionally only when each callee is, so
-    # a callee that is itself proven under an open hypothesis keeps its callers conditional. Seed the
-    # open set with units whose own callees are not WP-proven, and units that keep a hypothesis no
-    # callee can discharge, then propagate up the call graph to a fixpoint.
+    # Cross-session drift per (caller_cid -> list[(callee_cid, reasons)]) across WP-covered callees.
+    edge_mismatches: dict[str, list[tuple[str, list[str]]]] = {}
+    for cid, callee_units in audited.items():
+        u_audit = wp_audit_by_id[cid]
+        found_mismatches: list[tuple[str, list[str]]] = []
+        for cu in callee_units:
+            cu_id = cu["coverage_id"]
+            if cu["status"] != "covered" or not _has_wp_discharge(cu):
+                continue
+            reasons = _cross_session_mismatches(u_audit, wp_audit_by_id[cu_id], check_wp_model=True)
+            if reasons:
+                found_mismatches.append((cu_id, reasons))
+        if found_mismatches:
+            edge_mismatches[cid] = found_mismatches
+
+    # Conditionality is transitive: a caller is proven unconditionally only when each callee is
+    # WP-proven AND compatible in memory model, machdep, and overlapping headers. Seed the open set
+    # with unproven/mismatched callees and units keeping an unanchored hypothesis, then propagate.
     open_ids: set[str] = set()
     for cid, callee_units in audited.items():
         u = units[cid]
-        has_vuh = any(a.get("kind") in hyp_kinds for a in u["assumptions"])
-        if any(cu["status"] != "covered" or not _has_wp_discharge(cu) for cu in callee_units) or (
-            has_vuh and not callee_units
+        has_vuh = any(_is_wp_hyp_assumption(a) for a in u["assumptions"])
+        if (
+            any(cu["status"] != "covered" or not _has_wp_discharge(cu) for cu in callee_units)
+            or cid in edge_mismatches
+            or (has_vuh and not callee_units)
         ):
             open_ids.add(cid)
     changed = True
@@ -1669,6 +1944,7 @@ def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.
 
     discharged = 0
     conditional = 0
+    cross_session_mismatches = 0
     for cid, callee_units in audited.items():
         u = units[cid]
         unproven_callees = [
@@ -1676,25 +1952,32 @@ def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.
             for cu in callee_units
             if cu["status"] != "covered" or not _has_wp_discharge(cu) or cu["coverage_id"] in open_ids
         ]
-        has_vuh = any(a.get("kind") in hyp_kinds for a in u["assumptions"])
+        mismatched = edge_mismatches.get(cid) or []
+        has_vuh = any(_is_wp_hyp_assumption(a) for a in u["assumptions"])
 
-        if unproven_callees:
-            rel_ids = sorted({cu["coverage_id"] for cu in unproven_callees})
-            u["assumptions"] = [
-                a for a in u["assumptions"] if a.get("kind") not in ("valid_under_hyp", "callee_contract_hypothesis")
-            ]
+        if unproven_callees or mismatched:
+            rel_ids = sorted({*(cu["coverage_id"] for cu in unproven_callees), *(m_id for m_id, _ in mismatched)})
+            u["assumptions"] = [a for a in u["assumptions"] if not _is_wp_hyp_assumption(a)]
+            parts: list[str] = []
+            if unproven_callees:
+                unp_ids = sorted({cu["coverage_id"] for cu in unproven_callees})
+                parts.append(
+                    "Caller proof relies on callee contract(s) not deductively proven by WP, or proven only under "
+                    f"open hypotheses: {', '.join(unp_ids[:5])}."
+                )
+            if mismatched:
+                mismatch_details = [f"{m_id} ({'; '.join(reasons)})" for m_id, reasons in mismatched[:3]]
+                parts.append(f"Cross-session WP verification mismatch with callee(s): {', '.join(mismatch_details)}.")
+                cross_session_mismatches += 1
             add_assumption(
                 u,
                 "callee_contract_hypothesis",
-                "Caller proof relies on callee contract(s) not deductively proven by WP, or proven only under "
-                f"open hypotheses: {', '.join(rel_ids[:5])}.",
+                " ".join(parts),
                 related=rel_ids,
             )
             conditional += 1
         elif has_vuh and callee_units:
-            u["assumptions"] = [
-                a for a in u["assumptions"] if a.get("kind") not in ("valid_under_hyp", "callee_contract_hypothesis")
-            ]
+            u["assumptions"] = [a for a in u["assumptions"] if not _is_wp_hyp_assumption(a)]
             add_evidence(
                 u,
                 "audit",
@@ -1706,10 +1989,173 @@ def cmd_audit_hypotheses(dag_path: Path = Path("workspace/reports/callgraph_dag.
             )
             discharged += 1
 
+    # Check 2: Reverse-DAG + indirect-call verification of WP-covered units' own `requires` clauses.
+    unverified_preconditions = 0
+    for cid in audited:
+        u = units[cid]
+        u["assumptions"] = [a for a in u["assumptions"] if a.get("kind") != "caller_requires_unverified"]
+        u_audit = wp_audit_by_id[cid]
+        reqs = [
+            str(c).strip()
+            for c in (u_audit.get("requires_clauses") or [])
+            if isinstance(c, str) and str(c).strip() and not is_trivial_predicate(str(c))
+        ]
+        if not reqs:
+            continue
+        u_file = normalize_file(u["file"])
+        u_fn = u["function"]
+        u_ref = (u_file, u_fn)
+        caller_refs = callers_by_key.get(u_ref)
+        if caller_refs is None:
+            caller_refs = callers_by_name.get(u_fn, set())
+        unverified_caller_units: set[str] = set()
+        unverified_caller_names: set[str] = set()
+        caller_drift_notes: list[str] = []
+
+        for cref in sorted(caller_refs):
+            c_units = _resolve_units_for_ref(cref, u_file, u_fn)
+            if not c_units:
+                unverified_caller_names.add(f"{cref[0]}#{cref[1]}" if cref[0] else cref[1])
+                continue
+            wp_c_units = [cu for cu in c_units if cu["status"] == "covered" and _has_wp_discharge(cu)]
+            has_open_fault = any(cu["status"] in ("blocked", "candidate") for cu in c_units)
+            has_unverified_rte = any(
+                cu["obligation_class"] == "rte" and (cu["status"] != "covered" or not _has_wp_discharge(cu))
+                for cu in c_units
+            )
+            caller_checked = bool(wp_c_units) and not has_open_fault and not has_unverified_rte
+            drift_msgs: list[str] = []
+            if caller_checked:
+                for cu in wp_c_units:
+                    drift_msgs.extend(
+                        _cross_session_mismatches(wp_audit_by_id[cu["coverage_id"]], u_audit, check_wp_model=True)
+                    )
+            if not caller_checked or drift_msgs:
+                chosen = [cu["coverage_id"] for cu in c_units if cu["obligation_class"] == "rte"] or [
+                    cu["coverage_id"] for cu in c_units
+                ]
+                unverified_caller_units.update(chosen)
+                if drift_msgs:
+                    dedup_drift = sorted(set(drift_msgs))
+                    caller_drift_notes.append(f"{chosen[0]} ({'; '.join(dedup_drift)})")
+
+        is_entry = u_ref in entry_refs or not caller_refs
+        open_indirect_exposed = has_open_indirect and u_ref in address_taken_refs
+        if unverified_caller_units or unverified_caller_names or is_entry or open_indirect_exposed:
+            reasons_parts: list[str] = []
+            listed_callers = [*sorted(unverified_caller_units), *sorted(unverified_caller_names)]
+            if listed_callers:
+                extra = f" (+{len(listed_callers) - 5} more)" if len(listed_callers) > 5 else ""
+                reasons_parts.append(f"unverified caller(s): {', '.join(listed_callers[:5])}{extra}")
+            if caller_drift_notes:
+                reasons_parts.append(f"caller/callee drift: {', '.join(caller_drift_notes[:3])}")
+                cross_session_mismatches += 1
+            if is_entry:
+                reasons_parts.append(
+                    "external/entry boundary (callers outside the analyzed call graph)"
+                    if caller_refs or not dag_fns
+                    else "no internal callers in the call graph (external/entry boundary)"
+                )
+            if open_indirect_exposed:
+                reasons_parts.append("address taken with open indirect call site(s) in program")
+            add_assumption(
+                u,
+                "caller_requires_unverified",
+                f"WP proof assumes {len(reqs)} non-trivial requires clause(s) with unverified call site(s) "
+                f"({'; '.join(reasons_parts)}).",
+                related=sorted(unverified_caller_units),
+            )
+            unverified_preconditions += 1
+
+    # Check 3: Eva-covered callers relying on `-eva-use-spec` callees.
+    def _transitive_callees(start: tuple[str, str]) -> list[tuple[str, str]]:
+        seen: set[tuple[str, str]] = {start}
+        queue: list[tuple[str, str]] = [start]
+        out: list[tuple[str, str]] = []
+        while queue:
+            cur = queue.pop(0)
+            nxt = callees_by_key.get(cur)
+            if nxt is None:
+                nxt = callees_by_name.get(cur[1], [])
+            for child in nxt:
+                if child not in seen:
+                    seen.add(child)
+                    out.append(child)
+                    queue.append(child)
+        return out
+
+    eva_use_spec_conditional = 0
+    for u in units.values():
+        u["assumptions"] = [a for a in u["assumptions"] if not _is_eva_use_spec_assumption(a)]
+        if u["status"] != "covered" or _has_wp_discharge(u):
+            continue
+        verdicts = (u.get("bookkeeping") or {}).get("eva_verdicts")
+        if not isinstance(verdicts, dict):
+            continue
+        valid_mods = sorted(m for m, v in verdicts.items() if v == "valid")
+        if not valid_mods:
+            continue
+        u_file = normalize_file(u["file"])
+        u_fn = u["function"]
+        reachable = _transitive_callees((u_file, u_fn))
+        if not reachable:
+            continue
+        unit_flagged = False
+        unit_had_drift = False
+        for mod in valid_mods:
+            ea = _unit_eva_audit(u, mod, report_cache)
+            use_spec = set(ea.get("use_spec") or [])
+            if not use_spec:
+                continue
+            specced_refs = [
+                cref for cref in reachable if cref[1] in use_spec or (cref[0] and f"{cref[0]}#{cref[1]}" in use_spec)
+            ]
+            if not specced_refs:
+                continue
+            unproved_rel: set[str] = set()
+            unseeded_names: set[str] = set()
+            drift_details: list[str] = []
+            for cref in specced_refs:
+                c_units = _resolve_units_for_ref(cref, u_file, u_fn)
+                if not c_units:
+                    unseeded_names.add(cref[1])
+                    continue
+                for cu in c_units:
+                    cu_id = cu["coverage_id"]
+                    if cu["status"] != "covered" or not _has_wp_discharge(cu) or cu_id in open_ids:
+                        unproved_rel.add(cu_id)
+                        continue
+                    drift = _cross_session_mismatches(ea, wp_audit_by_id[cu_id], check_wp_model=False)
+                    if drift:
+                        unproved_rel.add(cu_id)
+                        drift_details.append(f"{cu_id} ({'; '.join(drift)})")
+            if unproved_rel or unseeded_names:
+                listed = [*sorted(unproved_rel), *sorted(unseeded_names)]
+                desc = (
+                    f"{_EVA_USE_SPEC_ASSUMPTION_PREFIX}'{mod}' used -eva-use-spec on callee(s) not deductively "
+                    f"proven by WP: {', '.join(listed[:5])}."
+                )
+                if drift_details:
+                    desc += f" Cross-session drift: {', '.join(drift_details[:3])}."
+                    unit_had_drift = True
+                add_assumption(u, "callee_contract_hypothesis", desc, related=sorted(unproved_rel))
+                unit_flagged = True
+        if unit_flagged:
+            eva_use_spec_conditional += 1
+        if unit_had_drift:
+            cross_session_mismatches += 1
+
     commit(units, candidates)
     for warning in sorted(warnings):
         print(f"audit-hypotheses: warning: {warning}; rebuild the DAG", file=sys.stderr)
-    return {"discharged": discharged, "conditional": conditional, "warnings": sorted(warnings)}
+    result: dict[str, Any] = {"discharged": discharged, "conditional": conditional, "warnings": sorted(warnings)}
+    if unverified_preconditions:
+        result["unverified_preconditions"] = unverified_preconditions
+    if cross_session_mismatches:
+        result["cross_session_mismatches"] = cross_session_mismatches
+    if eva_use_spec_conditional:
+        result["eva_use_spec_conditional"] = eva_use_spec_conditional
+    return result
 
 
 def cmd_summary() -> dict:

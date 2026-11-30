@@ -8,10 +8,11 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import cache
 import contract_refinement
 import function_facts
 import spec_kb
@@ -19,6 +20,7 @@ from acsl_ast import (
     SHAPE_UNKNOWN,
     AcslError,
     contract_shape,
+    extract_requires_clauses,
     find_named_clause,
     is_trivial_predicate,
     locate_function_span,
@@ -989,15 +991,21 @@ def apply_verdict_limits(
     machdep: str = "gcc_x86_64",
     semantic: bool = True,
     work_dir: Path | None = None,
+    extra_sources: Sequence[str | Path] | None = None,
 ) -> dict:
     """
     Record what this verdict covered in `res["limits"]`. `coverage-ledger` credits a proof only when
     the limits are recorded (scripts/ledger.py), and a contradictory contract fails the proof here.
     `vacuity` is None when the check did not run. A proof that stands also records
-    `limits.contract_shape` (syntactic) and, with `semantic`, `limits.frame_only_ensures` (the probe of
-    scripts/contract_refinement.py, one WP run without RTE): both reported only, they change no status
-    and no credit.
+    `limits.contract_shape` (syntactic), `limits.requires_clauses` (non-trivial preconditions from
+    the function's merged contract), and, with `semantic`, `limits.frame_only_ensures` (the probe of
+    scripts/contract_refinement.py, one WP run without RTE). Also records `machdep` and included
+    `header_digests` for cross-session audit in `ledger.py audit-hypotheses`.
     """
+    res.setdefault("machdep", machdep)
+    header_digests = cache.collect_header_digests([c_file, *(extra_sources or [])], cppflags)
+    if header_digests:
+        res["header_digests"] = header_digests
     soundness = res.get("soundness") or {}
     missing_spec = sorted(
         {
@@ -1049,6 +1057,10 @@ def apply_verdict_limits(
         fn_name = str(res["function"])
         contract = _read_contract(c_file, fn_name, cppflags)
         res["limits"]["contract_shape"] = contract_shape_limit(c_file, fn_name, cppflags, contract=contract)
+        if contract is not None:
+            res["limits"]["requires_clauses"] = [
+                clause for clause in extract_requires_clauses(contract.text()) if not is_trivial_predicate(clause)
+            ]
         if semantic:
             res["limits"]["frame_only_ensures"] = frame_only_ensures_limit(
                 c_file, fn_name, cppflags, machdep, contract=contract, work_dir=work_dir

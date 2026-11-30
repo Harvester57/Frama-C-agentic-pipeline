@@ -977,6 +977,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
     fn_name: str = call_args["fn_name"]
     out_dir: Path = call_args["out_dir"]
     cppflags: str = call_args["cppflags"]
+    machdep: str = call_args["machdep"]
     provers: str = call_args["provers"]
     timeout: int = call_args["timeout"]
     wp_model: str = call_args["wp_model"]
@@ -1289,6 +1290,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
         "status": status,
         "function": fn_name,
         "file": str(c_file),
+        "machdep": machdep,
         "wp_model": wp_model,
         "counter_examples": counter_examples,
         "counter_example_goals": model_goals,
@@ -1613,7 +1615,14 @@ def main(argv: list[str] | None = None) -> int:
                     wp_par=args.wp_par,
                     extra_sources=args.extra_sources,
                 )
-            apply_verdict_limits(res, args.file, vacuity, cppflags=args.cppflags, machdep=args.machdep)
+            apply_verdict_limits(
+                res,
+                args.file,
+                vacuity,
+                cppflags=args.cppflags,
+                machdep=args.machdep,
+                extra_sources=args.extra_sources,
+            )
             args.out_json.parent.mkdir(parents=True, exist_ok=True)
             if args.counter_examples:
                 res["counter_examples"] = True

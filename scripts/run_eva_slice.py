@@ -1050,7 +1050,9 @@ def run_eva_on_slice(
     active = meta if meta and meta.get("meta_file") else None
     meta_inputs: list[str] = [*active["extra_sources"], active["meta_file"]] if active else []
     # Over the sources as given, before any mirror: runs of one analysis must agree on it.
-    input_digest = _input_digest([*sources, *meta_inputs] if active else sources, original_flags)
+    digest_sources = [*sources, *meta_inputs] if active else sources
+    input_digest = _input_digest(digest_sources, original_flags)
+    header_digests = cache.collect_header_digests(digest_sources, original_flags)
     eff_sources, eff_cppflags = list(sources), cppflags
     applied: list[LoopRef] = []
     dropped: list[LoopRef] = []
@@ -1092,10 +1094,13 @@ def run_eva_on_slice(
     def _finalize(res: dict) -> dict:
         # Never cached: these describe this invocation, and the digest is taken fresh each time.
         res["sources"] = list(sources)
+        res["machdep"] = machdep
         res["eva_options"] = res.get("eva_options") or options
         res["loop_unroll"] = [ref.to_json() for ref in applied]
         res["loop_unroll_dropped"] = [ref.to_json() for ref in dropped]
         res["input_digest"] = input_digest
+        if header_digests:
+            res["header_digests"] = header_digests
         if meta is not None and "security_props" not in res:
             # Asked for, and no meta file was parsed (unreadable file, no property for this module).
             res["security_props"] = dict(meta)

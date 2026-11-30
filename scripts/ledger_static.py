@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+from acsl_ast import is_trivial_predicate
 from fingerprint import make_fingerprint, normalize_file
 from framac_common import (
     EVA_REPORT_MAX_BYTES,
@@ -53,6 +54,76 @@ from module_map import ModuleMap
 def _alarm_in_file(alarm: dict, unit_file: str) -> bool:
     """Whether an Eva report row lies in `unit_file` (delegates to framac_common.eva_alarm_in_file)."""
     return eva_alarm_in_file(alarm, unit_file)
+
+
+def _clean_header_digests(raw: object) -> dict[str, str]:
+    """Validated `{header_key: sha256}` mapping from a WP or Eva report."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if isinstance(k, str) and isinstance(v, str):
+            ks, vs = k.strip(), v.strip()
+            if ks and vs and vs != "missing":
+                out[ks] = vs
+    return out
+
+
+def _parse_use_spec(eva_options: object) -> list[str]:
+    """Function names configured under `eva_options['use-spec']` (list or comma-separated string)."""
+    if not isinstance(eva_options, dict):
+        return []
+    raw = eva_options.get("use-spec")
+    if raw is None:
+        raw = eva_options.get("use_spec")
+    items: list[str] = []
+    if isinstance(raw, str):
+        items = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, str):
+                items.extend(p.strip() for p in entry.split(",") if p.strip())
+    return sorted(set(items))
+
+
+def _record_wp_audit(
+    unit: dict,
+    *,
+    models: list[str],
+    machdep: str | None,
+    header_digests: dict[str, str],
+    requires_clauses: list[str] | None,
+    tool_output: str,
+) -> None:
+    """Persist cross-session WP proof provenance on the unit for `audit-hypotheses`."""
+    entry: dict[str, object] = {"wp_models": list(models), "tool_output": tool_output}
+    if machdep:
+        entry["machdep"] = machdep
+    if header_digests:
+        entry["header_digests"] = dict(header_digests)
+    if requires_clauses is not None:
+        entry["requires_clauses"] = list(requires_clauses)
+    unit.setdefault("bookkeeping", {})["wp_audit"] = entry
+
+
+def _record_eva_audit(
+    unit: dict,
+    module: str,
+    *,
+    machdep: str | None,
+    header_digests: dict[str, str],
+    use_spec: list[str],
+    tool_output: str,
+) -> None:
+    """Persist per-module Eva provenance (`machdep`, headers, `-eva-use-spec`) for `audit-hypotheses`."""
+    entry: dict[str, object] = {"tool_output": tool_output}
+    if machdep:
+        entry["machdep"] = machdep
+    if header_digests:
+        entry["header_digests"] = dict(header_digests)
+    if use_spec:
+        entry["use_spec"] = list(use_spec)
+    unit.setdefault("bookkeeping", {}).setdefault("eva_audit", {})[module] = entry
 
 
 def _extract_eva_report_sources(report: dict) -> set[str] | None:
@@ -724,11 +795,15 @@ def cmd_ingest_eva(paths: list[Path]) -> dict:
         # This module's newest report replaces every verdict its earlier ones gave.
         taint_reset: list[dict] = []
         for u in units.values():
-            verdicts = (u.get("bookkeeping") or {}).get("eva_verdicts")
+            bk = u.get("bookkeeping") or {}
+            verdicts = bk.get("eva_verdicts")
             if isinstance(verdicts, dict) and module in verdicts:
                 del verdicts[module]
                 touched.add(u["coverage_id"])
-            taint = (u.get("bookkeeping") or {}).get("eva_taint")
+            eva_audit = bk.get("eva_audit")
+            if isinstance(eva_audit, dict) and module in eva_audit:
+                del eva_audit[module]
+            taint = bk.get("eva_taint")
             if isinstance(taint, dict) and module in taint:
                 del taint[module]
                 taint_reset.append(u)
@@ -791,6 +866,9 @@ def cmd_ingest_eva(paths: list[Path]) -> dict:
                 with_props.add(original)
         reported_fns = {*unknown_by_fn, *invalid_by_fn, *dead_by_fn, *assumed_by_fn, *other_by_fn, *props_by_fn}
         reduced_checks = [str(x) for x in (report.get("reduced_checks") or []) if str(x).strip()]
+        eva_machdep = str(report.get("machdep") or "").strip() or None
+        eva_headers = _clean_header_digests(report.get("header_digests"))
+        eva_use_spec = _parse_use_spec(report.get("eva_options"))
         tuning = report.get("tuning")
         combination = tuning.get("combination") if isinstance(tuning, dict) else None
         upgraded = combination.get("upgraded") if isinstance(combination, dict) else None
@@ -891,6 +969,15 @@ def cmd_ingest_eva(paths: list[Path]) -> dict:
             else:
                 verdict = "none"
             _unit_eva_verdicts(u)[module] = verdict
+            if verdict == "valid" and (eva_machdep or eva_headers or eva_use_spec):
+                _record_eva_audit(
+                    u,
+                    module,
+                    machdep=eva_machdep,
+                    header_digests=eva_headers,
+                    use_spec=eva_use_spec,
+                    tool_output=tool_output,
+                )
             if unit_invalids:
                 continue
             if unit_others:
@@ -1243,6 +1330,18 @@ def cmd_ingest_wp(paths: list[Path], sweep: bool = False) -> dict:
         # Every branch that reads the limits is guarded by `all_proven` after the `limits_problem` branch,
         # so it only runs on a dict; the fallback just keeps that visible to the type checker.
         limits: dict = raw_limits if isinstance(raw_limits, dict) else {}
+        wp_machdep = str(report.get("machdep") or "").strip() or None
+        wp_headers = _clean_header_digests(report.get("header_digests"))
+        raw_reqs = limits.get("requires_clauses") if "requires_clauses" in limits else report.get("requires_clauses")
+        wp_requires: list[str] | None = (
+            [
+                str(c).strip()
+                for c in raw_reqs
+                if isinstance(c, str) and str(c).strip() and not is_trivial_predicate(str(c))
+            ]
+            if isinstance(raw_reqs, list)
+            else None
+        )
         frame_problem = wp_frame_problem(report) if all_proven else None
         unproven_by_class: dict[str, list[dict]] = {}
         for g in report.get("unproven_goals", []):
@@ -1407,6 +1506,14 @@ def cmd_ingest_wp(paths: list[Path], sweep: bool = False) -> dict:
                         "other",
                         f"WP assumed degenerated \\valid_function goals: {len(soundness['assumed_function_pointer_goals'])} goal(s).",
                     )
+                _record_wp_audit(
+                    u,
+                    models=models,
+                    machdep=wp_machdep,
+                    header_digests=wp_headers,
+                    requires_clauses=wp_requires,
+                    tool_output=tool_output,
+                )
                 u["status"] = "covered"
                 u["unresolved"] = []
                 credited.add(u["coverage_id"])
@@ -1435,6 +1542,14 @@ def cmd_ingest_wp(paths: list[Path], sweep: bool = False) -> dict:
                         "other",
                         f"WP run with reduced RTE check flags: {', '.join(soundness['reduced_checks'])}.",
                     )
+                _record_wp_audit(
+                    u,
+                    models=models,
+                    machdep=wp_machdep,
+                    header_digests=wp_headers,
+                    requires_clauses=wp_requires,
+                    tool_output=tool_output,
+                )
                 u["status"] = "covered"
                 u["unresolved"] = []
                 credited.add(u["coverage_id"])
@@ -1482,6 +1597,14 @@ def cmd_ingest_wp(paths: list[Path], sweep: bool = False) -> dict:
                     details={"limits": limits},
                 )
                 add_wp_limit_assumptions(u, limits, report["function"], model_assumption)
+                _record_wp_audit(
+                    u,
+                    models=models,
+                    machdep=wp_machdep,
+                    header_digests=wp_headers,
+                    requires_clauses=wp_requires,
+                    tool_output=tool_output,
+                )
                 u["status"] = "covered"
                 u["unresolved"] = []
                 credited.add(u["coverage_id"])

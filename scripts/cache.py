@@ -41,6 +41,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1208,6 +1209,221 @@ def dependency_manifest(
             )
             return None
     return [[dep, file_digest(dep) or "missing"] for dep in sorted(deps)]
+
+
+_HEADER_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">\n]+)[">]', re.MULTILINE)
+_HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx", ".inc", ".def"})
+_SYSTEM_HEADER_PREFIXES = ("/usr/", "/lib/", "/lib64/")
+_MAX_SCANNED_HEADERS = 512
+
+
+def _split_cppflags(cppflags: str | Iterable[str]) -> list[str]:
+    if not isinstance(cppflags, str):
+        return [str(tok) for tok in cppflags]
+    if not cppflags.strip():
+        return []
+    try:
+        tokens = shlex.split(cppflags, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = cppflags.split()
+    if os.name == "nt":
+        tokens = [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ("'", '"') else t for t in tokens]
+    return tokens
+
+
+def _extract_include_dirs_and_forced(
+    flags: Iterable[str], base_dirs: Iterable[Path], *, cwd: Path | None = None
+) -> tuple[list[Path], list[Path]]:
+    """Return `(include_dirs, forced_includes)` parsed from preprocessor flags."""
+    inc_dirs: list[Path] = []
+    forced: list[Path] = []
+    toks = list(flags)
+    i = 0
+    root = (cwd or Path.cwd()).resolve()
+    while i < len(toks):
+        tok = toks[i]
+        val: str | None = None
+        is_inc_dir = False
+        is_forced = False
+        if tok in ("-I", "-iquote", "-isystem") and i + 1 < len(toks):
+            val = toks[i + 1]
+            is_inc_dir = True
+            i += 2
+        elif tok.startswith(("-I", "-iquote", "-isystem")) and len(tok) > 2:
+            for prefix in ("-iquote", "-isystem", "-I"):
+                if tok.startswith(prefix) and len(tok) > len(prefix):
+                    val = tok[len(prefix) :]
+                    is_inc_dir = True
+                    break
+            i += 1
+        elif tok == "-include" and i + 1 < len(toks):
+            val = toks[i + 1]
+            is_forced = True
+            i += 2
+        elif tok.startswith("-include") and len(tok) > len("-include"):
+            val = tok[len("-include") :]
+            is_forced = True
+            i += 1
+        else:
+            i += 1
+            continue
+        if not val:
+            continue
+        p = Path(val)
+        if is_inc_dir:
+            if p.is_absolute():
+                inc_dirs.append(p)
+            else:
+                inc_dirs.append(root / p)
+                for b in base_dirs:
+                    inc_dirs.append(b / p)
+        elif is_forced:
+            if p.is_file():
+                forced.append(p)
+            else:
+                for d in [root, *inc_dirs, *base_dirs]:
+                    cand = d / p
+                    if cand.is_file():
+                        forced.append(cand)
+                        break
+    dedup_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for d in inc_dirs:
+        try:
+            rd = d.resolve()
+        except OSError:
+            continue
+        if rd not in seen_dirs and rd.is_dir():
+            seen_dirs.add(rd)
+            dedup_dirs.append(rd)
+    return dedup_dirs, forced
+
+
+def _normalize_header_key(path: Path, *, include_dirs: Iterable[Path] = (), cwd: Path | None = None) -> str | None:
+    """
+    Canonical relative key for a project/stub header so caller and callee sessions agree on the
+    same logical key even when one session includes a drifted copy via a different `-I` root.
+    Returns None for system/Frama-C libc headers.
+    """
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    posix = resolved.as_posix()
+    if posix.startswith(_SYSTEM_HEADER_PREFIXES):
+        return None
+    if "/share/frama-c/" in posix and "/fc_stubs/" not in posix:
+        return None
+    resolved_incs: list[Path] = []
+    for inc in include_dirs:
+        try:
+            resolved_incs.append(inc.resolve())
+        except OSError:
+            continue
+    for rinc in sorted(resolved_incs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            return resolved.relative_to(rinc).as_posix()
+        except ValueError:
+            pass
+    root = (cwd or Path.cwd()).resolve()
+    work_dir = root / "workspace" / "work"
+    stubs_dir = root / "workspace" / "stubs"
+    for prefix_dir, tag in ((work_dir, ""), (stubs_dir, "workspace/stubs/")):
+        try:
+            rel_p = resolved.relative_to(prefix_dir).as_posix()
+            return f"{tag}{rel_p}"
+        except ValueError:
+            pass
+    if "/fc_stubs/" in posix:
+        return "fc_stubs/" + posix.split("/fc_stubs/", 1)[1]
+    try:
+        rel_cwd = resolved.relative_to(root).as_posix()
+        if rel_cwd.startswith("./"):
+            rel_cwd = rel_cwd[2:]
+        return rel_cwd
+    except ValueError:
+        pass
+    return resolved.name if resolved.suffix.lower() in _HEADER_SUFFIXES else None
+
+
+def header_digests_from_manifest(
+    manifest: list[list[str]] | None,
+    *,
+    include_dirs: Iterable[Path] = (),
+    cwd: Path | None = None,
+) -> dict[str, str]:
+    """Map normalized header keys to SHA-256 digests from a `dependency_manifest` list."""
+    if not manifest:
+        return {}
+    digests: dict[str, str] = {}
+    for entry in manifest:
+        if not isinstance(entry, list) or len(entry) != 2:
+            continue
+        raw_path, digest = str(entry[0]), str(entry[1])
+        if not digest or digest == "missing":
+            continue
+        p = Path(raw_path)
+        if p.suffix.lower() not in _HEADER_SUFFIXES:
+            continue
+        key = _normalize_header_key(p, include_dirs=include_dirs, cwd=cwd)
+        if key:
+            digests[key] = digest
+    return dict(sorted(digests.items()))
+
+
+def collect_header_digests(
+    sources: Iterable[str | Path],
+    cppflags: str | Iterable[str] = "",
+    *,
+    cwd: Path | None = None,
+) -> dict[str, str]:
+    """
+    Pure-Python transitive `#include` and `-include` SHA-256 digest collector.
+
+    Follows quoted and angled includes against each file's directory and the `-I`/`-iquote`/
+    `-isystem` directories in `cppflags` without spawning a compiler subprocess, so WP and Eva
+    reports carry header digests consistently in containers and mocked unit tests alike.
+    """
+    src_paths = [Path(s) for s in sources if s]
+    base_dirs = [p.parent for p in src_paths if p.parent]
+    root = (cwd or Path.cwd()).resolve()
+    flag_list = _split_cppflags(cppflags)
+    inc_dirs, forced = _extract_include_dirs_and_forced(flag_list, base_dirs, cwd=root)
+    queue: list[Path] = [*src_paths, *forced]
+    visited: set[Path] = set()
+    digests: dict[str, str] = {}
+
+    while queue and len(visited) < _MAX_SCANNED_HEADERS:
+        cur = queue.pop(0)
+        try:
+            resolved = cur.resolve()
+        except OSError:
+            continue
+        if resolved in visited or not resolved.is_file():
+            continue
+        visited.add(resolved)
+        if resolved.suffix.lower() in _HEADER_SUFFIXES:
+            key = _normalize_header_key(resolved, include_dirs=inc_dirs, cwd=root)
+            digest = file_digest(resolved)
+            if key and digest:
+                digests[key] = digest
+        try:
+            text = resolved.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for delim, inc_name in _HEADER_INCLUDE_RE.findall(text):
+            search_dirs = [resolved.parent, *inc_dirs] if delim == '"' else list(inc_dirs)
+            for d in search_dirs:
+                cand = d / inc_name
+                if cand.is_file():
+                    try:
+                        rcand = cand.resolve()
+                    except OSError:
+                        break
+                    if rcand not in visited:
+                        queue.append(rcand)
+                    break
+    return dict(sorted(digests.items()))
 
 
 def stub_overlay_digest() -> str | None:
