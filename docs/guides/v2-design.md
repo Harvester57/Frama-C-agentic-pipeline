@@ -1,8 +1,8 @@
-# Pipeline v2 Design: Evidence Discipline Ported from security-audit
+# Evidence Discipline, Isolation & Verification Lifecycle
 
-This document records the v2 architecture of the Frama-C pipeline. It ports the evidence, coverage, isolation, and verification discipline of the `security-audit` skill (reconnaissance, coverage ledger, independent validation, schema-validated records, target-neutral reporting) onto the existing Frama-C phases (slice, fuzz, Eva, WP).
+This guide describes how the Frama-C verification pipeline enforces evidence discipline, execution isolation, coverage accounting, independent verdict verification, and run-profile scoping across its phases (slice, fuzz, Eva, and WP).
 
-The phases and tools do not change. What changes is how results are classified, who is allowed to write what, how coverage is claimed, and what the final report is allowed to say.
+It defines how results are classified, who is allowed to write what, how coverage is claimed, and what the final report is allowed to say.
 
 ---
 
@@ -30,8 +30,8 @@ Runs live **outside the target** by default:
 ├── FINDINGS-DETAIL.md         # derived
 ├── NEEDS-VALIDATION.md        # derived
 ├── report.sarif               # verdict records only
-├── workspace/                 # former .framac-workspace (baseline, work, harnesses, corpus, crashes, contracts, reports)
-├── state/                     # former .framac-state (checkpoints)
+├── workspace/                 # baseline, work, harnesses, corpus, crashes, contracts, reports
+├── state/                     # phase checkpoints and resource history
 └── agents/<agent-id>/{scratch,artifacts}
 ```
 
@@ -84,7 +84,7 @@ Rules:
   - `low`: untrusted_surface arithmetic undefined behavior that is strictly localized (e.g. fractional scaling) with no memory safety, bypass, or DoS effect; internal_api read or UB with no shown effect.
 - **Fingerprint**: `<rel-file>#<function>::<property-kind>::<hash10>` where `hash10` is the first 10 hex digits of SHA-256 over the normalized failing predicate. No line numbers, input bytes, wave, agent, or verdict. Multiple crash inputs and Eva/WP/E-ACSL hits on the same predicate collapse into one record with all reproducers attached; the verifier may split or merge with a stated reason.
 
-### Crash verification gate (M2)
+### Crash Verification Gate
 
 Crash verification runs right after Phases 1 and 2, before WP:
 
@@ -97,29 +97,29 @@ Crash verification runs right after Phases 1 and 2, before WP:
   - `try` compiles the C file without libFuzzer against the captured target sources, executes it under [`../../scripts/sandbox_exec.py`](../../scripts/sandbox_exec.py), and compares the parsed failure from [`../../scripts/failure_identity.py`](../../scripts/failure_identity.py) against `expected.json`, returning `SAME_CRASH` (exit `0`), `DIFFERENT_CRASH` (exit `1`), `NO_CRASH` (exit `1`), or `COMPILE_ERROR` (exit `2`) so an agent can iteratively shrink `repro.c` to plain library calls.
   - `package` re-runs `try` (failing closed unless `SAME_CRASH`, overridable only with `--skip-verify`) and emits a frozen, LF-terminated maintainer bundle (`repro.c`, `Dockerfile`, `run.sh`, `ISSUE.md`).
 
-### Phase 1/2 Stage Graph, Harness Smoke Gate (P3), Explore/Judge (P4) and Verifier Circuit Breaker (P5)
+### Phase 1/2 Stage Graph, Harness Smoke Gate, Explore/Judge, and Verifier Circuit Breaker
 
-Five default-on A/B switches (set `=off` for A/B rollback; see [`./resources-and-caching.md`](./resources-and-caching.md#4-knobs)) harden Phase 0–2 harness quality, fuzzing throughput, and Crash Verifier triage without lowering the evidence bar:
+Five default-on switches (set `=off` for A/B comparison; see [`./resources-and-caching.md`](./resources-and-caching.md#4-knobs)) harden Phase 0–2 harness quality, fuzzing throughput, and Crash Verifier triage without lowering the evidence bar:
 
 - **Strict Make stage graph ([`../../scripts/pipeline_make.py`](../../scripts/pipeline_make.py), `STAGE_OF_TARGET`):**
   `build` (4) -> `smoke` (5) -> `fuzz` (6) -> `judge` / `coverage` (7) -> `reach-dynamic` / `eacsl-fuzz` (8) -> `eva` / `eva-tune-base` (9) -> `eva-tune` (10) -> `facts` / `ingest` / `replay` / `minimize` / `wp-replay` / `wp-queue` / `wp-baseline` / `flamegraph` (11) -> `wp-sweep` (12) -> `report` (13).
-  Under `FRAMAC_HARNESS_SMOKE=on` and `FRAMAC_FUZZ_EXPLORE_JUDGE=on`, `smoke` runs before both `fuzz` and `eva`, and Fuzz never overlaps with Eva (P4 separation). When both switches are `off`, legacy stage grouping stays backwards-compatible.
-- **P3 Harness Smoke Gate (`FRAMAC_HARNESS_SMOKE`, [`../../scripts/harness_smoke.py`](../../scripts/harness_smoke.py), [`../../schemas/harness_smoke.schema.json`](../../schemas/harness_smoke.schema.json)):**
+  Under `FRAMAC_HARNESS_SMOKE=on` and `FRAMAC_FUZZ_EXPLORE_JUDGE=on`, `smoke` runs before both `fuzz` and `eva`, and Fuzz never overlaps with Eva. When both switches are `off`, legacy stage grouping stays backwards-compatible.
+- **Harness Smoke Gate (`FRAMAC_HARNESS_SMOKE`, [`../../scripts/harness_smoke.py`](../../scripts/harness_smoke.py), [`../../schemas/harness_smoke.schema.json`](../../schemas/harness_smoke.schema.json)):**
   Runs after `build` and before `fuzz` / `eva`, writing `workspace/reports/smoke/<module>.json` and recording the result via `phase0_gates.py record-smoke`. Executes `.san` (and optional `.e-acsl`) startup checks and batched per-case dispatch probes (isolated with `FRAMAC_FUZZ_ONLY_CASE`, with LSan bisection), classifying failures via `failure_identity.is_startup_failure` and `classify_smoke_failure`:
   - `startup_error` / `failed`: runtime/init aborts (`LLVMFuzzerInitialize`, `__e_acsl_globals_init`, missing shared libraries) before target code runs. Blocks `fuzz` and `eva` until fixed; `ledger.py` records `fuzz_startup_error` unit evidence and never creates a candidate.
   - `degraded`: unambiguous harness setup faults (non-malloc `free`, stack-buffer-overflow on harness frame `c<N>a<M>`, setup `lsan_direct_leak`, or `payload_len == 0` NULL derefs without arithmetic/buffer markers). Affected cases are quarantined (`quarantined_cases` fed into `FRAMAC_FUZZ_SKIP_CASES`, `status: "quarantined_by_smoke"` in [`../../schemas/candidates.schema.json`](../../schemas/candidates.schema.json), `harness_smoke_quarantined` unit evidence), while healthy cases still fuzz.
   - Genuine empty-input or non-empty target crashes (`empty_input_candidate`, `target_crash_candidate`) are never quarantined and remain real candidates.
   - *Advisory per-case health probe (`FRAMAC_HARNESS_PROBE`, default `on`; `=off` disables, [`../../schemas/smoke_probe.schema.json`](../../schemas/smoke_probe.schema.json)):* when enabled (default; disable with `off`/`0`/`false`/`no`), `fuzz_build.py` passes `-DFRAMAC_FUZZ_PROBE_TELEMETRY` to `.san` fuzzer builds (compiled out under `__FRAMAC__` for Eva and E-ACSL), and `harness_smoke.py run --probe-secs 5` runs a short sandboxed probe pass with `FRAMAC_PROBE_OUT` after a clean or degraded dispatch smoke pass. Active (non-quarantined) cases are classified as `never_reached`, `init_always_fails`, `constant_return` (`runs >= 20` with a single return value), `low_samples`, or `healthy`, and recorded under an optional `"probe"` block in `workspace/reports/smoke/<module>.json` (surfaced as an advisory table in `REPORT.md`). Probe results are report-only and never quarantine cases or change the smoke gate exit code.
-- **P4 Explore/Judge architecture (`FRAMAC_FUZZ_EXPLORE_JUDGE`, [`../../scripts/run_eacsl_fuzz.py`](../../scripts/run_eacsl_fuzz.py), [`../../scripts/fuzz_build.py`](../../scripts/fuzz_build.py), [`../../schemas/fuzz_report.schema.json`](../../schemas/fuzz_report.schema.json), [`../../schemas/judge_report.schema.json`](../../schemas/judge_report.schema.json)):**
+- **Explore/Judge architecture (`FRAMAC_FUZZ_EXPLORE_JUDGE`, [`../../scripts/run_eacsl_fuzz.py`](../../scripts/run_eacsl_fuzz.py), [`../../scripts/fuzz_build.py`](../../scripts/fuzz_build.py), [`../../schemas/fuzz_report.schema.json`](../../schemas/fuzz_report.schema.json), [`../../schemas/judge_report.schema.json`](../../schemas/judge_report.schema.json)):**
   - *Dual pre-build:* `build` compiles and caches both `<out>.e-acsl` and `<out>.san` under `--engine auto`, recording `binaries` and `sanitizer_compile` in `build.json`. Fuzz and judge consume pre-built binaries via `fuzz_build.resolve_prebuilt_binary()` and never compile inside fuzz/replay leases.
   - *Explore (`fuzz` stage):* runs the pre-built `.san` binary (`discovering_step: "explore"`, 100 % of the sublinear budget in `quick`/`standard`, 4/5 in `deep`). Charges only pure libFuzzer subprocess execution time (`fuzz_s`, excluding post-exit replay/attribution), runs a per-case floor pass (`FRAMAC_FUZZ_ONLY_CASE`), blinds dispatch cases at 16 consecutive 0-pass crashes (or stops non-dispatch fork mode early at 64 crashing jobs with `corp == 0`), and records multi-job coverage/RSS telemetry.
-  - *Judge (`judge` stage):* deterministically selects a case-stratified SHA-256 sample (capped at 512 / 2048 / 4096 inputs for `quick` / `standard` / `deep`) plus all seeds, imported corpora, and explorer crashes, and replays them through the pre-built `.e-acsl` binary (`run_eacsl_fuzz.py judge`, `workspace/reports/judge/<module>.json`) using O(N) batched execution with fresh-process confirmation (separating `batch_state_only`), per-case blinding, D1b cross-engine linking, and `not_judged` accounting. `ledger.py ingest-judge` / `ingest-fuzz` supersedes prior Phase 1 status evidence on rerun and credits E-ACSL `fuzz_clean` only for dynamically executed functions whose reaching cases were judged without blinding or `not_judged` gaps.
+  - *Judge (`judge` stage):* deterministically selects a case-stratified SHA-256 sample (capped at 512 / 2048 / 4096 inputs for `quick` / `standard` / `deep`) plus all seeds, imported corpora, and explorer crashes, and replays them through the pre-built `.e-acsl` binary (`run_eacsl_fuzz.py judge`, `workspace/reports/judge/<module>.json`) using O(N) batched execution with fresh-process confirmation (separating `batch_state_only`), per-case blinding, cross-engine linking, and `not_judged` accounting. `ledger.py ingest-judge` / `ingest-fuzz` supersedes prior Phase 1 status evidence on rerun and credits E-ACSL `fuzz_clean` only for dynamically executed functions whose reaching cases were judged without blinding or `not_judged` gaps.
   - *Deep `eacsl-fuzz` (`eacsl-fuzz` stage, `deep` profile only):* spends the remaining 1/5 CPU share directly on the pre-built `.e-acsl` binary, skipping smoke-quarantined and judge-blinded cases (reporting `unspent_blinded` when judge fully blinded).
-- **P5 Verifier Circuit Breaker & `supersede-candidates` lifecycle (`FRAMAC_VERIFIER_BREAKER`, [`../../scripts/crash_triage.py`](../../scripts/crash_triage.py), [`../../scripts/wp_scheduler.py`](../../scripts/wp_scheduler.py), [`../../scripts/ledger.py`](../../scripts/ledger.py)):**
+- **Verifier Circuit Breaker & `supersede-candidates` lifecycle (`FRAMAC_VERIFIER_BREAKER`, [`../../scripts/crash_triage.py`](../../scripts/crash_triage.py), [`../../scripts/wp_scheduler.py`](../../scripts/wp_scheduler.py), [`../../scripts/ledger.py`](../../scripts/ledger.py)):**
   - `crash_triage.cluster_candidates` groups unverified candidates by `(module, dispatch_case_or_entry, failure_family)`.
   - Modules with `<= 3` unverified candidates dispatch immediately with zero delay. Modules with `> 3` candidates run a high-signal distinct-family probe batch first (`select_probe_batch`, default `max_probes = 2`, prioritizing `<= 4`-byte / NULL / non-malloc-free / harness-stack crashes).
   - If probes clear, full fanout releases automatically. If `evaluate_circuit_breaker` trips (`>= 2` `harness_induced` verdicts and `>= 2/3` ratio among completed verdicts), pending verifiers for that module transition to `paused_by_breaker`, in-flight verifiers finish cleanly, and the scheduler opens `repair:<module>`. When no Eva report exists yet for the module, `_describe_repair` emits fast fuzz-only repair actions (`reach-gate -> build -> [smoke] -> fuzz -> [judge] -> refresh`) instead of running Eva on a broken harness.
-  - Independently of the breaker, `wp_scheduler._hold_verify_siblings` serializes root-cause siblings: `verify:*` tasks of one module whose fingerprints share property kind and predicate hash (`fingerprint.root_cause_sibling_key`). The first ready member (after the probe filter) is dispatched alone; the others wait while it runs and are released together once any member is terminal (a verdict, or `blocked` without one; `superseded_by_repair` does not count). Their briefs list the verified sibling records (`workspace_overlay._verified_siblings_section`), so a verifier with the same decision point returns `duplicate` instead of a fresh, possibly opposite, verdict (QCBOR run-2).
+  - Independently of the breaker, `wp_scheduler._hold_verify_siblings` serializes root-cause siblings: `verify:*` tasks of one module whose fingerprints share property kind and predicate hash (`fingerprint.root_cause_sibling_key`). The first ready member (after the probe filter) is dispatched alone; the others wait while it runs and are released together once any member is terminal (a verdict, or `blocked` without one; `superseded_by_repair` does not count). Their briefs list the verified sibling records (`workspace_overlay._verified_siblings_section`), so a verifier with the same decision point returns `duplicate` instead of a fresh, possibly opposite, verdict.
   - Once the repaired harness is re-run, `wp_scheduler.py refresh` calls `ledger.py supersede-candidates --module <mod> --old-harness-digest <digest> --reason <why>`: stale unverified candidates produced under the old `harness_digest` transition to `status: "superseded_by_repair"` (recording `superseded_at`, `superseded_reason`, and `superseded_from_harness_digest` in `candidates.json`), `paused_by_breaker` scheduler tasks close as `done:superseded_by_repair`, and `breaker_tripped` clears. Already-verified `confirmed` candidates and `findings.json` records are never modified.
 
 ---
@@ -158,7 +158,7 @@ State table (validator-enforced):
 
 Evidence entries name their phase (`fuzz`, `eva`, `wp`, `breaker`, `verifier`, `audit`, `carry_forward`, `static`), producer (script or agent id), result, and the run-relative tool output path.
 
-**Assumptions.** A `covered` unit carries an explicit `assumptions` list: `requires` clauses whose call sites are not verified (linked to those call sites' units), stub contracts relied on, and `Valid_under_hyp` goals whose hypotheses are callee contracts. In per-function WP (`-wp-fct`), `Valid_under_hyp` is expected: callee contracts are hypotheses proven in their own sessions. They are only acceptable when every hypothesis is a callee contract whose own unit is `covered`. The proof audit (M3) resolves this; until then they are listed as open assumptions. The report separates "proven unconditionally" from "proven under N open assumptions". Verifying a caller later discharges its assumption automatically.
+**Assumptions.** A `covered` unit carries an explicit `assumptions` list: `requires` clauses whose call sites are not verified (linked to those call sites' units), stub contracts relied on, and `Valid_under_hyp` goals whose hypotheses are callee contracts. In per-function WP (`-wp-fct`), `Valid_under_hyp` is expected: callee contracts are hypotheses proven in their own sessions. They are only acceptable when every hypothesis is a callee contract whose own unit is `covered`. The proof audit (Section 6) resolves this; until then they are listed as open assumptions. The report separates "proven unconditionally" from "proven under N open assumptions". Verifying a caller later discharges its assumption automatically.
 
 **Layer naming convention.** WP goals map to obligation classes by name: RTE goals -> `rte`; `loop variant` / `decreases` -> `l2_termination`; `assigns` / `\separated` goals -> `l3_frame`; goals of the generated MetAcsl annotations (`L3_writers_*` and `L3_readers_*` -> `l3_isolation`, `L4_auth_state_*`, `L4_auth_required_*`, `L4_invariant_*`, `L4_call_*` -> `l4_call_rule`, `L5_sanitized_*`, `L6_wiped_*`, `L6_no_leak_*`, annotated `<property>: meta:`) -> the property's class; the in-code checks `security_props.py run` writes into the work tree (`code_checks`: a wiped local, a gate's failure path, a call placed in an initializer), named from their file, line and `index` because the report gives a code `check` no name -> the property's class; everything else -> `rte` (`run_wp_function.goal_obligation_class`). A clause a prover names `L3_*` to `L6_*` by hand is classed by its kind like any other clause (`rte`, or `l3_frame` for a frame clause), except one whose name starts with a generated property's prefix (`L5_sanitized_x`), which is classed by that name: give hand-written clauses other names.
 
@@ -176,11 +176,11 @@ Evidence entries name their phase (`fuzz`, `eva`, `wp`, `breaker`, `verifier`, `
 
 ---
 
-## 6. Proof Audit (M3)
+## 6. Proof Audit
 
 A function's proof-side units are `covered` only after audit:
 
-- **Deterministic audit checks (implemented):**
+- **Deterministic audit checks:**
   - `ledger.py audit-hypotheses --dag workspace/reports/callgraph_dag.json` (run at the end of every `pipeline_make.py run wp-sweep` and first in `report`) resolves `callee_contract_hypothesis` / `valid_under_hyp` assumptions against the callees' ledger units, transitively: a caller is discharged (`hypotheses_discharged` evidence) only when every callee is WP-covered with no open hypothesis of its own; otherwise it keeps one `callee_contract_hypothesis` naming the open callees.
   - **Verdict limits:** a passing verdict states what it covered, and a verdict that cannot does not count. `run_wp_function.py` writes `limits` into every report, `ledger.py ingest-wp` copies them onto the discharging evidence, `validate_artifacts.py` rejects discharging WP evidence without them, and `REPORT.md` lists what was not established.
     - `limits.vacuity`: after an `all_proven` result, a separate contract-only pass runs `-wp-smoke-tests`. A doomed `requires` (`contradictory`) turns the proof into `unsound_proof`. `consistent` means no prover refuted the contract within its timeout, not that it is satisfiable; `inconclusive` opens an assumption. Doomed dead-code and dead-call goals are only counted, because correct defensive code triggers them.
@@ -200,42 +200,38 @@ A function's proof-side units are `covered` only after audit:
 
 ## 7. Agents and Structured Results
 
-Implemented roles in [`../../schemas/agent-result.schema.json`](../../schemas/agent-result.schema.json): `architect` (the header architect), `prover` (also used for `negotiate` tasks), `breaker`, `crash_verifier`, and `critic` (defined in the schema for the M4 coverage critic, with no brief or consumer yet; `recon` and a proof auditor remain on the M3/M4 roadmap). Each returns exactly one JSON object validated against [`../../schemas/agent-result.schema.json`](../../schemas/agent-result.schema.json). A malformed or prose-wrapped result is discarded, not repaired, and the task is rerun with a fresh agent if the budget allows.
+Implemented roles in [`../../schemas/agent-result.schema.json`](../../schemas/agent-result.schema.json): `architect` (the header architect), `prover` (also used for `negotiate` tasks), `breaker`, `crash_verifier`, and `critic` (schema-defined for a future coverage critic; `recon` and a standalone proof auditor remain planned). Each returns exactly one JSON object validated against [`../../schemas/agent-result.schema.json`](../../schemas/agent-result.schema.json). A malformed or prose-wrapped result is discarded, not repaired, and the task is rerun with a fresh agent if the budget allows.
 
-- **Write isolation (M2, implemented):** each prover, breaker, or architect works in its own scratch overlay and returns an annotation-only patch plus evidence. The parent applies patches serially or in micro-batches (`merge-agent` / `merge-batch`), re-runs the kernel check, guardrail, and WP on the merged tree, and then commits. Breaker seeds are promoted from scratch into the shared corpus by the parent.
-- **Annotation-only rule (M2, implemented):** after stripping ACSL comments, the C token stream of the work tree must equal the baseline. Confirmed findings carry remediation text and an optional separate fix patch that is never merged into the work tree.
-- **Coverage critic (M4, planned roadmap):** a deterministic gap script (Eva-unreached code from `-metrics-eva-cover`, unstubbed external callees, units closed without evidence, recursion cycles broken arbitrarily, function-pointer calls) feeding a fresh LLM critic per phase.
-
----
-
-## 8. Reconnaissance and Call Graph (M4)
-
-- **Current implementation** (Phase 0; [`../plans/archive/phase0-implementation-plan.md`](../plans/archive/phase0-implementation-plan.md)):
-  - **Build capture** (`build_capture.py`): the target's own build under `bear`, in the build image, from a recipe the user gave or confirmed. It gives link units, per-file flags, test units, the API (exports, public headers, `main`, an executable's embedded API) and a snapshot of the target's headers and libraries. A target that does not build stops with `needs_build_recipe`; there is no inventory without a build.
-  - **Frama-C model** (`phase0_model.py` with `phase0_dump.ml`): one parse per distinct set of sources and flags. Functions are named as Eva and WP name them (`file#name`), with direct calls, indirect calls matched by signature against address-taken functions, thread spawns, callbacks, macro aliases, loops and cyclomatic complexity. Every fact carries its source. A unit Frama-C cannot parse gets GCC's `-fcallgraph-info` edges (`callgraph_source: gcc_callgraph`), flagged with Frama-C's first error. Alias narrowing of indirect edges is optional and off by default: it was measured and found unsound for reassigned global pointers.
-  - **Trust** (`trust.py`): a library's exported API and functions reached from input readers are untrusted (functions defined in public headers are harnessed entry points, untrusted only when the threat model or CodeQL marks them, or an input reader reaches them); the structured threat model (`schemas/threat_model.schema.json`) adds input sources and trusted callers. Optional CodeQL facts (`codeql_trust.py`, open-source targets only) can add untrusted marks, never remove one.
-  - **DAG view** (`build_callgraph_dag.py`): link units as modules, Tarjan's SCC for recursion cycles, bottom-up waves, tiers from trust (`tiers.py`), and the split of units too large for one Eva run (`unit_split.py`).
-- **Planned M4 roadmap:**
-  - Parallel recon agents (entry surfaces and untrusted inputs; principals, authentication, and secret handling; build and harness feasibility) returning structured facts to override the baseline module table with source-backed reasons.
-  - Eva-resolved function-pointer edges merged into the call graph after Phase 2. `run_eva_slice.py` reports them (`flows.call_edges`), but the DAG keeps the model's signature-matched edges.
-  - A C/ACSL companion file giving each vulnerability class a hunting move, ACSL property pattern, and validation rules.
+- **Write isolation:** each prover, breaker, or architect works in its own scratch overlay and returns an annotation-only patch plus evidence. The parent applies patches serially or in micro-batches (`merge-agent` / `merge-batch`), re-runs the kernel check, guardrail, and WP on the merged tree, and then commits. Breaker seeds are promoted from scratch into the shared corpus by the parent.
+- **Annotation-only rule:** after stripping ACSL comments, the C token stream of the work tree must equal the baseline. Confirmed findings carry remediation text and an optional separate fix patch that is never merged into the work tree.
 
 ---
 
-## 9. Profiles, Budget, Modes, Incremental Runs (M5)
+## 8. Reconnaissance and Call Graph
+
+Phase 0 builds the target inventory and call graph mechanically from the target's own build:
+
+- **Build capture** (`build_capture.py`): runs the target's own build under `bear`, in the build image, from a recipe the user gave or confirmed. It yields link units, per-file flags, test units, the API (exports, public headers, `main`, an executable's embedded API), and a snapshot of the target's headers and libraries. A target that does not build stops with `needs_build_recipe`; there is no inventory without a build.
+- **Frama-C model** (`phase0_model.py` with `phase0_dump.ml`): one parse per distinct set of sources and flags. Functions are named as Eva and WP name them (`file#name`), with direct calls, indirect calls matched by signature against address-taken functions, thread spawns, callbacks, macro aliases, loops, and cyclomatic complexity. Every fact carries its source. A unit Frama-C cannot parse gets GCC's `-fcallgraph-info` edges (`callgraph_source: gcc_callgraph`), flagged with Frama-C's first error. Alias narrowing of indirect edges is optional and off by default: it was measured and found unsound for reassigned global pointers.
+- **Trust** (`trust.py`): a library's exported API and functions reached from input readers are untrusted (functions defined in public headers are harnessed entry points, untrusted only when the threat model or CodeQL marks them, or an input reader reaches them); the structured threat model (`schemas/threat_model.schema.json`) adds input sources and trusted callers. Optional CodeQL facts (`codeql_trust.py`, open-source targets only) can add untrusted marks, never remove one.
+- **DAG view** (`build_callgraph_dag.py`): link units as modules, Tarjan's SCC for recursion cycles, bottom-up waves, tiers from trust (`tiers.py`), and the split of units too large for one Eva run (`unit_split.py`).
+
+---
+
+## 9. Profiles, Budget, Modes, and Incremental Runs
 
 | Profile | Scope |
 |---|---|
 | `quick` | Phases 0-2 + crash verification (60 CPU-s fuzz budget per harness case, sublinear link-unit cap `min(3 * base, round(base * sqrt(max(1, cases / 12))))` on base 480 CPU-s; 600 s prover wall budget; retry limit `K` of 2); Tier 3 deferred (`scripts/tiers.py`): Make leaves out whole Tier 3 modules (no fuzzing or Eva for them), and the ledger seeds every Tier 3 function's units `deferred` (no WP). A Tier 3 function inside a module of a higher tier is still analysed by that module's fuzz and Eva runs, but Eva results on its deferred units are skipped, except an Invalid, which makes the unit a `candidate`; WP only on Tier 1A entry chains; remaining unscheduled WP units closed via `ledger.py close-remaining`. |
 | `standard` | All phases on every Tier 1A, 1B and Tier 2 function; Tier 3 modules get Eva and `rte` WP (600 CPU-s fuzz budget per harness case, sublinear link-unit cap on base 7200 CPU-s; 900 s prover wall budget; retry limit `K` of 4); the parent re-verifies changed finding records before reporting. |
-| `deep` | Extended budgets (3600 CPU-s fuzz budget per harness case, sublinear link-unit cap on base 43200 CPU-s; 1800 s prover wall budget; retry limit `K` of 6). Tier 3 `rte` units are scheduled in `standard` and `deep`, deferred only in `quick` (step I8). |
+| `deep` | Extended budgets (3600 CPU-s fuzz budget per harness case, sublinear link-unit cap on base 43200 CPU-s; 1800 s prover wall budget; retry limit `K` of 6). Tier 3 `rte` units are scheduled in `standard` and `deep`, deferred only in `quick`. |
 
 - With `FRAMAC_FUZZ_EXPLORE_JUDGE=off` (legacy rollback), fuzz budgets fall back to 60/120/900 CPU-s per case with flat link-unit caps of 480/1200/7200 CPU-s.
 
 - Profiles change breadth, never the evidence bar.
 - **Budget** (optional, in agent invocations or wall-clock budgets via `FRAMAC_PROVER_WALL_BUDGET_S`) bounds prover/breaker execution. Exhaustion sets `run_status: incomplete` with a reason.
-- **Guidance mode (implemented):** focused requests ("help me prove this function", "why does WP fail here") use the relevant brief and tooling on a scratch copy with no run directory, ledger, or report. Full mode runs on an explicit pipeline request or when artifacts are requested.
-- **Cross-run caching and carry-forward:** content-addressed shared caches (`/framac-cache`, populated by trusted `build`, `eva` and `ingest` steps; see [`./resources-and-caching.md`](./resources-and-caching.md#5-caches), Section 5) reuse E-ACSL builds, Eva reports and evolved fuzz corpora across `run-<N>` directories. Swept WP proofs carry forward ([`../../scripts/proof_carry.py`](../../scripts/proof_carry.py), A/B switch `FRAMAC_PROOF_CARRY`): the end-of-run `wp-sweep` still runs without any proof cache, and publishes each function it re-proved `all_proven` to the `proofs` namespace; the next run's `wp-replay` (before `wp_scheduler.py init`) re-applies a hit through the ordinary merge path and credits units only when the parent guardrail and WP re-check pass on the current tree (evidence `carried_forward_reproven`). A cached proof never changes a verdict on its own. Run-directory snapshot manifests (`run_metadata.py snapshot` / `validate_artifacts.py snapshot`) record cryptographic digests of prior run artifacts; full per-unit ledger carry-forward across runs remains on the M5 roadmap.
+- **Guidance mode:** focused requests ("help me prove this function", "why does WP fail here") use the relevant brief and tooling on a scratch copy with no run directory, ledger, or report. Full mode runs on an explicit pipeline request or when artifacts are requested.
+- **Cross-run caching and carry-forward:** content-addressed shared caches (`/framac-cache`, populated by trusted `build`, `eva` and `ingest` steps; see [`./resources-and-caching.md`](./resources-and-caching.md#5-caches), Section 5) reuse E-ACSL builds, Eva reports and evolved fuzz corpora across `run-<N>` directories. Swept WP proofs carry forward ([`../../scripts/proof_carry.py`](../../scripts/proof_carry.py), A/B switch `FRAMAC_PROOF_CARRY`): the end-of-run `wp-sweep` still runs without any proof cache, and publishes each function it re-proved `all_proven` to the `proofs` namespace; the next run's `wp-replay` (before `wp_scheduler.py init`) re-applies a hit through the ordinary merge path and credits units only when the parent guardrail and WP re-check pass on the current tree (evidence `carried_forward_reproven`). A cached proof never changes a verdict on its own. Run-directory snapshot manifests (`run_metadata.py snapshot` / `validate_artifacts.py snapshot`) record cryptographic digests of prior run artifacts.
 
 ---
 
@@ -263,12 +259,11 @@ Implemented roles in [`../../schemas/agent-result.schema.json`](../../schemas/ag
 
 ---
 
-## 12. Milestones
+## 12. Planned Capabilities
 
-| Milestone | Status | Content |
-|---|---|---|
-| **M1 Foundation** | Implemented | Run directory outside the target; hardened wrappers + `sandbox_exec.py` resource layer (rlimits, env allowlist, timeout); findings, candidates, ledger, metadata, and agent-result schemas; stdlib-only validators with pytest; fingerprints; status-classification fixes (fuzz outcomes, guardrail RTE vs contract, Eva dead/assumed buckets, CSV column normalization); ledger seeding and phase ingestion; report and SARIF derived from findings + ledger. |
-| **M2 Verification & Isolation** | Implemented | Crash verifier brief ([`../../skills/framac-wp/crash_verifier_brief.md`](../../skills/framac-wp/crash_verifier_brief.md)) + gate (`ledger.py ingest-verifier` & `ingest-agent-hypothesis`); per-agent scratch overlays (`workspace_overlay.py init-agent`) and structural function-span patch merge + re-verification (`merge-agent`, `merge-batch`); safe artifact/seed/crash promotion (`promote_artifact.py`); lexical pure-ACSL annotation-only check (`acsl_ast.py`); harness legitimacy (exact-size `malloc(size)` + `size == 0` sentinel buffers and `harness_<mod>.json` sidecars). |
-| **M3 Proof Audit** | Partial (deterministic checks implemented; LLM auditor planned) | Implemented: `ledger.py audit-hypotheses`, `run_wp_function.py --smoke-tests`, lexical `admit`/`axiom`/`\false` rejection, `proof_gap` vs `fault_hypothesis` distinction, and entry-function `requires` rules. Planned: standalone LLM proof-auditor subagent for L4-L6 contracts. |
-| **M4 Recon & Critics** | Partial (Phase 0 build capture, Frama-C call graph, trust and threat model implemented; recon agents and critics planned) | Implemented: build-derived inventory and link units, the Frama-C model's call graph with signature-matched indirect edges, trust from the build and the structured threat model. Planned: recon subagents and [`./architecture.md`](./architecture.md) overrides; Eva function-pointer edges in the DAG; C/ACSL companion file; per-phase coverage critic subagents. |
-| **M5 Profiles, Caches & Carry-Forward** | Partial (profiles, guidance mode, shared caches, snapshots & swept-proof carry-forward implemented; ledger carry-forward planned) | Implemented: `quick` / `standard` / `deep` profiles, Guidance Mode, content-addressed per-run and cross-run caches (`cache.py`), warm-start corpora, snapshot manifests (`run_metadata.py snapshot`), and carry-forward of swept WP proofs (`proof_carry.py`: published by `wp-sweep`, re-proved by `wp-replay`). Planned: automated per-unit ledger carry-forward of verdicts and findings across runs. |
+The following items are not yet implemented:
+
+- **Standalone LLM proof auditor:** a separate fresh LLM auditor subagent reviewing Layer 4–6 contracts and boundary-assumption plausibility.
+- **Recon and coverage-critic subagents:** parallel recon agents returning structured overrides for the baseline module table, a per-phase coverage critic reading deterministic gap summaries (Eva-unreached code, unstubbed external callees, recursion cycles, function-pointer calls), and a C/ACSL vulnerability-pattern companion file.
+- **Eva-resolved indirect edges in the DAG:** merging `run_eva_slice.py`'s `flows.call_edges` into the call-graph DAG after Phase 2.
+- **Per-unit ledger carry-forward:** automated carry-forward of verified unit verdicts and findings across runs beyond swept WP proofs.

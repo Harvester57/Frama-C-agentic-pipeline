@@ -4,7 +4,7 @@ The pipeline does not assume a machine size. Before every decision it measures w
 
 Two rules hold throughout:
 
-1. **Hardware changes throughput, never results.** More CPUs mean more provers or fuzz workers at once. The limits that decide an outcome stay fixed, so proofs and findings are comparable across machines ([`./v2-design.md`](./v2-design.md#9-profiles-budget-modes-incremental-runs-m5), Section 9):
+1. **Hardware changes throughput, never results.** More CPUs mean more provers or fuzz workers at once. The limits that decide an outcome stay fixed, so proofs and findings are comparable across machines ([`./v2-design.md`](./v2-design.md#9-profiles-budget-modes-and-incremental-runs), Section 9):
    - WP `-wp-memlimit` is always 1000 MB per prover.
    - LibFuzzer `-rss_limit_mb` is always 2048.
    - The per-input timeout is fixed: 30 s for guardrail runs, 10 s for campaigns and replays. Guardrails and replays also use a deterministic seed.
