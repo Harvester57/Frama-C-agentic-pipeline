@@ -1,0 +1,137 @@
+From 8639d5f72991e059d992b3b67a76f1cbd3d6c010 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Mon, 30 Nov 2026 15:07:47 +0000
+Subject: [PATCH] [kernel] fix negative bound in Ival.backward_mult_int_left
+
+When right straddles zero and result does not contain zero, the
+negative-right branch of Ival.backward_mult_int_left called
+backward_mult_neg_left min Z.one result instead of
+backward_mult_neg_left min Z.minus_one result.
+
+Because backward_mult_neg_left negates its upper bound before calling
+backward_mult_pos_left, passing Z.one passed min_right = -1 instead of
+1, causing the negative-right branch to produce inverted bounds
+(Bottom) and drop all solutions with right < 0.
+---
+ src/kernel/services/abstract_interp/ival.ml   |  2 +-
+ tests/misc/ival_backward_mult.i               |  5 ++
+ tests/misc/ival_backward_mult.ml              | 68 +++++++++++++++++++
+ .../oracle/ival_backward_mult.0.res.oracle    |  7 ++
+ 4 files changed, 81 insertions(+), 1 deletion(-)
+ create mode 100644 tests/misc/ival_backward_mult.i
+ create mode 100644 tests/misc/ival_backward_mult.ml
+ create mode 100644 tests/misc/oracle/ival_backward_mult.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/ival.ml b/src/kernel/services/abstract_interp/ival.ml
+index d3ee5d1f..d8895a74 100644
+--- a/src/kernel/services/abstract_interp/ival.ml
++++ b/src/kernel/services/abstract_interp/ival.ml
+@@ -642,7 +642,7 @@ let backward_mult_int_left ~right ~result =
+     else
+       `Value (Some (join
+                       (backward_mult_pos_left Z.one max result)
+-                      (backward_mult_neg_left min Z.one result)))
++                      (backward_mult_neg_left min Z.minus_one result)))
+ 
+ let diff_if_one value rem =
+   match value, rem with
+diff --git a/tests/misc/ival_backward_mult.i b/tests/misc/ival_backward_mult.i
+new file mode 100644
+index 00000000..f1f6ccdb
+--- /dev/null
++++ b/tests/misc/ival_backward_mult.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Ival.backward_mult_int_left
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/ival_backward_mult.ml b/tests/misc/ival_backward_mult.ml
+new file mode 100644
+index 00000000..520d957a
+--- /dev/null
++++ b/tests/misc/ival_backward_mult.ml
+@@ -0,0 +1,68 @@
++let pp_bwd fmt = function
++  | `Bottom -> Format.pp_print_string fmt "Bottom"
++  | `Value None -> Format.pp_print_string fmt "None"
++  | `Value (Some v) -> Ival.pretty fmt v
++
++let range lo hi =
++  Ival.inject_range (Option.map Z.of_int lo) (Option.map Z.of_int hi)
++
++let test_case right result =
++  let bwd = Ival.backward_mult_int_left ~right ~result in
++  Format.printf "right=%a result=%a -> %a@."
++    Ival.pretty right Ival.pretty result pp_bwd bwd
++
++let mk_intervals bounds =
++  let acc = ref [] in
++  List.iter (fun lo ->
++      List.iter (fun hi ->
++          let ok = match lo, hi with
++            | Some a, Some b -> a <= b
++            | _ -> true
++          in
++          if ok then acc := range lo hi :: !acc
++        ) bounds
++    ) bounds;
++  List.rev !acc
++
++let check_exhaustive () =
++  let rs =
++    mk_intervals [ None; Some (-4); Some (-2); Some (-1); Some 0; Some 1; Some 2; Some 4 ]
++  in
++  let ress =
++    mk_intervals [ None; Some (-6); Some (-3); Some (-1); Some 0; Some 1; Some 3; Some 6 ]
++  in
++  let unsound = ref 0 in
++  List.iter (fun right ->
++      List.iter (fun result ->
++          let bwd = Ival.backward_mult_int_left ~right ~result in
++          let failed = ref false in
++          for r = -12 to 12 do
++            let rz = Z.of_int r in
++            if not !failed && Ival.is_included (Ival.inject_singleton rz) right then
++              for x = -12 to 12 do
++                let xz = Z.of_int x in
++                let prod = Z.mul xz rz in
++                if not !failed && Ival.is_included (Ival.inject_singleton prod) result then
++                  let sound = match bwd with
++                    | `Bottom -> false
++                    | `Value None -> true
++                    | `Value (Some v) -> Ival.is_included (Ival.inject_singleton xz) v
++                  in
++                  if not sound then begin
++                    failed := true;
++                    incr unsound
++                  end
++              done
++          done
++        ) ress
++    ) rs;
++  Format.printf "Exhaustive soundness check: %d unsound pairs out of %d@."
++    !unsound (List.length rs * List.length ress)
++
++let () =
++  test_case (range (Some (-10)) (Some 10)) (range (Some 1) (Some 10));
++  test_case (range (Some (-10)) (Some 10)) (range (Some (-10)) (Some (-1)));
++  test_case (range None (Some 1)) (range (Some 1) (Some 6));
++  test_case (range (Some (-1)) None) (range (Some 1) (Some 6));
++  test_case (range (Some (-10)) (Some 10)) (range (Some (-1)) (Some 1));
++  check_exhaustive ()
+diff --git a/tests/misc/oracle/ival_backward_mult.0.res.oracle b/tests/misc/oracle/ival_backward_mult.0.res.oracle
+new file mode 100644
+index 00000000..a31f2d59
+--- /dev/null
++++ b/tests/misc/oracle/ival_backward_mult.0.res.oracle
+@@ -0,0 +1,7 @@
++right=[-10..10] result=[1..10] -> [-10..10]
++right=[-10..10] result=[-10..-1] -> [-10..10]
++right=[--..1] result={1; 2; 3; 4; 5; 6} -> [-6..6]
++right=[-1..--] result={1; 2; 3; 4; 5; 6} -> [-6..6]
++right=[-10..10] result={-1; 0; 1} -> None
++Exhaustive soundness check: 0 unsound pairs out of 1849
++[kernel] Parsing ival_backward_mult.i (no preprocessing)
+-- 
+2.47.3

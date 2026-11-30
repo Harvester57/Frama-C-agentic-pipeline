@@ -184,3 +184,25 @@ touched upstream ptest suites with zero unintended existing oracle diffs, passes
   (`L5`, `syslog.h` includes `__fc_string_axiomatic.h`), `76` (`N20`, `__fc_define_file.h` +
   `stdio.h` moves `__fc_{stdin,stdout,stderr}` for `<wchar.h>`). Stacking verified clean (both
   orders): `72` + `76` (`share/libc/stdio.h`).
+
+**`88-*`, `89-*`, and `90-*` (2026-11-30, not filed; 3 patches)** are each one clean
+`git format-patch` commit on upstream `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af` (`90`
+stacked on `89`), authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes:
+
+- **`88` (`1dc1503b`):** implements sound `backward_shiftlt` in
+  `plugins/eva/src/values/cvalue_backward.ml`, adds `plugins/eva/tests/value/backward_shiftlt.c`
+  (2 oracles), and updates `plugins/eva/tests/value/oracle/shift_big.0.res.oracle` (strictly
+  tighter `[0..31] -> [0..30]` and `{1; 10; 31} -> {1; 10}`). Passes full
+  `./dev/test.sh -p plugins/eva/tests/value`, `./dev/check-files.sh -p HEAD~1` (`Lint 5 file(s)`),
+  and Bitwuzla soundness checks (`1,440` cases).
+- **`89` (`8639d5f729`):** fixes `Z.one` -> `Z.minus_one` in `Ival.backward_mult_int_left`
+  (`src/kernel/services/abstract_interp/ival.ml:645`) and adds `tests/misc/ival_backward_mult.i`
+  (+ `.ml` + oracle). Passes full `./dev/test.sh -p tests/misc` with 0 existing oracle diffs and
+  `./dev/check-files.sh -p HEAD~1` (`Lint 4 file(s)`).
+- **`90` (`67758d76`, stacked on `89`):** enables overflow-guarded `backward_mult` in
+  `plugins/eva/src/values/cvalue_backward.ml`, adds `plugins/eva/tests/value/backward_mult.c`
+  (2 oracles), and updates 3 strictly tighter existing Eva oracles (`modulo.0.res.oracle`,
+  `overflow.0.res.oracle`, `hierarchical_convergence.0.res.oracle`). Passes full
+  `./dev/test.sh -p plugins/eva/tests/value`, `./dev/check-files.sh -p HEAD~1` (`Lint 7 file(s)`),
+  Z3 soundness checks (`688` queries), and 3-way stacking (`89+90`, `88+89+90`, `89+90+88`).

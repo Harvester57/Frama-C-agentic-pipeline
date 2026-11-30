@@ -1,0 +1,754 @@
+From 1dc1503bea81e7a84bcd2aa8e2f9b74d0a53f220 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Mon, 30 Nov 2026 15:08:49 +0000
+Subject: [PATCH] [eva] cvalue: implement backward reduction for left shift
+ (Shiftlt)
+
+Implement `backward_shiftlt` in `Cvalue_backward` (`plugins/eva/src/values/cvalue_backward.ml`)
+so Eva narrows both the shifted operand and the shift count across `Shiftlt`
+instead of returning `None`.
+
+For each valid shift count `s` in `0 .. bitsSizeOf typ - 1`:
+- narrow the result `ires` to multiples of `2^s` (always sound since `2^s | 2^size`);
+- when overflow is disallowed (`Kernel.SignedOverflow` / `Kernel.UnsignedOverflow`),
+  narrow the left operand with `Ival.scale_div ~pos:true (2^s) ires_s`;
+- when wrapping is allowed and `ires_s` is a singleton `y`, narrow the left operand
+  to the exact congruence class `(y / 2^s) mod 2^(size - s)`;
+- when wrapping is allowed on an unsigned type and `max(v1) < 2^(size - s)`,
+  no wraparound can occur so exact division is sound.
+
+Add regression test `plugins/eva/tests/value/backward_shiftlt.c` (default and
+`-no-warn-signed-overflow`) and update `shift_big.0.res.oracle` where `j`
+tightens from `[0..31]` to `[0..30]` and `{1; 10; 31}` to `{1; 10}`.
+---
+ plugins/eva/src/values/cvalue_backward.ml     |  54 ++++
+ plugins/eva/tests/value/backward_shiftlt.c    |  87 ++++++
+ .../oracle/backward_shiftlt.0.res.oracle      | 262 ++++++++++++++++++
+ .../oracle/backward_shiftlt.1.res.oracle      | 261 +++++++++++++++++
+ .../tests/value/oracle/shift_big.0.res.oracle |   4 +-
+ 5 files changed, 666 insertions(+), 2 deletions(-)
+ create mode 100644 plugins/eva/tests/value/backward_shiftlt.c
+ create mode 100644 plugins/eva/tests/value/oracle/backward_shiftlt.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/oracle/backward_shiftlt.1.res.oracle
+
+diff --git a/plugins/eva/src/values/cvalue_backward.ml b/plugins/eva/src/values/cvalue_backward.ml
+index 3986be5e..e2c32d81 100644
+--- a/plugins/eva/src/values/cvalue_backward.ml
++++ b/plugins/eva/src/values/cvalue_backward.ml
+@@ -183,6 +183,59 @@ let _backward_mult typ v1 v2 res_value =
+   Cvalue_forward.reinterpret typ v1,
+   Cvalue_forward.reinterpret typ v2
+ 
++let backward_shiftlt ~typ ~v1 ~v2 ~res =
++  try
++    let i1 = V.project_ival v1 in
++    let i2 = V.project_ival v2 in
++    let ires = V.project_ival res in
++    if not (Ival.is_int i1 && Ival.is_int i2 && Ival.is_int ires) then None
++    else
++      let size = Cil.bitsSizeOf typ in
++      let signed = Bit_utils.is_signed_int_enum_pointer typ in
++      let no_ovf =
++        (signed && Kernel.SignedOverflow.get ())
++        || (not signed && Kernel.UnsignedOverflow.get ())
++      in
++      let max_shift = Z.of_int (size - 1) in
++      let valid_s =
++        Ival.narrow i2 (Ival.inject_range (Some Z.zero) (Some max_shift))
++      in
++      if Ival.is_bottom valid_s then Some (V.bottom, V.bottom)
++      else
++        let acc1, acc2 =
++          Ival.fold_int
++            (fun s (a1, a2) ->
++               let s_int = Z.to_int s in
++               let pow2s = Z.shift_left Z.one s_int in
++               let ires_s =
++                 Ival.narrow ires
++                   (Ival.inject_interval ~min:None ~max:None ~rem:Z.zero ~modu:pow2s)
++               in
++               if Ival.is_bottom ires_s then a1, a2
++               else
++                 let i1_s =
++                   if no_ovf then
++                     Ival.narrow i1 (Ival.scale_div ~pos:true pow2s ires_s)
++                   else if Ival.is_singleton_int ires_s then
++                     let y = Ival.project_int ires_s in
++                     let modu = Z.shift_left Z.one (size - s_int) in
++                     let rem = Z.erem (Z.divexact y pow2s) modu in
++                     Ival.narrow i1
++                       (Ival.inject_interval ~min:None ~max:None ~rem ~modu)
++                   else
++                     match not signed, Ival.min_and_max i1 with
++                     | true, (Some _, Some hi1)
++                       when Z.lt hi1 (Z.shift_left Z.one (size - s_int)) ->
++                       Ival.narrow i1 (Ival.scale_div ~pos:true pow2s ires_s)
++                     | _ -> i1
++                 in
++                 if Ival.is_bottom i1_s then a1, a2
++                 else Ival.join a1 i1_s, Ival.join a2 (Ival.inject_singleton s))
++            valid_s (Ival.bottom, Ival.bottom)
++        in
++        Some (V.inject_ival acc1, V.inject_ival acc2)
++  with V.Not_based_on_null -> None
++
+ let backward_band ~v1 ~v2 ~res typ =
+   let size = Cil.bitsSizeOf typ in
+   let signed = Bit_utils.is_signed_int_enum_pointer typ in
+@@ -279,6 +332,7 @@ let backward_binop ~typ_res ~res_value ~typ_e1 v1 binop v2 =
+     end
+ 
+   | (Shiftrt | Shiftlt), TFloat _ -> None
++  | Shiftlt, TInt _ -> backward_shiftlt ~typ ~v1 ~v2 ~res:res_value
+   | Shiftrt, _
+   | Shiftlt, _ -> None
+ 
+diff --git a/plugins/eva/tests/value/backward_shiftlt.c b/plugins/eva/tests/value/backward_shiftlt.c
+new file mode 100644
+index 00000000..52fcd24e
+--- /dev/null
++++ b/plugins/eva/tests/value/backward_shiftlt.c
+@@ -0,0 +1,87 @@
++/* run.config*
++   STDOPT: #""
++   STDOPT: #"-no-warn-signed-overflow"
++*/
++
++#include "__fc_builtin.h"
++
++void test_shift_count_overflow(void) {
++  int n = Frama_C_interval(0, 31);
++  int r = 1 << n;
++  Frama_C_show_each_shift_count(n, r);
++  //@ check n <= 30;
++}
++
++void test_signed_eq(void) {
++  int x = Frama_C_interval(0, 100);
++  if ((x << 2) == 12) {
++    Frama_C_show_each_signed_eq(x);
++    //@ check x == 3;
++  }
++}
++
++void test_non_divisible_and_dead(void) {
++  int x = Frama_C_interval(1, 100);
++  int n = Frama_C_interval(0, 3);
++  if ((x << n) == 5) {
++    Frama_C_show_each_non_divisible(x, n);
++    //@ check x == 5 && n == 0;
++  }
++  int y = Frama_C_interval(8, 10);
++  int k = Frama_C_interval(0, 3);
++  if ((y << k) == 14) {
++    Frama_C_show_each_unreachable(y, k);
++    //@ check \false;
++  }
++}
++
++void test_shift_count_eq(void) {
++  int n = Frama_C_interval(0, 30);
++  if ((1 << n) == 8) {
++    Frama_C_show_each_count_eq(n);
++    //@ check n == 3;
++  }
++}
++
++void test_signed_range(void) {
++  int x = Frama_C_interval(0, 100);
++  if ((x << 2) <= 20) {
++    Frama_C_show_each_signed_range(x);
++    //@ check x <= 5;
++  }
++}
++
++void test_signed_wrap(void) {
++  int x = Frama_C_interval(0, 0x40000003);
++  if ((x << 2) == 12) {
++    Frama_C_show_each_signed_wrap(x);
++    //@ check x == 3 || x == 0x40000003;
++  }
++}
++
++void test_unsigned_no_wrap(void) {
++  unsigned int u = Frama_C_unsigned_int_interval(0, 100);
++  if ((u << 2) <= 20u) {
++    Frama_C_show_each_unsigned_no_wrap(u);
++    //@ check u <= 5;
++  }
++}
++
++void test_unsigned_wrap(void) {
++  unsigned int u = Frama_C_unsigned_int_interval(0, 0x80000001u);
++  if ((u << 1) == 2u) {
++    Frama_C_show_each_unsigned_wrap(u);
++    //@ check u == 1 || u == 0x80000001u;
++  }
++}
++
++void main(void) {
++  test_shift_count_overflow();
++  test_signed_eq();
++  test_non_divisible_and_dead();
++  test_shift_count_eq();
++  test_signed_range();
++  test_signed_wrap();
++  test_unsigned_no_wrap();
++  test_unsigned_wrap();
++}
+diff --git a/plugins/eva/tests/value/oracle/backward_shiftlt.0.res.oracle b/plugins/eva/tests/value/oracle/backward_shiftlt.0.res.oracle
+new file mode 100644
+index 00000000..796e4905
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/backward_shiftlt.0.res.oracle
+@@ -0,0 +1,262 @@
++[kernel] Parsing backward_shiftlt.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function test_shift_count_overflow <- main.
++  Called from backward_shiftlt.c:79.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_shift_count_overflow <- main.
++  Called from backward_shiftlt.c:9.
++[eva] using specification for function Frama_C_interval
++[eva:progress] backward_shiftlt.c:9: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:alarm] backward_shiftlt.c:10: Warning: 
++  signed overflow. assert 1 << n ≤ 2147483647;
++[eva:show] backward_shiftlt.c:11: 
++  Frama_C_show_each_shift_count: [0..30], [1..2147483647]
++[eva:progress] backward_shiftlt.c:12: check got status valid.
++[eva:progress] Recording results for test_shift_count_overflow
++[eva:progress] Done for function test_shift_count_overflow
++[eva:progress] 
++  computing for function test_signed_eq <- main.
++  Called from backward_shiftlt.c:80.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_eq <- main.
++  Called from backward_shiftlt.c:16.
++[eva:progress] backward_shiftlt.c:16: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:18: Frama_C_show_each_signed_eq: {3}
++[eva:progress] backward_shiftlt.c:19: check got status valid.
++[eva:progress] Recording results for test_signed_eq
++[eva:progress] Done for function test_signed_eq
++[eva:progress] 
++  computing for function test_non_divisible_and_dead <- main.
++  Called from backward_shiftlt.c:81.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:24.
++[eva:progress] backward_shiftlt.c:24: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:25.
++[eva:progress] backward_shiftlt.c:25: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:27: Frama_C_show_each_non_divisible: {5}, {0}
++[eva:progress] backward_shiftlt.c:28: check got status valid.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:30.
++[eva:progress] backward_shiftlt.c:30: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:31.
++[eva:progress] backward_shiftlt.c:31: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] Recording results for test_non_divisible_and_dead
++[eva:progress] Done for function test_non_divisible_and_dead
++[eva:progress] 
++  computing for function test_shift_count_eq <- main.
++  Called from backward_shiftlt.c:82.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_shift_count_eq <- main.
++  Called from backward_shiftlt.c:39.
++[eva:progress] backward_shiftlt.c:39: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:41: Frama_C_show_each_count_eq: {3}
++[eva:progress] backward_shiftlt.c:42: check got status valid.
++[eva:progress] Recording results for test_shift_count_eq
++[eva:progress] Done for function test_shift_count_eq
++[eva:progress] 
++  computing for function test_signed_range <- main.
++  Called from backward_shiftlt.c:83.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_range <- main.
++  Called from backward_shiftlt.c:47.
++[eva:progress] backward_shiftlt.c:47: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:49: 
++  Frama_C_show_each_signed_range: {0; 1; 2; 3; 4; 5}
++[eva:progress] backward_shiftlt.c:50: check got status valid.
++[eva:progress] Recording results for test_signed_range
++[eva:progress] Done for function test_signed_range
++[eva:progress] 
++  computing for function test_signed_wrap <- main.
++  Called from backward_shiftlt.c:84.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_wrap <- main.
++  Called from backward_shiftlt.c:55.
++[eva:progress] backward_shiftlt.c:55: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:alarm] backward_shiftlt.c:56: Warning: 
++  signed overflow. assert x << 2 ≤ 2147483647;
++[eva:show] backward_shiftlt.c:57: Frama_C_show_each_signed_wrap: {3}
++[eva:progress] backward_shiftlt.c:58: check got status valid.
++[eva:progress] Recording results for test_signed_wrap
++[eva:progress] Done for function test_signed_wrap
++[eva:progress] 
++  computing for function test_unsigned_no_wrap <- main.
++  Called from backward_shiftlt.c:85.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_no_wrap <- main.
++  Called from backward_shiftlt.c:63.
++[eva] using specification for function Frama_C_unsigned_int_interval
++[eva:progress] backward_shiftlt.c:63: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_shiftlt.c:65: 
++  Frama_C_show_each_unsigned_no_wrap: {0; 1; 2; 3; 4; 5}
++[eva:progress] backward_shiftlt.c:66: check got status valid.
++[eva:progress] Recording results for test_unsigned_no_wrap
++[eva:progress] Done for function test_unsigned_no_wrap
++[eva:progress] 
++  computing for function test_unsigned_wrap <- main.
++  Called from backward_shiftlt.c:86.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_wrap <- main.
++  Called from backward_shiftlt.c:71.
++[eva:progress] backward_shiftlt.c:71: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_shiftlt.c:73: 
++  Frama_C_show_each_unsigned_wrap: {1; 2147483649}
++[eva:progress] backward_shiftlt.c:74: check got status valid.
++[eva:progress] Recording results for test_unsigned_wrap
++[eva:progress] Done for function test_unsigned_wrap
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_non_divisible_and_dead:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [1..100]
++  n ∈ {0; 1; 2; 3}
++  y ∈ {8; 9; 10}
++  k ∈ {0; 1; 2; 3}
++[eva:final-states] Values at end of function test_shift_count_eq:
++  Frama_C_entropy_source ∈ [--..--]
++  n ∈ [0..30]
++[eva:final-states] Values at end of function test_shift_count_overflow:
++  Frama_C_entropy_source ∈ [--..--]
++  n ∈ [0..30]
++  r ∈ [1..2147483647]
++[eva:final-states] Values at end of function test_signed_eq:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [0..100]
++[eva:final-states] Values at end of function test_signed_range:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [0..100]
++[eva:final-states] Values at end of function test_signed_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [0..536870911]
++[eva:final-states] Values at end of function test_unsigned_no_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  u ∈ [0..100]
++[eva:final-states] Values at end of function test_unsigned_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  u ∈ [0..2147483649]
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++[from] Computing for function test_non_divisible_and_dead
++[from] Computing for function Frama_C_interval <-test_non_divisible_and_dead
++[from] Done for function Frama_C_interval
++[from] Done for function test_non_divisible_and_dead
++[from] Computing for function test_shift_count_eq
++[from] Done for function test_shift_count_eq
++[from] Computing for function test_shift_count_overflow
++[from] Done for function test_shift_count_overflow
++[from] Computing for function test_signed_eq
++[from] Done for function test_signed_eq
++[from] Computing for function test_signed_range
++[from] Done for function test_signed_range
++[from] Computing for function test_signed_wrap
++[from] Done for function test_signed_wrap
++[from] Computing for function test_unsigned_no_wrap
++[from] Computing for function Frama_C_unsigned_int_interval <-test_unsigned_no_wrap
++[from] Done for function Frama_C_unsigned_int_interval
++[from] Done for function test_unsigned_no_wrap
++[from] Computing for function test_unsigned_wrap
++[from] Done for function test_unsigned_wrap
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function Frama_C_unsigned_int_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function test_non_divisible_and_dead:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_shift_count_eq:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_shift_count_overflow:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_eq:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_range:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_no_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_non_divisible_and_dead:
++    Frama_C_entropy_source; x; n; y; k
++[inout] Inputs for function test_non_divisible_and_dead:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_shift_count_eq:
++    Frama_C_entropy_source; n
++[inout] Inputs for function test_shift_count_eq:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_shift_count_overflow:
++    Frama_C_entropy_source; n; r
++[inout] Inputs for function test_shift_count_overflow:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_eq:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_eq:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_range:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_range:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_wrap:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_no_wrap:
++    Frama_C_entropy_source; u
++[inout] Inputs for function test_unsigned_no_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_wrap:
++    Frama_C_entropy_source; u
++[inout] Inputs for function test_unsigned_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source
++[inout] Inputs for function main:
++    Frama_C_entropy_source
+diff --git a/plugins/eva/tests/value/oracle/backward_shiftlt.1.res.oracle b/plugins/eva/tests/value/oracle/backward_shiftlt.1.res.oracle
+new file mode 100644
+index 00000000..49803f93
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/backward_shiftlt.1.res.oracle
+@@ -0,0 +1,261 @@
++[kernel] Parsing backward_shiftlt.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function test_shift_count_overflow <- main.
++  Called from backward_shiftlt.c:79.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_shift_count_overflow <- main.
++  Called from backward_shiftlt.c:9.
++[eva] using specification for function Frama_C_interval
++[eva:progress] backward_shiftlt.c:9: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:signed-overflow] backward_shiftlt.c:10: Warning: 
++  2's complement assumed for overflow
++[eva:show] backward_shiftlt.c:11: 
++  Frama_C_show_each_shift_count: [0..31], [-2147483648..2147483647]
++[eva:alarm] backward_shiftlt.c:12: Warning: check got status unknown.
++[eva:progress] Recording results for test_shift_count_overflow
++[eva:progress] Done for function test_shift_count_overflow
++[eva:progress] 
++  computing for function test_signed_eq <- main.
++  Called from backward_shiftlt.c:80.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_eq <- main.
++  Called from backward_shiftlt.c:16.
++[eva:progress] backward_shiftlt.c:16: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:18: Frama_C_show_each_signed_eq: {3}
++[eva:progress] backward_shiftlt.c:19: check got status valid.
++[eva:progress] Recording results for test_signed_eq
++[eva:progress] Done for function test_signed_eq
++[eva:progress] 
++  computing for function test_non_divisible_and_dead <- main.
++  Called from backward_shiftlt.c:81.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:24.
++[eva:progress] backward_shiftlt.c:24: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:25.
++[eva:progress] backward_shiftlt.c:25: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:27: Frama_C_show_each_non_divisible: {5}, {0}
++[eva:progress] backward_shiftlt.c:28: check got status valid.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:30.
++[eva:progress] backward_shiftlt.c:30: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_non_divisible_and_dead <- 
++                          main.
++  Called from backward_shiftlt.c:31.
++[eva:progress] backward_shiftlt.c:31: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] Recording results for test_non_divisible_and_dead
++[eva:progress] Done for function test_non_divisible_and_dead
++[eva:progress] 
++  computing for function test_shift_count_eq <- main.
++  Called from backward_shiftlt.c:82.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_shift_count_eq <- main.
++  Called from backward_shiftlt.c:39.
++[eva:progress] backward_shiftlt.c:39: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:41: Frama_C_show_each_count_eq: {3}
++[eva:progress] backward_shiftlt.c:42: check got status valid.
++[eva:progress] Recording results for test_shift_count_eq
++[eva:progress] Done for function test_shift_count_eq
++[eva:progress] 
++  computing for function test_signed_range <- main.
++  Called from backward_shiftlt.c:83.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_range <- main.
++  Called from backward_shiftlt.c:47.
++[eva:progress] backward_shiftlt.c:47: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_shiftlt.c:49: Frama_C_show_each_signed_range: [0..99]
++[eva:alarm] backward_shiftlt.c:50: Warning: check got status unknown.
++[eva:progress] Recording results for test_signed_range
++[eva:progress] Done for function test_signed_range
++[eva:progress] 
++  computing for function test_signed_wrap <- main.
++  Called from backward_shiftlt.c:84.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_wrap <- main.
++  Called from backward_shiftlt.c:55.
++[eva:progress] backward_shiftlt.c:55: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:signed-overflow] backward_shiftlt.c:56: Warning: 
++  2's complement assumed for overflow
++[eva:show] backward_shiftlt.c:57: Frama_C_show_each_signed_wrap: {3; 1073741827}
++[eva:progress] backward_shiftlt.c:58: check got status valid.
++[eva:progress] Recording results for test_signed_wrap
++[eva:progress] Done for function test_signed_wrap
++[eva:progress] 
++  computing for function test_unsigned_no_wrap <- main.
++  Called from backward_shiftlt.c:85.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_no_wrap <- main.
++  Called from backward_shiftlt.c:63.
++[eva] using specification for function Frama_C_unsigned_int_interval
++[eva:progress] backward_shiftlt.c:63: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_shiftlt.c:65: 
++  Frama_C_show_each_unsigned_no_wrap: {0; 1; 2; 3; 4; 5}
++[eva:progress] backward_shiftlt.c:66: check got status valid.
++[eva:progress] Recording results for test_unsigned_no_wrap
++[eva:progress] Done for function test_unsigned_no_wrap
++[eva:progress] 
++  computing for function test_unsigned_wrap <- main.
++  Called from backward_shiftlt.c:86.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_wrap <- main.
++  Called from backward_shiftlt.c:71.
++[eva:progress] backward_shiftlt.c:71: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_shiftlt.c:73: 
++  Frama_C_show_each_unsigned_wrap: {1; 2147483649}
++[eva:progress] backward_shiftlt.c:74: check got status valid.
++[eva:progress] Recording results for test_unsigned_wrap
++[eva:progress] Done for function test_unsigned_wrap
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_non_divisible_and_dead:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [1..100]
++  n ∈ {0; 1; 2; 3}
++  y ∈ {8; 9; 10}
++  k ∈ {0; 1; 2; 3}
++[eva:final-states] Values at end of function test_shift_count_eq:
++  Frama_C_entropy_source ∈ [--..--]
++  n ∈ [0..30]
++[eva:final-states] Values at end of function test_shift_count_overflow:
++  Frama_C_entropy_source ∈ [--..--]
++  n ∈ [0..31]
++  r ∈ [--..--]
++[eva:final-states] Values at end of function test_signed_eq:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [0..100]
++[eva:final-states] Values at end of function test_signed_range:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [0..100]
++[eva:final-states] Values at end of function test_signed_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [0..1073741827]
++[eva:final-states] Values at end of function test_unsigned_no_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  u ∈ [0..100]
++[eva:final-states] Values at end of function test_unsigned_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  u ∈ [0..2147483649]
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++[from] Computing for function test_non_divisible_and_dead
++[from] Computing for function Frama_C_interval <-test_non_divisible_and_dead
++[from] Done for function Frama_C_interval
++[from] Done for function test_non_divisible_and_dead
++[from] Computing for function test_shift_count_eq
++[from] Done for function test_shift_count_eq
++[from] Computing for function test_shift_count_overflow
++[from] Done for function test_shift_count_overflow
++[from] Computing for function test_signed_eq
++[from] Done for function test_signed_eq
++[from] Computing for function test_signed_range
++[from] Done for function test_signed_range
++[from] Computing for function test_signed_wrap
++[from] Done for function test_signed_wrap
++[from] Computing for function test_unsigned_no_wrap
++[from] Computing for function Frama_C_unsigned_int_interval <-test_unsigned_no_wrap
++[from] Done for function Frama_C_unsigned_int_interval
++[from] Done for function test_unsigned_no_wrap
++[from] Computing for function test_unsigned_wrap
++[from] Done for function test_unsigned_wrap
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function Frama_C_unsigned_int_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function test_non_divisible_and_dead:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_shift_count_eq:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_shift_count_overflow:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_eq:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_range:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_no_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_non_divisible_and_dead:
++    Frama_C_entropy_source; x; n; y; k
++[inout] Inputs for function test_non_divisible_and_dead:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_shift_count_eq:
++    Frama_C_entropy_source; n
++[inout] Inputs for function test_shift_count_eq:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_shift_count_overflow:
++    Frama_C_entropy_source; n; r
++[inout] Inputs for function test_shift_count_overflow:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_eq:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_eq:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_range:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_range:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_wrap:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_no_wrap:
++    Frama_C_entropy_source; u
++[inout] Inputs for function test_unsigned_no_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_wrap:
++    Frama_C_entropy_source; u
++[inout] Inputs for function test_unsigned_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source
++[inout] Inputs for function main:
++    Frama_C_entropy_source
+diff --git a/plugins/eva/tests/value/oracle/shift_big.0.res.oracle b/plugins/eva/tests/value/oracle/shift_big.0.res.oracle
+index d63cfa6b..53cfb89a 100644
+--- a/plugins/eva/tests/value/oracle/shift_big.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/shift_big.0.res.oracle
+@@ -67,11 +67,11 @@
+ [eva:progress] Done for function main
+ [eva] ====== VALUES COMPUTED ======
+ [eva:final-states] Values at end of function t1:
+-  j ∈ [0..31]
++  j ∈ [0..30]
+   i ∈ [1..2147483647]
+   __retres ∈ [1..2147483647]
+ [eva:final-states] Values at end of function t2:
+-  j ∈ {1; 10; 31}
++  j ∈ {1; 10}
+   i ∈ {2; 1024}
+   __retres ∈ {2; 1024}
+ [eva:final-states] Values at end of function t3:
+-- 
+2.47.3
+

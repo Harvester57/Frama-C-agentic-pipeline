@@ -20,6 +20,65 @@ The former `./pub-frama-c_work_items_2026-11-09.csv` snapshot (202 upstream item
 
 ---
 
+## Status update (2026-11-30)
+
+This section is newer than the ones below and wins where they differ.
+
+- **Drafted and validated from the 2026-11-30 Eva backward-transfer Step 0 audit, not filed: 88, 89, and 90**
+  (2026-11-30; see [`../../runs/2026-11-30-upstream-eva-precision-audit-step0.md`](../../runs/2026-11-30-upstream-eva-precision-audit-step0.md)).
+  Filing remains paused pending `#2832` (zero upstream network writes performed; live read-only
+  `pub/frama-c` API search found 0 duplicates):
+  - **Package `88` (`88-eva-backward-shiftlt`):** implements sound `backward_shiftlt` in
+    `plugins/eva/src/values/cvalue_backward.ml` (handling both `-warn-signed-overflow` /
+    `-warn-unsigned-overflow` and wrapping shifts, plus shift-count reduction). Discharges 3 real
+    Eva `Unknown` alarms in OSCS `gzip124` (`862 -> 859`, 0 regressions) and tightens upstream's
+    `shift_big.0.res.oracle`. Files:
+    [`./frama-c-eva-backward-shiftlt.md`](./frama-c-eva-backward-shiftlt.md),
+    [`./filing/88-eva-backward-shiftlt-issue.md`](./filing/88-eva-backward-shiftlt-issue.md),
+    [`./filing/88-eva-backward-shiftlt-mr.md`](./filing/88-eva-backward-shiftlt-mr.md),
+    [`./repro/88-eva-backward-shiftlt.sh`](./repro/88-eva-backward-shiftlt.sh) +
+    [`./repro/88-eva-backward-shiftlt.c`](./repro/88-eva-backward-shiftlt.c), and
+    [`./patches/88-eva-backward-shiftlt.patch`](./patches/88-eva-backward-shiftlt.patch) (commit
+    `1dc1503b` on `master` `382121def1`). Validated: full `./dev/test.sh -p plugins/eva/tests/value`
+    passes, `./dev/check-files.sh -p HEAD~1` passes (`Lint 5 file(s)`), Bitwuzla soundness checks
+    (`1,440` cases, 0 counterexamples), standalone reproducer flips exit `1 -> 0` (`34.0~beta` &
+    `master` `382121def1`), `file_upstream.py check 88` passes (0 errors, 0 warnings).
+  - **Package `89` (`89-kernel-ival-backward-mult-neg-bound`):** fixes a latent soundness bug in
+    `Ival.backward_mult_int_left` (`src/kernel/services/abstract_interp/ival.ml:645`), which passed
+    `Z.one` instead of `Z.minus_one` to `backward_mult_neg_left` when `right` straddles `0`
+    (`180/1,849` unsound pairs before -> `0/1,849` after). Files:
+    [`./frama-c-kernel-ival-backward-mult-neg-bound.md`](./frama-c-kernel-ival-backward-mult-neg-bound.md),
+    [`./filing/89-kernel-ival-backward-mult-neg-bound-issue.md`](./filing/89-kernel-ival-backward-mult-neg-bound-issue.md),
+    [`./filing/89-kernel-ival-backward-mult-neg-bound-mr.md`](./filing/89-kernel-ival-backward-mult-neg-bound-mr.md),
+    [`./repro/89-kernel-ival-backward-mult-neg-bound.sh`](./repro/89-kernel-ival-backward-mult-neg-bound.sh) +
+    [`./repro/89-kernel-ival-backward-mult-neg-bound.ml`](./repro/89-kernel-ival-backward-mult-neg-bound.ml), and
+    [`./patches/89-kernel-ival-backward-mult-neg-bound.patch`](./patches/89-kernel-ival-backward-mult-neg-bound.patch)
+    (commit `8639d5f729` on `master` `382121def1`). Validated: new `tests/misc/ival_backward_mult.i`
+    fails before and passes after, full `./dev/test.sh -p tests/misc` passes with 0 diffs on
+    existing oracles, `./dev/check-files.sh -p HEAD~1` passes (`Lint 4 file(s)`), standalone
+    reproducer flips exit `1 -> 0` (`34.0~beta` & `master` `382121def1`), `file_upstream.py check 89`
+    passes (0 errors, 0 warnings).
+  - **Package `90` (`90-eva-backward-mult`, depends on `#ISSUE-89`):** replaces the commented-out
+    `_backward_mult` in `plugins/eva/src/values/cvalue_backward.ml` with overflow-guarded
+    `backward_mult` (`(signed && SignedOverflow) || (not signed && UnsignedOverflow) || fits_in_ikind`,
+    plus `Ival.is_int` guard on `res_value` and no unsound wraparound `reinterpret`). Tightens 3
+    existing upstream Eva oracles (`modulo.0.res.oracle` -2 alarms, `overflow.0.res.oracle` -2
+    alarms, `hierarchical_convergence.0.res.oracle`). Files:
+    [`./frama-c-eva-backward-mult.md`](./frama-c-eva-backward-mult.md),
+    [`./filing/90-eva-backward-mult-issue.md`](./filing/90-eva-backward-mult-issue.md),
+    [`./filing/90-eva-backward-mult-mr.md`](./filing/90-eva-backward-mult-mr.md),
+    [`./repro/90-eva-backward-mult.sh`](./repro/90-eva-backward-mult.sh) +
+    [`./repro/90-eva-backward-mult.c`](./repro/90-eva-backward-mult.c), and
+    [`./patches/90-eva-backward-mult.patch`](./patches/90-eva-backward-mult.patch) (commit
+    `67758d76` on `382121def1` + `89`). Validated: Z3 SMT soundness (`688` queries, 0
+    counterexamples), new `plugins/eva/tests/value/backward_mult.c` fails before and passes after,
+    full `./dev/test.sh -p plugins/eva/tests/value` passes, `./dev/check-files.sh -p HEAD~1` passes
+    (`Lint 7 file(s)`), 3-way stacking verified (`89+90`, `88+89+90`, `89+90+88`), standalone
+    reproducer flips exit `1 -> 0` (`34.0~beta` & `master` `382121def1`), `file_upstream.py check 90`
+    passes (0 errors, 0 warnings).
+
+---
+
 ## Status update (2026-11-23)
 
 This section is newer than the ones below and wins where they differ.

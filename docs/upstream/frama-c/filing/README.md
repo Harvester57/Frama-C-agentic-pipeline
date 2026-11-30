@@ -82,6 +82,13 @@ pending `#2832`): every MR text holds `#<issue>` and leaves the CONTRIBUTING/CLA
 unticked. Candidate `H13` (compilation-database shell quoting) has an internal analysis draft only
 and deliberately has no file in this folder pending an owner disclosure-channel decision.
 
+88, 89, and 90 (3 packages from the 2026-11-30 Eva backward-transfer audit: 88 for Eva
+`backward_shiftlt` in `cvalue_backward.ml`, 89 for the `Ival.backward_mult_int_left` `Z.one` ->
+`Z.minus_one` soundness bug in `ival.ml:645`, and 90 for overflow-guarded `backward_mult` in
+`cvalue_backward.ml`, citing `#ISSUE-89`; drafted and validated against `master` `382121def1` and
+`34.0~beta`) are **not filed** (filing remains paused pending `#2832`): all three MR texts hold
+`#<issue>` and leave the CONTRIBUTING/CLA checkboxes unticked.
+
 Every other text of this folder is filed (01 to 27 on 2026-11-15, 28 to 42 on 2026-11-18), and
 their placeholders now hold the real numbers. For a new package, write `#<issue>` for its own issue and
 `#ISSUE-NN` for another package's, file the issues in an order that lets each text cite the ones it

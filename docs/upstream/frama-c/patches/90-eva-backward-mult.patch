@@ -1,0 +1,737 @@
+From 67758d760423ed67497df4f08c99985261f52381 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Mon, 30 Nov 2026 15:49:47 +0000
+Subject: [PATCH] [eva] cvalue: enable overflow-guarded backward reduction for
+ Mult
+
+Enable `backward_mult` in `Cvalue_backward`
+(`plugins/eva/src/values/cvalue_backward.ml`), replacing the commented-out
+`_backward_mult` stub.
+
+Because `Cvalue.V.backward_mult_int_left` reasons over mathematical
+integers, `backward_mult` reduces operands only when no wraparound can
+occur: either overflow alarms are enabled for the target integer kind
+(`Kernel.SignedOverflow` / `Kernel.UnsignedOverflow`) or the unbounded
+product `V.mul v1 v2` already fits in the type (`fits_in_ikind`). It also
+guards against non-integer `Ival.Float` results before calling
+`V.backward_mult_int_left`, and omits `Cvalue_forward.reinterpret` so
+out-of-range mathematical preimages (such as `INT_MIN / (-1)`) narrow
+soundly to bottom instead of wrapping.
+
+Depends on the `Ival.backward_mult_int_left` negative-bound fix for
+zero-straddling divisors.
+
+Add regression test `plugins/eva/tests/value/backward_mult.c` (default and
+`-no-warn-signed-overflow`) and update the three strictly-tighter existing
+oracles (`hierarchical_convergence.0.res.oracle`, `modulo.0.res.oracle`,
+`overflow.0.res.oracle`).
+---
+ plugins/eva/src/values/cvalue_backward.ml     |  49 ++--
+ plugins/eva/tests/value/backward_mult.c       |  81 ++++++
+ .../value/oracle/backward_mult.0.res.oracle   | 230 +++++++++++++++++
+ .../value/oracle/backward_mult.1.res.oracle   | 233 ++++++++++++++++++
+ .../hierarchical_convergence.0.res.oracle     |   2 +-
+ .../tests/value/oracle/modulo.0.res.oracle    |   3 -
+ .../tests/value/oracle/overflow.0.res.oracle  |   6 +-
+ 7 files changed, 576 insertions(+), 28 deletions(-)
+ create mode 100644 plugins/eva/tests/value/backward_mult.c
+ create mode 100644 plugins/eva/tests/value/oracle/backward_mult.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/oracle/backward_mult.1.res.oracle
+
+diff --git a/plugins/eva/src/values/cvalue_backward.ml b/plugins/eva/src/values/cvalue_backward.ml
+index 3986be5e..55108e20 100644
+--- a/plugins/eva/src/values/cvalue_backward.ml
++++ b/plugins/eva/src/values/cvalue_backward.ml
+@@ -173,15 +173,35 @@ let convert default = function
+   | `Value None -> default
+   | `Value (Some v) -> v
+ 
+-(* Correct only when no overflow occurs. *)
+-let _backward_mult typ v1 v2 res_value =
+-  let result = res_value in
+-  let v1' = Cvalue.V.backward_mult_int_left ~right:v2 ~result
+-  and v2' = Cvalue.V.backward_mult_int_left ~right:v1 ~result in
+-  let v1 = convert v1 v1'
+-  and v2 = convert v2 v2' in
+-  Cvalue_forward.reinterpret typ v1,
+-  Cvalue_forward.reinterpret typ v2
++(* does [v] fits in the integer type corresponding to [ik]? *)
++let fits_in_ikind ik v =
++  let size = Cil.bitsSizeOfInt ik in
++  let signed = Cil.isSigned ik in
++  let all_values = V.create_all_values ~size ~signed in
++  V.is_included v all_values
++
++(* Sound only when no wraparound can occur: either overflow alarms are enabled
++   for [ik], or the unbounded product [V.mul v1 v2] fits in [ik]. *)
++let backward_mult ik v1 v2 res_value =
++  let signed = Cil.isSigned ik in
++  let no_overflow =
++    (signed && Kernel.SignedOverflow.get ())
++    || (not signed && Kernel.UnsignedOverflow.get ())
++    || fits_in_ikind ik (V.mul v1 v2)
++  in
++  if not no_overflow then
++    None
++  else
++    match V.project_ival res_value with
++    | exception V.Not_based_on_null -> None
++    | ires when not (Ival.is_int ires) -> None
++    | _ ->
++      let v1' = V.backward_mult_int_left ~right:v2 ~result:res_value
++      and v2' = V.backward_mult_int_left ~right:v1 ~result:res_value in
++      match v1', v2' with
++      | `Value None, `Value None -> None
++      | _, _ ->
++        Some (convert v1 v1', convert v2 v2')
+ 
+ let backward_band ~v1 ~v2 ~res typ =
+   let size = Cil.bitsSizeOf typ in
+@@ -308,9 +328,7 @@ let backward_binop ~typ_res ~res_value ~typ_e1 v1 binop v2 =
+     in
+     Some (v1', v2')
+ 
+-(*
+-  | Mult, TInt _ -> Some (backward_mult typ v1 v2 res_value)
+-*)
++  | Mult, TInt ik -> backward_mult ik v1 v2 res_value
+ 
+   | BAnd, TInt _ -> Some (backward_band ~v1 ~v2 ~res:res_value typ)
+ 
+@@ -345,13 +363,6 @@ let ikind t =
+   | TPtr _ -> Machine.uintptr_kind ()
+   | _ -> assert false
+ 
+-(* does [v] fits in the integer type corresponding to [ik]? *)
+-let fits_in_ikind ik v =
+-  let size = Cil.bitsSizeOfInt ik in
+-  let signed = Cil.isSigned ik in
+-  let all_values = V.create_all_values ~size ~signed in
+-  V.is_included v all_values
+-
+ let downcast_enabled ~ik_src ~ik_dst =
+   if Cil.isSigned ik_dst
+   then
+diff --git a/plugins/eva/tests/value/backward_mult.c b/plugins/eva/tests/value/backward_mult.c
+new file mode 100644
+index 00000000..76c701c8
+--- /dev/null
++++ b/plugins/eva/tests/value/backward_mult.c
+@@ -0,0 +1,81 @@
++/* run.config*
++   STDOPT: #""
++   STDOPT: #"-no-warn-signed-overflow"
++*/
++
++#include "__fc_builtin.h"
++
++void test_bounds_check(void) {
++  int count = Frama_C_interval(0, 1000);
++  if (count * 4 <= 100) {
++    Frama_C_show_each_bounds(count);
++    //@ check count <= 25;
++  }
++}
++
++void test_straddle_zero(void) {
++  int a = Frama_C_interval(-100, 100);
++  int b = Frama_C_interval(-3, 3);
++  if (a * b == 12) {
++    Frama_C_show_each_straddle(a, b);
++    //@ check -12 <= a && a <= 12;
++    if (a == -12 && b == -1) {
++      Frama_C_show_each_neg_sol(a, b);
++    }
++  }
++}
++
++void test_post_alarm(void) {
++  int a = Frama_C_interval(0, 1000000);
++  int b = Frama_C_interval(10000, 20000);
++  int r = a * b;
++  Frama_C_show_each_post_alarm(a, b, r);
++  //@ check a <= 214748;
++}
++
++void test_unsigned_bounded(void) {
++  unsigned int a = Frama_C_unsigned_int_interval(0, 1000);
++  if (a * 4u <= 100u) {
++    Frama_C_show_each_unsigned_bounded(a);
++    //@ check a <= 25u;
++  }
++}
++
++void test_unsigned_wrap(void) {
++  unsigned int x = Frama_C_unsigned_int_interval(0, 0xFFFFFFFFu);
++  if (x * 16u == 0u) {
++    Frama_C_show_each_unsigned_wrap(x);
++    //@ check x == 0u;
++    if (x == 0x10000000u) {
++      Frama_C_show_each_unsigned_wrap_nonzero(x);
++    }
++  }
++}
++
++void test_signed_wrap(void) {
++  int x = Frama_C_interval(-2147483647 - 1, 2147483647);
++  if (x * 16 == 0) {
++    Frama_C_show_each_signed_wrap(x);
++    //@ check x == 0;
++    if (x == 0x10000000) {
++      Frama_C_show_each_signed_wrap_nonzero(x);
++    }
++  }
++}
++
++void test_int_min_neg_one(void) {
++  int x = Frama_C_interval(-2147483647 - 1, 2147483647);
++  if (x * (-1) == -2147483647 - 1) {
++    Frama_C_show_each_int_min(x);
++  }
++}
++
++void main(void) {
++  test_bounds_check();
++  test_straddle_zero();
++  test_post_alarm();
++  test_unsigned_bounded();
++  test_unsigned_wrap();
++  test_signed_wrap();
++  test_int_min_neg_one();
++}
+diff --git a/plugins/eva/tests/value/oracle/backward_mult.0.res.oracle b/plugins/eva/tests/value/oracle/backward_mult.0.res.oracle
+new file mode 100644
+index 00000000..6deaa879
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/backward_mult.0.res.oracle
+@@ -0,0 +1,230 @@
++[kernel] Parsing backward_mult.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function test_bounds_check <- main.
++  Called from backward_mult.c:74.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_bounds_check <- main.
++  Called from backward_mult.c:9.
++[eva] using specification for function Frama_C_interval
++[eva:progress] backward_mult.c:9: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_mult.c:11: Frama_C_show_each_bounds: [0..25]
++[eva:progress] backward_mult.c:12: check got status valid.
++[eva:progress] Recording results for test_bounds_check
++[eva:progress] Done for function test_bounds_check
++[eva:progress] 
++  computing for function test_straddle_zero <- main.
++  Called from backward_mult.c:75.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_straddle_zero <- main.
++  Called from backward_mult.c:17.
++[eva:progress] backward_mult.c:17: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_straddle_zero <- main.
++  Called from backward_mult.c:18.
++[eva:progress] backward_mult.c:18: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_mult.c:20: 
++  Frama_C_show_each_straddle: [-12..12], {-3; -2; -1; 1; 2; 3}
++[eva:progress] backward_mult.c:21: check got status valid.
++[eva:show] backward_mult.c:23: Frama_C_show_each_neg_sol: {-12}, {-1}
++[eva:progress] Recording results for test_straddle_zero
++[eva:progress] Done for function test_straddle_zero
++[eva:progress] 
++  computing for function test_post_alarm <- main.
++  Called from backward_mult.c:76.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_post_alarm <- main.
++  Called from backward_mult.c:29.
++[eva:progress] backward_mult.c:29: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_post_alarm <- main.
++  Called from backward_mult.c:30.
++[eva:progress] backward_mult.c:30: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:alarm] backward_mult.c:31: Warning: 
++  signed overflow. assert a * b ≤ 2147483647;
++[eva:show] backward_mult.c:32: 
++  Frama_C_show_each_post_alarm: [0..214748], [10000..20000], [0..2147483647]
++[eva:progress] backward_mult.c:33: check got status valid.
++[eva:progress] Recording results for test_post_alarm
++[eva:progress] Done for function test_post_alarm
++[eva:progress] 
++  computing for function test_unsigned_bounded <- main.
++  Called from backward_mult.c:77.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_bounded <- main.
++  Called from backward_mult.c:37.
++[eva] using specification for function Frama_C_unsigned_int_interval
++[eva:progress] backward_mult.c:37: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_mult.c:39: Frama_C_show_each_unsigned_bounded: [0..25]
++[eva:progress] backward_mult.c:40: check got status valid.
++[eva:progress] Recording results for test_unsigned_bounded
++[eva:progress] Done for function test_unsigned_bounded
++[eva:progress] 
++  computing for function test_unsigned_wrap <- main.
++  Called from backward_mult.c:78.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_wrap <- main.
++  Called from backward_mult.c:45.
++[eva:progress] backward_mult.c:45: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_mult.c:47: Frama_C_show_each_unsigned_wrap: [0..4294967294]
++[eva:alarm] backward_mult.c:48: Warning: check got status unknown.
++[eva:show] backward_mult.c:50: 
++  Frama_C_show_each_unsigned_wrap_nonzero: {268435456}
++[eva:progress] Recording results for test_unsigned_wrap
++[eva:progress] Done for function test_unsigned_wrap
++[eva:progress] 
++  computing for function test_signed_wrap <- main.
++  Called from backward_mult.c:79.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_wrap <- main.
++  Called from backward_mult.c:56.
++[eva:progress] backward_mult.c:56: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:alarm] backward_mult.c:57: Warning: 
++  signed overflow. assert -2147483648 ≤ x * 16;
++[eva:alarm] backward_mult.c:57: Warning: 
++  signed overflow. assert x * 16 ≤ 2147483647;
++[eva:show] backward_mult.c:58: Frama_C_show_each_signed_wrap: {0}
++[eva:progress] backward_mult.c:59: check got status valid.
++[eva:progress] Recording results for test_signed_wrap
++[eva:progress] Done for function test_signed_wrap
++[eva:progress] 
++  computing for function test_int_min_neg_one <- main.
++  Called from backward_mult.c:80.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_int_min_neg_one <- main.
++  Called from backward_mult.c:67.
++[eva:progress] backward_mult.c:67: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:alarm] backward_mult.c:68: Warning: 
++  signed overflow. assert x * (int)(-1) ≤ 2147483647;
++[eva:progress] Recording results for test_int_min_neg_one
++[eva:progress] Done for function test_int_min_neg_one
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_bounds_check:
++  Frama_C_entropy_source ∈ [--..--]
++  count ∈ [0..1000]
++[eva:final-states] Values at end of function test_int_min_neg_one:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [-2147483647..2147483647]
++[eva:final-states] Values at end of function test_post_alarm:
++  Frama_C_entropy_source ∈ [--..--]
++  a ∈ [0..214748]
++  b ∈ [10000..20000]
++  r ∈ [0..2147483647]
++[eva:final-states] Values at end of function test_signed_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [-134217728..134217727]
++[eva:final-states] Values at end of function test_straddle_zero:
++  Frama_C_entropy_source ∈ [--..--]
++  a ∈ [-100..100]
++  b ∈ {-3; -2; -1; 0; 1; 2; 3}
++[eva:final-states] Values at end of function test_unsigned_bounded:
++  Frama_C_entropy_source ∈ [--..--]
++  a ∈ [0..1000]
++[eva:final-states] Values at end of function test_unsigned_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [--..--]
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++[from] Computing for function test_bounds_check
++[from] Computing for function Frama_C_interval <-test_bounds_check
++[from] Done for function Frama_C_interval
++[from] Done for function test_bounds_check
++[from] Computing for function test_int_min_neg_one
++[from] Done for function test_int_min_neg_one
++[from] Computing for function test_post_alarm
++[from] Done for function test_post_alarm
++[from] Computing for function test_signed_wrap
++[from] Done for function test_signed_wrap
++[from] Computing for function test_straddle_zero
++[from] Done for function test_straddle_zero
++[from] Computing for function test_unsigned_bounded
++[from] Computing for function Frama_C_unsigned_int_interval <-test_unsigned_bounded
++[from] Done for function Frama_C_unsigned_int_interval
++[from] Done for function test_unsigned_bounded
++[from] Computing for function test_unsigned_wrap
++[from] Done for function test_unsigned_wrap
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function Frama_C_unsigned_int_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function test_bounds_check:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_int_min_neg_one:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_post_alarm:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_straddle_zero:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_bounded:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_bounds_check:
++    Frama_C_entropy_source; count
++[inout] Inputs for function test_bounds_check:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_int_min_neg_one:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_int_min_neg_one:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_post_alarm:
++    Frama_C_entropy_source; a; b; r
++[inout] Inputs for function test_post_alarm:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_wrap:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_straddle_zero:
++    Frama_C_entropy_source; a; b
++[inout] Inputs for function test_straddle_zero:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_bounded:
++    Frama_C_entropy_source; a
++[inout] Inputs for function test_unsigned_bounded:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_wrap:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_unsigned_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source
++[inout] Inputs for function main:
++    Frama_C_entropy_source
+diff --git a/plugins/eva/tests/value/oracle/backward_mult.1.res.oracle b/plugins/eva/tests/value/oracle/backward_mult.1.res.oracle
+new file mode 100644
+index 00000000..ff04e6f4
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/backward_mult.1.res.oracle
+@@ -0,0 +1,233 @@
++[kernel] Parsing backward_mult.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function test_bounds_check <- main.
++  Called from backward_mult.c:74.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_bounds_check <- main.
++  Called from backward_mult.c:9.
++[eva] using specification for function Frama_C_interval
++[eva:progress] backward_mult.c:9: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_mult.c:11: Frama_C_show_each_bounds: [0..25]
++[eva:progress] backward_mult.c:12: check got status valid.
++[eva:progress] Recording results for test_bounds_check
++[eva:progress] Done for function test_bounds_check
++[eva:progress] 
++  computing for function test_straddle_zero <- main.
++  Called from backward_mult.c:75.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_straddle_zero <- main.
++  Called from backward_mult.c:17.
++[eva:progress] backward_mult.c:17: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_straddle_zero <- main.
++  Called from backward_mult.c:18.
++[eva:progress] backward_mult.c:18: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_mult.c:20: 
++  Frama_C_show_each_straddle: [-12..12], {-3; -2; -1; 1; 2; 3}
++[eva:progress] backward_mult.c:21: check got status valid.
++[eva:show] backward_mult.c:23: Frama_C_show_each_neg_sol: {-12}, {-1}
++[eva:progress] Recording results for test_straddle_zero
++[eva:progress] Done for function test_straddle_zero
++[eva:progress] 
++  computing for function test_post_alarm <- main.
++  Called from backward_mult.c:76.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_post_alarm <- main.
++  Called from backward_mult.c:29.
++[eva:progress] backward_mult.c:29: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] 
++  computing for function Frama_C_interval <- test_post_alarm <- main.
++  Called from backward_mult.c:30.
++[eva:progress] backward_mult.c:30: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:signed-overflow] backward_mult.c:31: Warning: 
++  2's complement assumed for overflow
++[eva:show] backward_mult.c:32: 
++  Frama_C_show_each_post_alarm:
++  [0..1000000], [10000..20000], [-2147483648..2147483647]
++[eva:alarm] backward_mult.c:33: Warning: check got status unknown.
++[eva:progress] Recording results for test_post_alarm
++[eva:progress] Done for function test_post_alarm
++[eva:progress] 
++  computing for function test_unsigned_bounded <- main.
++  Called from backward_mult.c:77.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_bounded <- main.
++  Called from backward_mult.c:37.
++[eva] using specification for function Frama_C_unsigned_int_interval
++[eva:progress] backward_mult.c:37: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_mult.c:39: Frama_C_show_each_unsigned_bounded: [0..25]
++[eva:progress] backward_mult.c:40: check got status valid.
++[eva:progress] Recording results for test_unsigned_bounded
++[eva:progress] Done for function test_unsigned_bounded
++[eva:progress] 
++  computing for function test_unsigned_wrap <- main.
++  Called from backward_mult.c:78.
++[eva:progress] 
++  computing for function Frama_C_unsigned_int_interval <- 
++                          test_unsigned_wrap <- main.
++  Called from backward_mult.c:45.
++[eva:progress] backward_mult.c:45: 
++  function Frama_C_unsigned_int_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_unsigned_int_interval
++[eva:show] backward_mult.c:47: Frama_C_show_each_unsigned_wrap: [0..4294967294]
++[eva:alarm] backward_mult.c:48: Warning: check got status unknown.
++[eva:show] backward_mult.c:50: 
++  Frama_C_show_each_unsigned_wrap_nonzero: {268435456}
++[eva:progress] Recording results for test_unsigned_wrap
++[eva:progress] Done for function test_unsigned_wrap
++[eva:progress] 
++  computing for function test_signed_wrap <- main.
++  Called from backward_mult.c:79.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_signed_wrap <- main.
++  Called from backward_mult.c:56.
++[eva:progress] backward_mult.c:56: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:signed-overflow] backward_mult.c:57: Warning: 
++  2's complement assumed for overflow
++[eva:show] backward_mult.c:58: 
++  Frama_C_show_each_signed_wrap: [-2147483648..2147483646]
++[eva:alarm] backward_mult.c:59: Warning: check got status unknown.
++[eva:show] backward_mult.c:61: 
++  Frama_C_show_each_signed_wrap_nonzero: {268435456}
++[eva:progress] Recording results for test_signed_wrap
++[eva:progress] Done for function test_signed_wrap
++[eva:progress] 
++  computing for function test_int_min_neg_one <- main.
++  Called from backward_mult.c:80.
++[eva:progress] 
++  computing for function Frama_C_interval <- test_int_min_neg_one <- main.
++  Called from backward_mult.c:67.
++[eva:progress] backward_mult.c:67: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:signed-overflow] backward_mult.c:68: Warning: 
++  2's complement assumed for overflow
++[eva:show] backward_mult.c:69: Frama_C_show_each_int_min: {-2147483648}
++[eva:progress] Recording results for test_int_min_neg_one
++[eva:progress] Done for function test_int_min_neg_one
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_bounds_check:
++  Frama_C_entropy_source ∈ [--..--]
++  count ∈ [0..1000]
++[eva:final-states] Values at end of function test_int_min_neg_one:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [--..--]
++[eva:final-states] Values at end of function test_post_alarm:
++  Frama_C_entropy_source ∈ [--..--]
++  a ∈ [0..1000000]
++  b ∈ [10000..20000]
++  r ∈ [--..--]
++[eva:final-states] Values at end of function test_signed_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [--..--]
++[eva:final-states] Values at end of function test_straddle_zero:
++  Frama_C_entropy_source ∈ [--..--]
++  a ∈ [-100..100]
++  b ∈ {-3; -2; -1; 0; 1; 2; 3}
++[eva:final-states] Values at end of function test_unsigned_bounded:
++  Frama_C_entropy_source ∈ [--..--]
++  a ∈ [0..1000]
++[eva:final-states] Values at end of function test_unsigned_wrap:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ [--..--]
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++[from] Computing for function test_bounds_check
++[from] Computing for function Frama_C_interval <-test_bounds_check
++[from] Done for function Frama_C_interval
++[from] Done for function test_bounds_check
++[from] Computing for function test_int_min_neg_one
++[from] Done for function test_int_min_neg_one
++[from] Computing for function test_post_alarm
++[from] Done for function test_post_alarm
++[from] Computing for function test_signed_wrap
++[from] Done for function test_signed_wrap
++[from] Computing for function test_straddle_zero
++[from] Done for function test_straddle_zero
++[from] Computing for function test_unsigned_bounded
++[from] Computing for function Frama_C_unsigned_int_interval <-test_unsigned_bounded
++[from] Done for function Frama_C_unsigned_int_interval
++[from] Done for function test_unsigned_bounded
++[from] Computing for function test_unsigned_wrap
++[from] Done for function test_unsigned_wrap
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function Frama_C_unsigned_int_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function test_bounds_check:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_int_min_neg_one:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_post_alarm:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_signed_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_straddle_zero:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_bounded:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function test_unsigned_wrap:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_bounds_check:
++    Frama_C_entropy_source; count
++[inout] Inputs for function test_bounds_check:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_int_min_neg_one:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_int_min_neg_one:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_post_alarm:
++    Frama_C_entropy_source; a; b; r
++[inout] Inputs for function test_post_alarm:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_signed_wrap:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_signed_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_straddle_zero:
++    Frama_C_entropy_source; a; b
++[inout] Inputs for function test_straddle_zero:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_bounded:
++    Frama_C_entropy_source; a
++[inout] Inputs for function test_unsigned_bounded:
++    Frama_C_entropy_source
++[inout] Out (internal) for function test_unsigned_wrap:
++    Frama_C_entropy_source; x
++[inout] Inputs for function test_unsigned_wrap:
++    Frama_C_entropy_source
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source
++[inout] Inputs for function main:
++    Frama_C_entropy_source
+diff --git a/plugins/eva/tests/value/oracle/hierarchical_convergence.0.res.oracle b/plugins/eva/tests/value/oracle/hierarchical_convergence.0.res.oracle
+index 7d8071f9..141e4813 100644
+--- a/plugins/eva/tests/value/oracle/hierarchical_convergence.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/hierarchical_convergence.0.res.oracle
+@@ -32,7 +32,7 @@
+ [eva] ====== VALUES COMPUTED ======
+ [eva:final-states] Values at end of function f:
+   i ∈ [100..2147483647]
+-  j ∈ [0..2147483647]
++  j ∈ [0..21474836]
+   __retres ∈ [0..2147483647]
+ [eva:final-states] Values at end of function main:
+   
+diff --git a/plugins/eva/tests/value/oracle/modulo.0.res.oracle b/plugins/eva/tests/value/oracle/modulo.0.res.oracle
+index 9fbf5f9e..6603a57a 100644
+--- a/plugins/eva/tests/value/oracle/modulo.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/modulo.0.res.oracle
+@@ -64,8 +64,6 @@
+   Called from modulo.i:214:3-10.
+ [eva:alarm] modulo.i:9: Warning: signed overflow. assert -2147483648 ≤ 4 * i;
+ [eva:alarm] modulo.i:9: Warning: signed overflow. assert 4 * i ≤ 2147483647;
+-[eva:alarm] modulo.i:10: Warning: signed overflow. assert -2147483648 ≤ 4 * i;
+-[eva:alarm] modulo.i:10: Warning: signed overflow. assert 4 * i ≤ 2147483647;
+ [eva:alarm] modulo.i:11: Warning: assertion got status unknown.
+ [eva:alarm] modulo.i:13: Warning: assertion got status unknown.
+ [eva:alarm] modulo.i:27: Warning: division by zero. assert G ≢ 0;
+@@ -148,7 +146,6 @@
+ [eva:progress] Recording results for main
+ [eva:progress] Done for function main
+ [eva] modulo.i:201: assertion 'Eva,signed_overflow' got final status invalid.
+-[scope:rm_asserts] removing 2 assertion(s)
+ [eva] ====== VALUES COMPUTED ======
+ [eva:final-states] Values at end of function address_modulo:
+   ptr ∈ {{ &A ; &B }}
+diff --git a/plugins/eva/tests/value/oracle/overflow.0.res.oracle b/plugins/eva/tests/value/oracle/overflow.0.res.oracle
+index 04c7d76f..50031b60 100644
+--- a/plugins/eva/tests/value/oracle/overflow.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/overflow.0.res.oracle
+@@ -6,10 +6,6 @@
+   
+ [eva:alarm] overflow.i:20: Warning: 
+   signed overflow. assert 60000 * y ≤ 2147483647;
+-[eva:alarm] overflow.i:21: Warning: 
+-  signed overflow. assert (int)(y * 1000) * 1000 ≤ 2147483647;
+-[eva:alarm] overflow.i:22: Warning: 
+-  signed overflow. assert -2147483648 ≤ (int)(-y) * 10000000;
+ [eva:alarm] overflow.i:31: Warning: signed overflow. assert -c ≤ 2147483647;
+ [eva:progress] Recording results for main
+ [eva:progress] Done for function main
+@@ -23,7 +19,7 @@
+   maxjs ∈ {2147483647}
+   i1 ∈ {0}
+   j1 ∈ {0}
+-  y ∈ {1; 100000}
++  y ∈ {1}
+   x ∈ {0}
+   z ∈ {1000000}
+   t ∈ {-10000000}
+-- 
+2.47.3
+

@@ -4,7 +4,7 @@
 - **Plans Index:** [`./README.md`](./README.md)
 - **Paper Assessment Context:** [`./papers-assessed.md`](./papers-assessed.md#7-simplythebest-a-fistful-of-abstract-values)
 - **Upstream Contribution Workflow:** [`../../skills/upstream-bug-report/SKILL.md`](../../skills/upstream-bug-report/SKILL.md)
-- **Status:** Proposal (not started)
+- **Status:** Stopped at Step 0 Gate (2026-11-30) — Track A: **STOP** (0 real Eva `Unknown` alarms discharged across 9 OSCS targets), Track B: **STOP** (`0.00%` complete-edge wall time; `0.01%`–`0.71%` total subdivide wall time across 6 OSCS targets). Full measurements in [`../runs/2026-11-30-upstream-eva-precision-audit-step0.md`](../runs/2026-11-30-upstream-eva-precision-audit-step0.md).
 - **Date:** 2026-11-30
 
 ---

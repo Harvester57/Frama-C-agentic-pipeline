@@ -78,6 +78,14 @@ docker run --rm -v "$PWD:/w" -w /w --entrypoint sh framac-analysis:fc34 NN-<slug
   (`34.0~beta`), and every patchable package (`51`–`62` and `64`–`87`; `63` is issue-only) flips to
   exit 0 (`RESULT: fixed`) after applying and installing its patch on `189053d4a2`. Each script's
   header records exact commands and before/after outputs.
+  88, 89, and 90 (3 reproducers from the 2026-11-30 Eva backward-transfer audit, validated on
+  `master` `382121def1` and `34.0~beta` `framac-analysis:latest`) are POSIX `sh` scripts with LF
+  endings. 88 runs `frama-c -eva` on `88-eva-backward-shiftlt.c` (exits 1 with `0 valid, 5 unknown`
+  before fix; exits 0 with `5 valid, 0 unknown` after). 89 compiles and loads
+  `89-kernel-ival-backward-mult-neg-bound.ml` via `ocamlfind ocamlopt` + `frama-c -load-module`
+  (exits 1 with 2 failing soundness cases before fix; exits 0 after). 90 runs `frama-c -eva` on
+  `90-eva-backward-mult.c` (exits 1 with `0 valid, 4 unknown` before fix; exits 0 with
+  `4 valid, 0 unknown` after installing `89 + 90`).
 - Patched images `framac-master-audit:3dff90f-p28` to `-p31` held `master` with one patch each
   (the "after" runs of 28 to 31). In the master image, install a rebuilt tree with
   `dune install --release --prefix /home/opam/.opam/5.5` (plain `dune install` fails with

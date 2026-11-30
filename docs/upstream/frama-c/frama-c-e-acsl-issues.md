@@ -39,7 +39,9 @@ patches together.
 > **2026-11-23 update:** Subsequent packages 28–50 (and 37 new packages 51–87 vetted and validated
 > from the 2026-11-18 Frama-C hunt — including E-ACSL packages 52, 53, 54 and Kernel float-printing
 > package 51 affecting `e-acsl-gcc`) are tracked in [`./README.md`](./README.md) and
-> [`./frama-c-hunt-2026-11-18-candidates.md`](./frama-c-hunt-2026-11-18-candidates.md).
+> [`./frama-c-hunt-2026-11-18-candidates.md`](./frama-c-hunt-2026-11-18-candidates.md). Packages
+> 88–90 (2026-11-30 Eva `backward_shiftlt`, Kernel `Ival.backward_mult_int_left` soundness fix, and
+> Eva overflow-guarded `backward_mult`) are also tracked in [`./README.md`](./README.md).
 
 ## Filing decision
 
