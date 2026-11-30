@@ -933,3 +933,162 @@ def test_curated_patterns_pass_eacsl_hygiene_invariants() -> None:
         for old_arg in re.findall(r"\\old\(([^)]*)\)", content):
             if "*" in old_arg:
                 assert "?" in old_arg, (pid, old_arg)
+
+
+@pytest.mark.unit
+def test_default_references_dir_falls_back_when_host_path_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FRAMAC_REFERENCES_HOST", str(tmp_path / "does_not_exist_in_container"))
+    resolved = spec_kb.default_references_dir()
+    assert resolved == ROOT / "docs" / "references"
+
+
+@pytest.mark.unit
+def test_load_kb_does_not_cache_empty_seed_when_references_missing(tmp_path: Path) -> None:
+    overlay = tmp_path / "workspace"
+    kb_dir = spec_kb.kb_dir_of(overlay)
+    kb_dir.mkdir(parents=True)
+    # Missing references must not poison seed.json with an empty items list.
+    empty_kb = spec_kb.load_kb(overlay, references_dir=tmp_path / "missing_refs")
+    assert empty_kb["items"] == []
+    assert not (kb_dir / "seed.json").exists()
+    # Subsequent call with valid references builds and caches the full seed KB.
+    refs = _fake_references(tmp_path)
+    kb = spec_kb.load_kb(overlay, references_dir=refs)
+    assert len(kb["items"]) == 2
+    persisted = json.loads((kb_dir / "seed.json").read_text(encoding="utf-8"))
+    assert len(persisted["items"]) == 2
+
+
+@pytest.mark.unit
+def test_mine_run_defers_unpromoted_scratch_patch_until_artifacts_exist(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    agent = run_dir / "agents" / "prove-foo"
+    (agent / "scratch" / "candidates" / "c1").mkdir(parents=True)
+    (agent / "scratch" / "candidates" / "c1" / "wp_foo.json").write_text(
+        json.dumps(
+            {
+                "status": "unproven_goals_remain",
+                "function": "foo",
+                "unproven_goals": [{"kind": "mem_access", "annotation": r"\valid(p)", "line": 3}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (agent / "scratch" / "result.json").write_text(json.dumps({"status": "all_proven"}), encoding="utf-8")
+    patch_body = "--- a/m.c\n+++ b/m.c\n@@ -1,1 +1,2 @@\n+//@ requires \\valid(p);\n"
+    (agent / "scratch" / "foo.patch").write_text(patch_body, encoding="utf-8")
+
+    out_kb = run_dir / "workspace" / "reports" / "kb" / "evolved.json"
+    # Before merge-pending promotes scratch/foo.patch -> artifacts/foo.patch, do not mark agent mined.
+    evolved_before = spec_kb.mine_run(run_dir, out_kb, finished_only=True)
+    assert evolved_before["items"] == []
+    assert "prove-foo" not in evolved_before["mined_agents"]
+
+    # After merge-pending promotes the patch into artifacts/, mining picks it up and marks agent mined.
+    (agent / "artifacts").mkdir(parents=True)
+    (agent / "artifacts" / "foo.patch").write_text(patch_body, encoding="utf-8")
+    evolved_after = spec_kb.mine_run(run_dir, out_kb, finished_only=True)
+    assert "prove-foo" in evolved_after["mined_agents"]
+    assert len(evolved_after["items"]) == 1
+    assert evolved_after["items"][0]["helpful"] == 1
+
+
+@pytest.mark.unit
+def test_strict_retrieval_excludes_helpful_zero_and_mismatched_hints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overlay = tmp_path / "workspace"
+    kb_dir = spec_kb.kb_dir_of(overlay)
+    kb_dir.mkdir(parents=True)
+    refs = _fake_references(tmp_path)
+    evolved = {
+        "schema": spec_kb.KB_SCHEMA,
+        "kind": "evolved",
+        "items": [
+            {
+                "id": "err:loop_invariant:loop_invariant_bound_preserved",
+                "kind": "repair",
+                "error": "loop_invariant:loop_invariant_bound_preserved",
+                "fix": "/*@ loop invariant 0 <= i <= n; */",
+                "source": "prover-1",
+                "helpful": 1,
+                "harmful": 1,
+                "neutral": 0,
+                "keywords": sorted(spec_kb._keywords("loop_invariant:loop_invariant_bound_preserved loop invariant")),
+            },
+            {
+                "id": "err:mem_access:valid_p",
+                "kind": "repair",
+                "error": "mem_access:\\valid(p)",
+                "fix": "//@ requires \\valid(p);",
+                "source": "prover-stalled",
+                "helpful": 0,
+                "harmful": 1,
+                "neutral": 0,
+                "keywords": sorted(spec_kb._keywords("mem_access:\\valid(p) \\valid")),
+            },
+            {
+                "id": "err:assigns clause:assigns_buf",
+                "kind": "repair",
+                "error": "assigns clause:assigns *buf;",
+                "fix": "//@ assigns *buf;",
+                "source": "prover-2",
+                "helpful": 2,
+                "harmful": 0,
+                "neutral": 0,
+                "keywords": sorted(spec_kb._keywords("assigns clause:assigns *buf; buf")),
+            },
+        ],
+    }
+    (kb_dir / "evolved.json").write_text(json.dumps(evolved), encoding="utf-8")
+
+    monkeypatch.delenv("FRAMAC_SPEC_KB_STRICT", raising=False)
+    assert spec_kb.strict_retrieval_enabled() is True
+    # load_kb drops helpful==0 by default (strict on) but keeps helpful==1, harmful==1 and helpful==2.
+    loaded_ids = {it["id"] for it in spec_kb.load_kb(overlay, references_dir=refs)["items"]}
+    assert "err:mem_access:valid_p" not in loaded_ids
+    assert "err:loop_invariant:loop_invariant_bound_preserved" in loaded_ids
+    assert "err:assigns clause:assigns_buf" in loaded_ids
+
+    # Exact match with helpful==1, harmful==1 is kept.
+    ok_res = {
+        "function": "f",
+        "unproven_goals": [
+            {"kind": "loop_invariant", "annotation": "typed_f_loop_invariant_bound_preserved", "line": 4}
+        ],
+    }
+    hints_ok = spec_kb.repair_hints_for_goals(ok_res, kb_dir)
+    assert len(hints_ok) == 1 and "0 <= i <= n" in hints_ok[0]
+
+    # helpful==0 item is excluded even on exact signature match.
+    h0_res = {
+        "function": "f",
+        "unproven_goals": [{"kind": "mem_access", "annotation": "\\valid(p)", "line": 5}],
+    }
+    assert spec_kb.repair_hints_for_goals(h0_res, kb_dir) == []
+
+    # Opposite loop sub-kind (established vs preserved) is rejected.
+    opp_res = {
+        "function": "f",
+        "unproven_goals": [
+            {"kind": "loop_invariant", "annotation": "typed_f_loop_invariant_bound_established", "line": 4}
+        ],
+    }
+    assert spec_kb.repair_hints_for_goals(opp_res, kb_dir) == []
+
+    # Cross-kind match (termination clause sharing keyword with assigns/loop) and 1-keyword kind-only match are rejected.
+    cross_res = {
+        "function": "f",
+        "unproven_goals": [
+            {"kind": "termination clause", "annotation": "\\true", "line": 2},
+            {"kind": "assigns clause", "annotation": "assigns *other;", "line": 3},
+        ],
+    }
+    assert spec_kb.repair_hints_for_goals(cross_res, kb_dir) == []
+
+    # With FRAMAC_SPEC_KB_STRICT=off (default), legacy behavior still returns helpful==0 and kind-only matches.
+    monkeypatch.setenv("FRAMAC_SPEC_KB_STRICT", "off")
+    assert len(spec_kb.repair_hints_for_goals(h0_res, kb_dir)) == 1
+    assert len(spec_kb.repair_hints_for_goals(cross_res, kb_dir)) >= 1

@@ -1616,6 +1616,295 @@ def rewrite_forward_tag_declarations(c_text: str) -> tuple[str, dict[str, Any]]:
     return f"{decls} {c_text}", info
 
 
+_GHOST_COMMENT_RE = re.compile(r"/\*@\s*ghost\b(?P<block>.*?)\*/|//@\s*ghost\b(?P<line>[^\n]*)", re.DOTALL)
+_GHOST_PARAM_COMMENT_RE = re.compile(r"/\*@\s*ghost\s*\((?P<params>[^)]*)\)\s*\*/", re.DOTALL)
+_GHOST_MTRACK_PREFIXES = (
+    "__e_acsl_store_block(",
+    "__e_acsl_store_block_duplicate(",
+    "__e_acsl_delete_block(",
+    "__e_acsl_full_init(",
+    "__e_acsl_initialize(",
+    "__e_acsl_mark_readonly(",
+)
+_GHOST_MTRACK_CALL_RE = re.compile(
+    r"^__e_acsl_(?:store_block|store_block_duplicate|delete_block|full_init|initialize|mark_readonly)\("
+    r"\(void \*\)\s*"
+    r"(?:\(\s*(?:&\s*)?(?P<paren_name>[A-Za-z_]\w*)(?:[.\[]|->|\s*\))|(?P<bare_name>[A-Za-z_]\w*)(?:[.\[]|->|\s*[),]))"
+)
+_GHOST_STMT_KEYWORDS = frozenset(
+    {
+        "if",
+        "else",
+        "while",
+        "for",
+        "switch",
+        "return",
+        "goto",
+        "break",
+        "continue",
+        "do",
+        "case",
+        "default",
+        "typedef",
+    }
+)
+_GHOST_NON_VAR_KEYWORDS = (
+    _GHOST_STMT_KEYWORDS | _HEADER_NON_NAMES | frozenset({"auto", "register", "ghost", "_Alignof"})
+)
+_GHOST_PREFIX_VALID_RE = re.compile(r"^[A-Za-z0-9_\s*]+$")
+_GHOST_DECL_SPLIT_RE = re.compile(r"^(?P<prefix>.*?(?:\s|\*))(?P<name>[A-Za-z_]\w*)$")
+_TRAILING_ATTR_RE = re.compile(r"\s*__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)\s*$")
+
+
+def _split_ghost_statements(text: str) -> list[str]:
+    """Split a C/ghost block into statements on top-level `;` and non-initializer `{`/`}`."""
+    stmts: list[str] = []
+    paren = bracket = init_brace = 0
+    quote = ""
+    seen_eq = False
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "=" and paren == 0 and bracket == 0 and init_brace == 0:
+            seen_eq = True
+        elif ch == "{":
+            if paren == 0 and bracket == 0 and (init_brace > 0 or seen_eq):
+                init_brace += 1
+            elif paren == 0 and bracket == 0:
+                stmts.append(text[start:i])
+                start = i + 1
+                seen_eq = False
+        elif ch == "}":
+            if init_brace > 0:
+                init_brace -= 1
+            elif paren == 0 and bracket == 0:
+                stmts.append(text[start:i])
+                start = i + 1
+                seen_eq = False
+        elif ch == ";" and paren == 0 and bracket == 0 and init_brace == 0:
+            stmts.append(text[start:i])
+            start = i + 1
+            seen_eq = False
+        i += 1
+    if start < n:
+        stmts.append(text[start:])
+    return stmts
+
+
+def _before_top_level_eq(text: str) -> str:
+    """Return the portion of `text` before the first top-level assignment `=`."""
+    depth = 0
+    quote = ""
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "=" and depth == 0:
+            prev = text[i - 1] if i > 0 else ""
+            nxt = text[i + 1] if i + 1 < n else ""
+            if prev not in ("=", "!", "<", ">") and nxt != "=":
+                return text[:i]
+        i += 1
+    return text
+
+
+def _strip_trailing_arrays_and_attrs(lhs: str) -> str:
+    """Strip trailing `__attribute__((...))` and array dimensions `[...]` from a declarator."""
+    s = lhs.strip()
+    while s:
+        s_no_attr = _TRAILING_ATTR_RE.sub("", s).strip()
+        if s_no_attr != s:
+            s = s_no_attr
+            continue
+        if s.endswith("]"):
+            depth = 0
+            cut = -1
+            for idx in range(len(s) - 1, -1, -1):
+                if s[idx] == "]":
+                    depth += 1
+                elif s[idx] == "[":
+                    depth -= 1
+                    if depth == 0:
+                        cut = idx
+                        break
+            if cut >= 0:
+                s = s[:cut].strip()
+                continue
+        break
+    return s
+
+
+def _decl_names_from_statement(stmt: str) -> list[str]:
+    """Extract variable names declared by a C/ghost declaration statement, or [] if not a declaration."""
+    s = stmt.strip()
+    if not s:
+        return []
+    cuts = _top_level_commas(s)
+    parts = [s[a + 1 : b] for a, b in zip([-1, *cuts], [*cuts, len(s)], strict=True)]
+    first_lhs = _before_top_level_eq(parts[0]).strip()
+    if not first_lhs or not (first_lhs[0].isalpha() or first_lhs[0] == "_"):
+        return []
+    first_word = re.match(r"[A-Za-z_]\w*", first_lhs)
+    if not first_word or first_word.group(0) in _GHOST_STMT_KEYWORDS:
+        return []
+    fn_ptr = _FN_PTR_DECLARATOR_RE.search(first_lhs)
+    names: list[str] = []
+    if fn_ptr:
+        prefix = _TRAILING_ATTR_RE.sub("", first_lhs[: fn_ptr.start()]).strip()
+        name = fn_ptr.group(1)
+        if prefix and _GHOST_PREFIX_VALID_RE.match(prefix) and name not in _GHOST_NON_VAR_KEYWORDS:
+            names.append(name)
+    else:
+        head = _strip_trailing_arrays_and_attrs(first_lhs)
+        m = _GHOST_DECL_SPLIT_RE.match(head)
+        if m:
+            prefix = re.sub(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)", " ", m.group("prefix")).strip()
+            name = m.group("name")
+            if (
+                prefix
+                and _GHOST_PREFIX_VALID_RE.match(prefix)
+                and re.search(r"[A-Za-z_]\w*", prefix)
+                and name not in _GHOST_NON_VAR_KEYWORDS
+            ):
+                names.append(name)
+    if not names:
+        return []
+    for part in parts[1:]:
+        lhs = _strip_trailing_arrays_and_attrs(_before_top_level_eq(part))
+        lhs = re.sub(r"^(?:\*|\b(?:const|volatile|restrict|__restrict)\b|\s)+", "", lhs).strip()
+        if re.fullmatch(r"[A-Za-z_]\w*", lhs) and lhs not in _GHOST_NON_VAR_KEYWORDS:
+            names.append(lhs)
+    return names
+
+
+def strip_untranslated_ghost_mtracking(c_text: str) -> tuple[str, int]:
+    """
+    Work around an E-ACSL bug under `-e-acsl-functions <fn>` + `-e-acsl-full-mtracking`: for other,
+    non-instrumented functions in the same translation unit, E-ACSL leaves `/*@ ghost ... */` local
+    declarations as comments (untranslated) while full memory tracking still emits runtime calls
+    (`__e_acsl_store_block`, `__e_acsl_store_block_duplicate`, `__e_acsl_full_init`,
+    `__e_acsl_initialize`, `__e_acsl_delete_block`, `__e_acsl_mark_readonly`) taking the address of
+    those undeclared ghost variables, causing clang to fail with `use of undeclared identifier`.
+
+    For each function definition whose body or header contains untranslated `/*@ ghost ... */` (or
+    `//@ ghost ...`) variable declarations that are not also declared as real C formals or locals in
+    that function, neutralize E-ACSL memory-tracking statements referencing those ghost variables in
+    place (`/* ghost: <stmt> */ (void)0;`), preserving exact line numbers and leaving real C
+    variables and instrumented functions untouched. Returns `(new_text, count)`.
+    """
+    if "ghost" not in c_text or "__e_acsl_" not in c_text:
+        return c_text, 0
+    lines = c_text.split("\n")
+    n_lines = len(lines)
+    out: list[str] = []
+    count = 0
+    i = 0
+    header_lines: list[str] | None = None
+    while i < n_lines:
+        line = lines[i]
+        if header_lines is not None:
+            if line.rstrip() == "{":
+                end = i + 1
+                while end < n_lines and not lines[end].startswith("}"):
+                    end += 1
+                header_text = " ".join(header_lines)
+                body_lines = lines[i + 1 : end]
+                body_text = "\n".join(body_lines)
+                ghost_vars: set[str] = set()
+                if "ghost" in header_text:
+                    for pm in _GHOST_PARAM_COMMENT_RE.finditer(header_text):
+                        for param in _split_top_level(pm.group("params")):
+                            ghost_vars.update(_decl_names_from_statement(param))
+                if "ghost" in body_text:
+                    for gm in _GHOST_COMMENT_RE.finditer(body_text):
+                        ghost_body = gm.group("block") if gm.group("block") is not None else (gm.group("line") or "")
+                        for stmt in _split_ghost_statements(ghost_body):
+                            ghost_vars.update(_decl_names_from_statement(stmt))
+                undeclared_ghosts: set[str] = set()
+                if ghost_vars:
+                    real_decls = set(definition_formals(_C_COMMENT_OR_LITERAL_RE.sub(" ", header_text)))
+                    code_only = _C_COMMENT_OR_LITERAL_RE.sub(" ", body_text)
+                    for stmt in _split_ghost_statements(code_only):
+                        real_decls.update(_decl_names_from_statement(stmt))
+                    undeclared_ghosts = ghost_vars - real_decls
+                out.append(line)
+                if not undeclared_ghosts:
+                    out.extend(body_lines)
+                else:
+                    j = i + 1
+                    while j < end:
+                        cur = lines[j]
+                        stripped = cur.lstrip()
+                        if stripped.startswith(_GHOST_MTRACK_PREFIXES):
+                            chunk = [cur]
+                            while not chunk[-1].rstrip().endswith(");") and j + len(chunk) < end and len(chunk) < 8:
+                                chunk.append(lines[j + len(chunk)])
+                            joined = "".join(part.strip() for part in chunk)
+                            cm = _GHOST_MTRACK_CALL_RE.match(joined)
+                            target_var = (cm.group("paren_name") or cm.group("bare_name")) if cm else None
+                            if target_var in undeclared_ghosts:
+                                indent = cur[: len(cur) - len(stripped)]
+                                if len(chunk) == 1:
+                                    out.append(f"{indent}/* ghost: {stripped} */ (void)0;")
+                                else:
+                                    out.append(f"{indent}/* ghost: {stripped}")
+                                    out.extend(chunk[1:-1])
+                                    out.append(f"{chunk[-1]} */ (void)0;")
+                                count += 1
+                                j += len(chunk)
+                                continue
+                        out.append(cur)
+                        j += 1
+                if end < n_lines:
+                    out.append(lines[end])
+                header_lines = None
+                i = end + 1
+                continue
+            if line[:1].isspace() and not line.rstrip().endswith(";"):
+                header_lines.append(line)
+                out.append(line)
+                i += 1
+                continue
+            header_lines = None
+        if _DEF_HEADER_START_RE.match(line) and not line.rstrip().endswith(";"):
+            header_lines = [line]
+        out.append(line)
+        i += 1
+    if not count:
+        return c_text, 0
+    return "\n".join(out), count
+
+
 _STRTO_CALL_RE = re.compile(r"\b(?:strto\w*|wcsto\w*)\s*\(")
 _SOUND_VERDICT_RESET_RE = re.compile(r"\b__e_acsl_sound_verdict\s*=\s*0\s*;")
 _FUZZER_TEST_ONE_INPUT_DEF_RE = re.compile(

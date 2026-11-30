@@ -463,5 +463,9 @@ def cmd_merge_pending(module: str | None = None, force: bool = False) -> dict:
                 _apply_merge_result(state, entries, results[mod], out)
             out["sync"] = _sync(state, Ctx())
             save_schedule(state)
+        try:
+            out["spec_kb"] = DEPS.mine_kb(Path.cwd())
+        except Exception as exc:  # advisory: mining never blocks merge-pending
+            out.setdefault("errors", []).append(f"spec_kb mine: {type(exc).__name__}: {exc}")
     _run_rechecks(module, out)
     return out

@@ -570,7 +570,7 @@ $envArgs = @(
 # Keep this list identical to framac-docker.sh (tests/test_remediation_p2_container.py).
 foreach ($knob in @("FRAMAC_CACHE", "FRAMAC_CACHE_MAX", "FRAMAC_MAX_AGENTS", "FRAMAC_LOCK_TIMEOUT",
                     "FRAMAC_LOCK_STALE", "FRAMAC_WP_WALL_TIMEOUT", "FRAMAC_PARENT_WP_WALL_TIMEOUT", "FRAMAC_WP_OUT_DIR_LOCK_STALE", "FRAMAC_PROVER_WALL_BUDGET_S",
-                    "FRAMAC_RESOURCES_VERBOSE")) {
+                    "FRAMAC_SPEC_KB_STRICT", "FRAMAC_RESOURCES_VERBOSE")) {
     $knobValue = [Environment]::GetEnvironmentVariable($knob)
     if ($knobValue) { $envArgs += @("-e", "$knob=$knobValue") }
 }

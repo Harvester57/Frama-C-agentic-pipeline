@@ -12,10 +12,11 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -280,7 +281,29 @@ def _sources_hold_eva_taint(sources: list[str]) -> bool:
     return False
 
 
-def _prove_then_collect_models(call_args: dict[str, Any]) -> dict:
+def _resolve_run_wp_fn(
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
+) -> Callable[..., dict[str, Any]]:
+    """Return the recursive `run_wp_on_function` callable, respecting facade monkeypatches."""
+    if run_wp_fn is not None:
+        return run_wp_fn
+    resolved = _resolve_facade_attr("run_wp_on_function", None)
+    if callable(resolved):
+        return resolved
+    main_mod = sys.modules.get("__main__")
+    main_fn = getattr(main_mod, "run_wp_on_function", None) if main_mod is not None else None
+    if callable(main_fn):
+        return main_fn
+    import run_wp_function
+
+    return run_wp_function.run_wp_on_function
+
+
+def _prove_then_collect_models(
+    call_args: dict[str, Any],
+    *,
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict:
     """--counter-examples: prove without -wp-counter-examples, then take models for the goals still failing.
 
     Frama-C 34 WP builds weaker goals under -wp-counter-examples (the model probes keep memory variables
@@ -291,9 +314,9 @@ def _prove_then_collect_models(call_args: dict[str, Any]) -> dict:
     and only contributes `counter_example_goals` for goals the proof pass also failed. Its models are hints
     for the crash verifiers, not proofs that a clause is false.
     """
-    run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
-    res = run_wp_fn(**{**call_args, "counter_examples": False})
-    return collect_counter_example_models(res, call_args)
+    resolved_run_wp_fn = _resolve_run_wp_fn(run_wp_fn)
+    res = resolved_run_wp_fn(**{**call_args, "counter_examples": False})
+    return collect_counter_example_models(res, call_args, run_wp_fn=resolved_run_wp_fn)
 
 
 def needs_model_pass(res: dict) -> bool:
@@ -301,7 +324,12 @@ def needs_model_pass(res: dict) -> bool:
     return res.get("status") == "unproven_goals_remain" and bool(res.get("unproven_goals"))
 
 
-def collect_counter_example_models(res: dict, call_args: dict[str, Any]) -> dict:
+def collect_counter_example_models(
+    res: dict,
+    call_args: dict[str, Any],
+    *,
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict:
     """The -wp-counter-examples pass for the verdict `res` of a proof run with `call_args`.
 
     It never changes the verdict. It is skipped when no goal failed, and when the verdict pass found the
@@ -337,8 +365,8 @@ def collect_counter_example_models(res: dict, call_args: dict[str, Any]) -> dict
     model_suffix = f"{base_suffix}{_MODEL_PASS_SUFFIX}"
     model_res: dict[str, object]
     try:
-        run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
-        model_res = run_wp_fn(
+        resolved_run_wp_fn = _resolve_run_wp_fn(run_wp_fn)
+        model_res = resolved_run_wp_fn(
             **{
                 **call_args,
                 "counter_examples": True,
@@ -747,6 +775,7 @@ def _maybe_retry_bitwise(
     soundness: dict[str, Any],
     model_parts: set[str],
     combined_log: str,
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict | None:
     """Automatic bitwise/shift solver retry with Typed+ref+int and extended timeout."""
     if not (
@@ -759,9 +788,9 @@ def _maybe_retry_bitwise(
         return None
     retry_model = "Typed+ref+int"
     retry_timeout = max(call_args["timeout"], 30)
-    run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
+    resolved_run_wp_fn = _resolve_run_wp_fn(run_wp_fn)
     try:
-        retry_res = run_wp_fn(
+        retry_res = resolved_run_wp_fn(
             c_file=call_args["c_file"],
             fn_name=call_args["fn_name"],
             out_dir=call_args["out_dir"],
@@ -824,6 +853,7 @@ def _maybe_retry_tail(
     vc_total: int,
     vc_timeouts: int,
     combined_log: str,
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict | None:
     """Automatic focused tail retry when >=90% of VCs (or >=75% of properties) are proven and a few VCs timed out."""
     if not (
@@ -854,9 +884,9 @@ def _maybe_retry_tail(
     tail_steps = max(wp_steps * 2, 50000) if wp_steps > 0 else 0
     if not (tail_timeout > timeout or tail_steps > wp_steps):
         return None
-    run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
+    resolved_run_wp_fn = _resolve_run_wp_fn(run_wp_fn)
     try:
-        tail_res = run_wp_fn(
+        tail_res = resolved_run_wp_fn(
             c_file=call_args["c_file"],
             fn_name=call_args["fn_name"],
             out_dir=call_args["out_dir"],
@@ -920,6 +950,7 @@ def _maybe_run_cast_probe(
     soundness: dict[str, Any],
     model_parts: set[str],
     unproven_goals: list[dict],
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> None:
     """Diagnostic-only Typed+cast probe to distinguish cast memory-model limits from weak contracts."""
     if not (
@@ -932,9 +963,9 @@ def _maybe_run_cast_probe(
         and any(_is_pointer_cast_goal(g) for g in unproven_goals)
     ):
         return
-    run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
+    resolved_run_wp_fn = _resolve_run_wp_fn(run_wp_fn)
     try:
-        probe: dict = run_wp_fn(
+        probe: dict = resolved_run_wp_fn(
             c_file=call_args["c_file"],
             fn_name=call_args["fn_name"],
             out_dir=call_args["out_dir"],
@@ -992,6 +1023,7 @@ def _maybe_retry_bytes(
     model_parts: set[str],
     unproven_goals: list[dict],
     combined_log: str,
+    run_wp_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict | None:
     """Automatic Bytes-model retry when Typed hits union/cast/mem-builtin barriers."""
     bytes_trigger = (
@@ -1005,9 +1037,9 @@ def _maybe_retry_bytes(
     )
     if not bytes_trigger:
         return None
-    run_wp_fn = _resolve_facade_attr("run_wp_on_function", None)
+    resolved_run_wp_fn = _resolve_run_wp_fn(run_wp_fn)
     try:
-        bytes_res: dict = run_wp_fn(
+        bytes_res: dict = resolved_run_wp_fn(
             c_file=call_args["c_file"],
             fn_name=call_args["fn_name"],
             out_dir=call_args["out_dir"],

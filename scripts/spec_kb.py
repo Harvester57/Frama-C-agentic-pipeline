@@ -50,6 +50,27 @@ MAX_CURATED_ITEMS = 2
 MAX_CURATED_CHARS = 900
 TOP_L_EVOLVED = 50
 MAX_REPAIR_HINTS = 3
+STRICT_ENV = "FRAMAC_SPEC_KB_STRICT"
+
+
+def strict_retrieval_enabled() -> bool:
+    """True when FRAMAC_SPEC_KB_STRICT is enabled (default on; set =off for A/B rollback)."""
+    return os.environ.get(STRICT_ENV, "on").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _loop_subkind(text: str) -> str | None:
+    low = text.lower()
+    if "established" in low:
+        return "established"
+    if "preserved" in low:
+        return "preserved"
+    return None
+
+
+def _evolved_item_kind(item: dict[str, Any]) -> str:
+    err = str(item.get("error") or "")
+    return err.split(":", 1)[0] if ":" in err else ""
+
 
 OBSTRUCTIONS_FILE = "obstructions.json"
 OBSTRUCTION_SCHEMA = 1
@@ -479,7 +500,7 @@ def curated_patterns_for(record: dict[str, Any] | None, max_items: int = MAX_CUR
 
 def default_references_dir() -> Path:
     env = os.environ.get("FRAMAC_REFERENCES_HOST")
-    if env:
+    if env and (Path(env) / "INDEX.md").is_file():
         return Path(env)
     return Path(__file__).resolve().parent.parent / "docs" / "references"
 
@@ -495,13 +516,17 @@ def load_kb(overlay: Path, references_dir: Path | None = None) -> dict:
     if not seed_path.is_file():
         try:
             seed = build_seed_kb(references_dir or default_references_dir())
-            atomic_write_json(seed_path, seed)
+            if seed.get("items"):
+                atomic_write_json(seed_path, seed)
         except OSError:
             seed = {"items": []}
     else:
         seed = load_json_optional(seed_path, {})
     evolved = load_json_optional(kb_dir / "evolved.json", {})
-    items = list(seed.get("items") or []) + list(evolved.get("items") or [])
+    ev_items = list(evolved.get("items") or [])
+    if strict_retrieval_enabled():
+        ev_items = [it for it in ev_items if not isinstance(it, dict) or int(it.get("helpful") or 0) > 0]
+    items = list(seed.get("items") or []) + ev_items
     return {"schema": KB_SCHEMA, "items": items}
 
 
@@ -600,6 +625,11 @@ def mine_run(
                 continue
             if finished_only and not (agent / "scratch" / "result.json").is_file():
                 continue
+            arts = agent / "artifacts"
+            art_patches = sorted(arts.glob("*.patch")) if arts.is_dir() else []
+            if finished_only and not art_patches and any((agent / "scratch").glob("*.patch")):
+                # Deferred merge: wait until merge-pending promotes scratch/*.patch into artifacts/.
+                continue
             mined.add(agent.name)
             result = load_json_optional(agent / "scratch" / "result.json", {})
             status = str(result.get("status") or "")
@@ -613,13 +643,11 @@ def mine_run(
                         if isinstance(g, dict):
                             errors.add(error_signature(g, fn))
             fixes: list[str] = []
-            arts = agent / "artifacts"
-            if arts.is_dir():
-                for patch in sorted(arts.glob("*.patch")):
-                    try:
-                        fixes.extend(_added_acsl_lines(patch.read_text(encoding="utf-8", errors="replace")))
-                    except OSError:
-                        continue
+            for patch in art_patches:
+                try:
+                    fixes.extend(_added_acsl_lines(patch.read_text(encoding="utf-8", errors="replace")))
+                except OSError:
+                    continue
             if not errors or not fixes:
                 continue
             fix_blob = " | ".join(dict.fromkeys(fixes))[:MAX_ITEM_CHARS]
@@ -944,7 +972,12 @@ def obstructions_section_for(
 def repair_hints_for_goals(res: dict, kb_dir: Path) -> list[str]:
     """Repair-pattern hints from the evolved KB for the report's failed goals."""
     evolved = load_json_optional(Path(kb_dir) / "evolved.json", {})
-    items = [it for it in evolved.get("items") or [] if it.get("kind") == "repair"]
+    strict = strict_retrieval_enabled()
+    items = [
+        it
+        for it in evolved.get("items") or []
+        if isinstance(it, dict) and it.get("kind") == "repair" and (not strict or int(it.get("helpful") or 0) > 0)
+    ]
     if not items:
         return []
     hints: list[str] = []
@@ -953,7 +986,19 @@ def repair_hints_for_goals(res: dict, kb_dir: Path) -> list[str]:
         if not isinstance(g, dict):
             continue
         sig = error_signature(g, fn)
-        matches = query_kb({"items": items}, sig + " " + str(g.get("annotation") or ""), top_g=1)
+        if strict:
+            g_kind = str(g.get("kind") or "")
+            g_sub = _loop_subkind(sig)
+            eligible = [
+                it
+                for it in items
+                if _evolved_item_kind(it) == g_kind
+                and (g_sub is None or _loop_subkind(str(it.get("error") or "")) == g_sub)
+                and (str(it.get("error") or "") == sig or g_sub is not None)
+            ]
+            matches = query_kb({"items": eligible}, sig + " " + str(g.get("annotation") or ""), top_g=1)
+        else:
+            matches = query_kb({"items": items}, sig + " " + str(g.get("annotation") or ""), top_g=1)
         for m in matches:
             fix = str(m.get("fix") or "").strip()
             if fix:

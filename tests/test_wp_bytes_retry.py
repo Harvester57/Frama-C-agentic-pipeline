@@ -8,8 +8,10 @@ under `--wp-model Bytes`, which provers found only after hours. A local, non-ali
 """
 
 import json
+import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -236,6 +238,76 @@ def test_cli_retries_only_without_an_explicit_model(tmp_path, monkeypatch, extra
     assert ("Bytes" in fake.models) is retried
     assert report["wp_model"] == ("Bytes" if retried else "Typed")
     assert report["status"] == ("all_proven" if retried else "unsound_proof")
+
+
+@pytest.mark.unit
+def test_bytes_retry_and_cast_probe_work_without_facade_in_sys_modules(tmp_path, monkeypatch) -> None:
+    """When run_wp_function.py runs as __main__, sys.modules has no 'run_wp_function' entry."""
+    monkeypatch.delitem(sys.modules, "run_wp_function", raising=False)
+    monkeypatch.delitem(sys.modules, "scripts.run_wp_function", raising=False)
+
+    bytes_dir = tmp_path / "bytes_case"
+    bytes_dir.mkdir()
+    fake_bytes = _ByModel(
+        {"Typed": (_MEMCPY_UNKNOWN, _CAST_WARNINGS), "Typed+cast": (_MEMCPY_UNKNOWN, ""), "Bytes": (_ALL_VALID, "")}
+    )
+    res = _run(bytes_dir, monkeypatch, fake_bytes)
+    assert fake_bytes.models == ["Typed", "Typed+cast", "Bytes"]
+    assert res["status"] == "all_proven" and res["wp_model"] == "Bytes"
+    assert res["bytes_retry"]["kept"] is True and res["bytes_retry"]["bytes_status"] == "all_proven"
+
+    probe_dir = tmp_path / "probe_case"
+    probe_dir.mkdir()
+    fake_probe = _ByModel({"Typed": (_MEMCPY_UNKNOWN, _CAST_WARNINGS), "Typed+cast": (_ALL_VALID, "")})
+    probe_res = _run(probe_dir, monkeypatch, fake_probe, retry_bytes=False)
+    assert fake_probe.models == ["Typed", "Typed+cast"]
+    assert probe_res["cast_model_probe"]["status"] != "probe_error"
+    assert probe_res["cast_model_probe"]["proves_all"] is True
+    assert probe_res["wp_cast_limitation"] is True
+
+
+@pytest.mark.unit
+def test_cli_as_main_module_runs_cast_probe_and_bytes_retry(tmp_path, monkeypatch) -> None:
+    """Executing scripts/run_wp_function.py as __main__ must run cast_model_probe and bytes_retry."""
+    script_path = Path(W.__file__).resolve()
+    c_file = _c_file(tmp_path)
+    out = tmp_path / "main_report.json"
+    fake = _ByModel(
+        {"Typed": (_MEMCPY_UNKNOWN, _CAST_WARNINGS), "Typed+cast": (_MEMCPY_UNKNOWN, ""), "Bytes": (_ALL_VALID, "")}
+    )
+    monkeypatch.delitem(sys.modules, "run_wp_function", raising=False)
+    monkeypatch.delitem(sys.modules, "scripts.run_wp_function", raising=False)
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(script_path),
+            "--file",
+            str(c_file),
+            "--function",
+            "f",
+            "--out-dir",
+            str(tmp_path / "wp"),
+            "--out-json",
+            str(out),
+            "--cache-dir",
+            "off",
+            "--security-props",
+            "none",
+            "--no-retry-bitwise",
+            "--no-retry-tail",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_path(str(script_path), run_name="__main__")
+    assert exc_info.value.code == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert fake.models == ["Typed", "Typed+cast", "Bytes"]
+    assert report["status"] == "all_proven"
+    assert report["wp_model"] == "Bytes"
+    assert report["bytes_retry"]["kept"] is True
+    assert report["bytes_retry"]["bytes_status"] == "all_proven"
 
 
 # ---------------------------------------------------------------------------

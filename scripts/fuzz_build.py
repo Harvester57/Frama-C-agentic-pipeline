@@ -79,6 +79,7 @@ from eacsl_toolchain import (
     select_eacsl_binary,
     skip_va_list_initialized_checks,
     slice_has_pthread,
+    strip_untranslated_ghost_mtracking,
     uses_full_mtracking,
 )
 from failure_identity import SECURITY_META_SUFFIX, is_harness_fuzz_function, meta_sidecar_path
@@ -1511,6 +1512,15 @@ def _compile_eacsl_binary_uncached(
                 log_parts.append(
                     f"Fixed {n_readonly} E-ACSL readonly mark(s) for scalar const globals "
                     "(the printer passed the value instead of its address).\n"
+                )
+
+            c_text, n_ghost_mtrack = strip_untranslated_ghost_mtracking(c_text)
+            if n_ghost_mtrack:
+                c_modified = True
+                result["ghost_mtracking_stripped"] = n_ghost_mtrack
+                log_parts.append(
+                    f"Stripped {n_ghost_mtrack} E-ACSL memory-tracking call(s) referencing untranslated "
+                    "ghost variable(s) in non-instrumented function(s).\n"
                 )
 
             # Without this, a literal the linker tail-merged into a longer one (`","` in `" ,"`) splits

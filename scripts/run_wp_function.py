@@ -995,7 +995,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
     warn_signed_downcast: bool = call_args["warn_signed_downcast"]
 
     if counter_examples and not artifact_suffix.endswith(_MODEL_PASS_SUFFIX):
-        return _prove_then_collect_models(call_args)
+        return _prove_then_collect_models(call_args, run_wp_fn=run_wp_on_function)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     par = resolve_wp_par(call_args["wp_par"])
@@ -1247,6 +1247,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
         soundness=soundness,
         model_parts=model_parts,
         combined_log=combined_log,
+        run_wp_fn=run_wp_on_function,
     )
     if bitwise_res is not None:
         return bitwise_res
@@ -1263,6 +1264,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
         vc_total=vc_total,
         vc_timeouts=vc_timeouts,
         combined_log=combined_log,
+        run_wp_fn=run_wp_on_function,
     )
     if tail_res is not None:
         return tail_res
@@ -1369,6 +1371,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
         soundness=soundness,
         model_parts=model_parts,
         unproven_goals=unproven_goals,
+        run_wp_fn=run_wp_on_function,
     )
 
     bytes_res = _maybe_retry_bytes(
@@ -1381,6 +1384,7 @@ def _run_wp_on_function_locked(call_args: dict[str, Any]) -> dict:
         model_parts=model_parts,
         unproven_goals=unproven_goals,
         combined_log=combined_log,
+        run_wp_fn=run_wp_on_function,
     )
     if bytes_res is not None:
         return bytes_res
@@ -1617,7 +1621,7 @@ def main(argv: list[str] | None = None) -> int:
                 if needs_model_pass(res) and not res.get("budget_exhausted"):
                     res["counter_example_pass"] = {"status": "pending"}
                     args.out_json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
-                res = collect_counter_example_models(res, wp_kwargs)
+                res = collect_counter_example_models(res, wp_kwargs, run_wp_fn=run_wp_on_function)
             args.out_json.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
             summary = {
                 "status": res["status"],
@@ -1667,4 +1671,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    _main_mod = sys.modules.get(__name__)
+    if _main_mod is not None:
+        sys.modules.setdefault("run_wp_function", _main_mod)
     sys.exit(main())

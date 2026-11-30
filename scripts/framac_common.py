@@ -497,30 +497,62 @@ def _pick(row: dict[str, str], names) -> str:
     return ""
 
 
+def _join_report_csv_continuations(raw_lines: Iterable[str]) -> list[str]:
+    """Reassemble unquoted multi-line Frama-C `-report-csv` rows (e.g. `complete`/`disjoint behaviors`).
+
+    Frama-C's `-report-csv` emits tab-separated rows without CSV quoting, so wrapped
+    `property` text (such as `complete\\n fits, too_big`) spills onto continuation lines
+    with fewer tabs than the header's `status` column. Join those continuation lines onto
+    the preceding row's final column before `csv.DictReader` parses them.
+    """
+    logical: list[str] = []
+    min_tabs = 0
+    for raw_line in raw_lines:
+        line = raw_line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        if not logical:
+            header_cols = [c.strip().lower() for c in line.split("\t")]
+            status_idx = next((i for i, col in enumerate(header_cols) if col in _CSV_ALIASES["status"]), None)
+            if len(header_cols) >= 2:
+                min_tabs = max(1, status_idx if status_idx is not None else len(header_cols) - 1)
+            logical.append(line)
+            continue
+        if len(logical) > 1 and min_tabs > 0 and line.count("\t") < min_tabs:
+            continuation = " ".join(line.split())
+            if continuation:
+                prev = logical[-1]
+                logical[-1] = f"{prev}{continuation}" if prev.endswith("\t") else f"{prev.rstrip(' ')} {continuation}"
+            continue
+        logical.append(line)
+    return logical
+
+
 def read_report_csv(csv_path: Path) -> list[dict]:
     """Parse a Frama-C report CSV into normalized property rows."""
     rows: list[dict] = []
     with open(csv_path, encoding="utf-8", errors="replace", newline="") as f:
-        reader = csv.DictReader(f, delimiter="\t")
-        for raw in reader:
-            line_txt = _pick(raw, _CSV_ALIASES["line"])
-            try:
-                line_no = int(line_txt) if line_txt else 0
-            except ValueError:
-                line_no = 0
-            status_raw = _pick(raw, _CSV_ALIASES["status"])
-            rows.append(
-                {
-                    "directory": _pick(raw, _CSV_ALIASES["directory"]),
-                    "file": _pick(raw, _CSV_ALIASES["file"]),
-                    "line": line_no,
-                    "function": _pick(raw, _CSV_ALIASES["function"]),
-                    "kind": _pick(raw, _CSV_ALIASES["kind"]),
-                    "status_raw": status_raw,
-                    "status": normalize_status(status_raw),
-                    "property": _pick(raw, _CSV_ALIASES["property"]),
-                }
-            )
+        logical_lines = _join_report_csv_continuations(f)
+    reader = csv.DictReader(logical_lines, delimiter="\t")
+    for raw in reader:
+        line_txt = _pick(raw, _CSV_ALIASES["line"])
+        try:
+            line_no = int(line_txt) if line_txt else 0
+        except ValueError:
+            line_no = 0
+        status_raw = _pick(raw, _CSV_ALIASES["status"])
+        rows.append(
+            {
+                "directory": _pick(raw, _CSV_ALIASES["directory"]),
+                "file": _pick(raw, _CSV_ALIASES["file"]),
+                "line": line_no,
+                "function": _pick(raw, _CSV_ALIASES["function"]),
+                "kind": _pick(raw, _CSV_ALIASES["kind"]),
+                "status_raw": status_raw,
+                "status": normalize_status(status_raw),
+                "property": _pick(raw, _CSV_ALIASES["property"]),
+            }
+        )
     return rows
 
 

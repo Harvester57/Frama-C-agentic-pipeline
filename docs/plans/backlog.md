@@ -125,6 +125,13 @@ Implementation of the Phase 0–2 harness scoping, deterministic `--api` upgrade
 - [x] **Default flip (all 5 A/B flags -> default `on`):** flipped all five overhaul switches to default `on` (`=off` retains A/B rollback).
 - [ ] **Schema-driven follow-ups from [`./archive/schema-driven-api-harness-plan.md`](./archive/schema-driven-api-harness-plan.md):** S4 (Eva per schema instance), S5 (WP well-formedness preconditions for trusted parameters), and Decision SD5 remain open.
 
+## 1j. Vulnerability-repair paper ([`./vulnerability-repair-papers-generalization-plan.md`](./vulnerability-repair-papers-generalization-plan.md))
+
+Assessment of 2026-11-30 from `arXiv:2611.31993v1` (Liu et al., Nov 2026). Step 0 passed on `nanopb/run-1` + `QCBOR/run-2` (also uncovering and fixing two empty-KB bugs in `spec_kb.py` / `wp_scheduler_merge.py`, recorded in [`../troubleshooting/wp-and-guardrail.md`](../troubleshooting/wp-and-guardrail.md)); Tier 1 passed paired Phase 3 A/B and `FRAMAC_SPEC_KB_STRICT` now defaults to `on`.
+
+- [x] **Tier 1 Step 0 & implementation (`FRAMAC_SPEC_KB_STRICT`, default flipped to `on` 2026-11-30):** re-mined `nanopb/run-1` + `QCBOR/run-2` showed 14/19 evolved items with `helpful == 0`, firing in 49/73 (67.1%) of unproven WP reports (cross-kind 39.7%, `score == 1` 16.4%) and entering `kb_section_for()` top-3 in 68/835 (8.1%, 87.2% in `nanopb/run-1`). Implemented `helpful > 0` and obligation-kind/signature gating in [`../../scripts/spec_kb.py`](../../scripts/spec_kb.py), wired `FRAMAC_SPEC_KB_STRICT` in both wrappers and [`../guides/resources-and-caching.md`](../guides/resources-and-caching.md), and fixed the `default_references_dir()` empty-seed and deferred-merge mining bugs.
+- [x] **Tier 1 acceptance (completed 2026-11-30, default flipped to `on`):** paired Phase 3 LLM A/B across 4 functions on `nanopb/run-1` (`buf_write`, `buf_read`) and `QCBOR/run-2` (`UsefulOutBuf_Flush`, `UsefulBuf_CopyOffset`): 2/4 WP `all_proven` in both arms, 0 `rejected_overconstrained`, identical 39/45 goal rate on non-MetAcsl-aborted functions, 14 -> 12 iterations (-14.3%), and ~29 noisy hints -> 0 noisy hints while preserving the 1 exact verified `pointer_value` hint. `FRAMAC_SPEC_KB_STRICT` now defaults to `on` (`=off` retains A/B rollback).
+
 ## 2. Verification gaps (not testable on this machine)
 
 - [ ] **Podman**, rootless and rootful: per-controller flags, the refusal when memory/pids limits cannot be enforced, and `sandbox.outer: podman-hardened`. Podman is not installed here (it would need installing in WSL Ubuntu).
