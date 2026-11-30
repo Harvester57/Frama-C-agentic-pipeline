@@ -332,3 +332,15 @@ Start at [`./docs/README.md`](./docs/README.md) for the full documentation map a
 - **Run Logs & Postmortems ([`./docs/runs/README.md`](./docs/runs/README.md))**
 - **Frama-C Reference Manuals ([`./docs/references/README.md`](./docs/references/README.md)):** [E-ACSL Quick Reference (`./docs/references/e-acsl-quickref.md`)](./docs/references/e-acsl-quickref.md) & [`INDEX.md`](./docs/references/INDEX.md)
 - **Third-Party Header Stubs Guide ([`./templates/fc_stubs/README.md`](./templates/fc_stubs/README.md))**
+
+---
+
+## License
+
+This pipeline is licensed under the **MIT License** — see [`./LICENSE`](./LICENSE).
+
+Upstream-derived patches and vendored reference material keep their original upstream licenses:
+
+- Local opam package definitions and patch queues under [`./opam/`](./opam/patches-manifest.json) and Frama-C / MetAcsl upstream patches under [`./docs/upstream/frama-c/`](./docs/upstream/frama-c/README.md) are licensed under `LGPL-2.1-only`, matching Frama-C and MetAcsl.
+- Verbatim upstream reference snippets under [`./docs/upstream/sources/`](./docs/upstream/sources/README.md) retain the license headers of their upstream Frama-C source files.
+- Staged disclosure patches for evaluated C targets under [`./docs/upstream/`](./docs/upstream/README.md) follow each target project's license.
