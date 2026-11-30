@@ -117,10 +117,31 @@ def test_models_without_external_calls_warn():
 
 @pytest.mark.parametrize(
     "sig,expected",
-    [("int(int,char **)", True), ("int(void)", False), ("int()", False), ("", True), (None, True), ("x", True)],
+    [
+        ("int(int,char **)", True),
+        ("int(void)", False),
+        ("int()", False),
+        ("", True),
+        (None, True),
+        ("x", True),
+        ('int __attribute__((__visibility__("default")))()', False),
+        ('int __attribute__((__visibility__("default")))(void)', False),
+        ('int __attribute__((__visibility__("default")))(int,char **)', True),
+        ('int __attribute__((__visibility__("default"))) __attribute__((__noreturn__))(void)', False),
+        ("int(void) __attribute__((__noreturn__))", False),
+        ("void (*)(void)()", False),
+        ("void (*)(int)(int)", True),
+    ],
 )
 def test_has_parameters(sig, expected):
     assert T.has_parameters(sig) is expected
+
+
+def test_main_with_attributed_void_signature_has_no_argv():
+    m = _model()
+    m["functions"]["tools/t.c#main"]["signature"] = 'int __attribute__((__visibility__("default")))(void)'
+    f = T.compute_trust(m)["functions"]
+    assert f["tools/t.c#main"]["value"] == "trusted" and not f["tools/t.c#main"]["boundary"]
 
 
 def test_threat_model_entry_reader_and_trusted_callers():

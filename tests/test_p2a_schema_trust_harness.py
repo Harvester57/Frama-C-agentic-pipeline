@@ -1977,3 +1977,67 @@ def test_generate_reports_a_dropped_sequence_case_and_keeps_both_copies_equal(
     for case in stateful:
         body = sidecar["dispatch_cases"][case["selector"]]
         assert eva_part.count(body) == 1 and fuzz_part.count(body) == 1
+
+
+def test_schema_instances_index_and_extern_strip_gcc_attributes():
+    """Legacy dumps with __attribute__((...)) in raw_type/type still index and emit clean externs."""
+    import api_harness_analysis as aha
+    import api_harness_types as aht
+
+    gvars: dict[str, dict[str, Any]] = {
+        "a.c#PubSchema": {
+            "name": "PubSchema",
+            "file": "a.c",
+            "static": False,
+            "const": True,
+            "has_init": True,
+            "type": 'struct pb_msgdesc_s __attribute__((__visibility__("default")))',
+            "raw_type": 'pb_msgdesc_t const __attribute__((__visibility__("default")))',
+            "size": 64,
+            "units": ["liba"],
+        },
+        "a.c#PrefixAttrSchema": {
+            "name": "PrefixAttrSchema",
+            "file": "a.c",
+            "static": False,
+            "const": True,
+            "has_init": True,
+            "type": "struct pb_msgdesc_s",
+            "raw_type": '__attribute__((__visibility__("default"))) pb_msgdesc_t',
+            "size": 32,
+            "units": ["liba"],
+        },
+        "a.c#AttrArray": {
+            "name": "AttrArray",
+            "file": "a.c",
+            "static": False,
+            "const": True,
+            "has_init": True,
+            "type": 'struct pb_msgdesc_s __attribute__((__visibility__("default"))) [2]',
+            "raw_type": 'pb_msgdesc_t const __attribute__((__visibility__("default"))) [2]',
+            "size": 128,
+            "units": ["liba"],
+        },
+        "a.c#AttrPtr": {
+            "name": "AttrPtr",
+            "file": "a.c",
+            "static": False,
+            "const": True,
+            "has_init": True,
+            "type": 'struct pb_msgdesc_s * __attribute__((__visibility__("default")))',
+            "raw_type": 'pb_msgdesc_t const * __attribute__((__visibility__("default")))',
+            "size": 8,
+            "units": ["liba"],
+        },
+    }
+
+    idx = aha._schema_instances_index(gvars, unit="liba")
+    assert [g["name"] for g in idx["pb_msgdesc_t"]] == ["PubSchema", "PrefixAttrSchema"]
+    assert [g["name"] for g in idx["struct pb_msgdesc_s"]] == ["PubSchema", "PrefixAttrSchema"]
+
+    api = aht.ApiInfo()
+    aha._record_schema_extern(api, idx["pb_msgdesc_t"][0], "struct pb_msgdesc_s")
+    aha._record_schema_extern(api, idx["pb_msgdesc_t"][1], "struct pb_msgdesc_s")
+    assert api.schema_externs["PubSchema"] == "extern pb_msgdesc_t const PubSchema;"
+    assert api.schema_externs["PrefixAttrSchema"] == "extern const pb_msgdesc_t PrefixAttrSchema;"
+    assert all("__attribute" not in decl for decl in api.schema_externs.values())

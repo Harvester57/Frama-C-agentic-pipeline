@@ -73,7 +73,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from framac_common import atomic_write_json, load_json_optional, utc_now  # noqa: E402
-from phase0_model import model_features, validate_model  # noqa: E402
+from phase0_model import model_features, strip_gcc_attributes, validate_model  # noqa: E402
 
 SCHEMA_VERSION = 1
 DEFAULT_MODEL = Path("workspace/reports/phase0_model.json")
@@ -413,11 +413,23 @@ def has_parameters(signature: str | None) -> bool:
     """`int(int,char **)` has parameters; `int(void)` and `int()` do not. No signature (GCC fallback): assume so."""
     if not signature:
         return True
-    start = signature.find("(")
-    end = signature.rfind(")")
-    if start < 0 or end <= start:
+    cleaned = strip_gcc_attributes(signature).strip()
+    end = cleaned.rfind(")")
+    if end <= 0:
         return True
-    inner = signature[start + 1 : end].strip()
+    depth = 0
+    start = -1
+    for i in range(end, -1, -1):
+        if cleaned[i] == ")":
+            depth += 1
+        elif cleaned[i] == "(":
+            depth -= 1
+            if depth == 0:
+                start = i
+                break
+    if start < 0:
+        return True
+    inner = cleaned[start + 1 : end].strip()
     return inner not in ("", "void")
 
 

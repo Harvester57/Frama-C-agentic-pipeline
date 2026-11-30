@@ -291,13 +291,53 @@ def test_dump_never_parses_acsl_and_loads_the_module_from_a_private_directory(tm
     assert str(tmp_path) not in module, "the compiled module must not live in the run directory"
 
 
+def _selftest_good_doc() -> dict:
+    return {
+        "functions": [
+            _raw("total", "a.c:2", loops=[_loop(loc="a.c:4", guard="i < n")]),
+            _raw("helper", "b.c:4"),
+            _raw("init_read", "b.c:5", reads=[_access("*p", "p", "formal", True, "b.c:6")]),
+            {**_raw("log_sum", "b.c:9"), "variadic": True},
+            _raw("exported_fn", "b.c:16", return_type="int"),
+        ]
+    }
+
+
 def test_selftest_says_whether_the_dump_works() -> None:
-    good = {"functions": [_raw("total", "s.c:1", loops=[_loop(loc="s.c:3", guard="i < n")])]}
-    assert kernel_ast.selftest(runner=_fake_run(good))["ok"] is True
+    good = _selftest_good_doc()
+    assert kernel_ast.selftest(runner=_fake_run(good)) == {"ok": True, "status": "ok", "reason": ""}
     assert kernel_ast.selftest(runner=_fake_run(compile_rc=2))["status"] == "compile_failed"
     assert kernel_ast.selftest(runner=_fake_run(compile_rc=2))["ok"] is False
-    wrong = {"functions": [_raw("total", "s.c:1")]}
-    assert kernel_ast.selftest(runner=_fake_run(wrong))["ok"] is False
+
+    # Missing loop guard on `total`
+    no_loop = _selftest_good_doc()
+    no_loop["functions"][0] = _raw("total", "a.c:2")
+    res = kernel_ast.selftest(runner=_fake_run(no_loop))
+    assert res["ok"] is False and "total loops" in res["reason"]
+
+    # Header-prototyped `helper` misattributed to `foo.h`
+    bad_loc = _selftest_good_doc()
+    bad_loc["functions"][1]["loc"] = "foo.h:3"
+    res = kernel_ast.selftest(runner=_fake_run(bad_loc))
+    assert res["ok"] is False and "helper loc" in res["reason"]
+
+    # Missing CompoundInit read on `init_read`
+    no_read = _selftest_good_doc()
+    no_read["functions"][2]["reads"] = []
+    res = kernel_ast.selftest(runner=_fake_run(no_read))
+    assert res["ok"] is False and "init_read reads" in res["reason"]
+
+    # Variadic flag false on `log_sum`
+    not_var = _selftest_good_doc()
+    not_var["functions"][3]["variadic"] = False
+    res = kernel_ast.selftest(runner=_fake_run(not_var))
+    assert res["ok"] is False and "log_sum variadic" in res["reason"]
+
+    # Unstripped GCC attribute in `exported_fn` return_type
+    bad_attr = _selftest_good_doc()
+    bad_attr["functions"][4]["return_type"] = 'int __attribute__((__visibility__("default")))'
+    res = kernel_ast.selftest(runner=_fake_run(bad_attr))
+    assert res["ok"] is False and "exported_fn return_type" in res["reason"]
 
 
 # ---------------------------------------------------------------------------

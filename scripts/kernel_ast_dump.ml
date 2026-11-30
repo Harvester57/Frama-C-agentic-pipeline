@@ -150,12 +150,12 @@ let new_features () =
     nonlinear = false; switch_stmt = false; goto_stmt = false; arrays = false }
 
 let scan_type feats t =
-  let t = Ast_types.unroll t in
-  if Ast_types.is_float t then feats.floats <- true;
-  if Ast_types.is_char_ptr t then feats.char_pointers <- true;
-  if Ast_types.is_array t then begin
+  let t = Ast_types.C.unroll t in
+  if Ast_types.C.is_float t then feats.floats <- true;
+  if Ast_types.C.is_char_ptr t then feats.char_pointers <- true;
+  if Ast_types.C.is_array t then begin
     feats.arrays <- true;
-    if Ast_types.is_char_array t then feats.char_pointers <- true
+    if Ast_types.C.is_char_array t then feats.char_pointers <- true
   end;
   match t.tnode with
   | TComp ci -> if ci.cstruct then feats.structs <- true else feats.unions <- true
@@ -166,7 +166,7 @@ let rec tests_nul (c : exp) =
   match (Cil.stripCasts c).enode with
   | UnOp (LNot, e, _) -> tests_nul e
   | BinOp ((Eq | Ne), a, b, _) when Cil.isZero (Cil.stripCasts b) -> tests_nul a
-  | Lval ((Mem _, _) as lv) -> Ast_types.is_char (Ast_types.unroll (Cil.typeOfLval lv))
+  | Lval ((Mem _, _) as lv) -> Ast_types.C.is_char (Ast_types.C.unroll (Cil.typeOfLval lv))
   | _ -> false
 
 class feature_scan feats = object
@@ -181,14 +181,14 @@ class feature_scan feats = object
     | _ -> Cil.DoChildren
 
   method! vexpr e =
-    if Ast_types.is_float (Cil.typeOf e) then feats.floats <- true;
+    if Ast_types.C.is_float (Cil.typeOf e) then feats.floats <- true;
     (match e.enode with
      | BinOp ((PlusPI | MinusPI | MinusPP), _, _, _) -> feats.pointer_arith <- true
      (* Frama-C 34 removed the implicit array-to-pointer conversion in comparisons, so an
         array operand keeps its array type here; match both pointers and arrays. *)
      | BinOp ((Lt | Gt | Le | Ge | Eq | Ne), a, b, _)
-       when (Ast_types.is_ptr (Cil.typeOf a) || Ast_types.is_array (Cil.typeOf a))
-         && (Ast_types.is_ptr (Cil.typeOf b) || Ast_types.is_array (Cil.typeOf b))
+       when (Ast_types.C.is_ptr (Cil.typeOf a) || Ast_types.C.is_array (Cil.typeOf a))
+         && (Ast_types.C.is_ptr (Cil.typeOf b) || Ast_types.C.is_array (Cil.typeOf b))
          && not (Cil.isZero (Cil.stripCasts a) || Cil.isZero (Cil.stripCasts b)) ->
        feats.pointer_compare <- true
      | BinOp ((Div | Mod), _, d, _) when Option.is_none (Cil.isInteger (Cil.stripCasts d)) ->
@@ -227,6 +227,10 @@ class read_scan add = object
 end
 
 let collect_reads add e = ignore (Visitor.visitFramacExpr (new read_scan add) e)
+
+let rec collect_init_reads add = function
+  | SingleInit e -> collect_reads add e
+  | CompoundInit (_, fields) -> List.iter (fun (_, init) -> collect_init_reads add init) fields
 
 (* A written lvalue also reads the address and index expressions inside it. *)
 let collect_reads_in_lval add (host, off) =
@@ -329,7 +333,7 @@ let record_write ctx line (lv : lval) (value : string option) =
          in
          Hashtbl.replace l.l_writes acc.a_lval (acc, values);
          (match lv with
-          | Var v, NoOffset when Ast_types.is_ptr v.vtype ->
+          | Var v, NoOffset when Ast_types.C.is_ptr v.vtype ->
             if not (List.mem v.vorig_name l.l_walkers) then l.l_walkers <- v.vorig_name :: l.l_walkers
           | _ -> ());
          if lval_is_strided lv && not (List.mem acc.a_base l.l_strided) then
@@ -338,7 +342,7 @@ let record_write ctx line (lv : lval) (value : string option) =
 
 let note_derivation ctx (lv : lval) (e : exp) =
   match lv with
-  | Var q, NoOffset when (not q.vformal) && (not q.vglob) && Ast_types.is_ptr q.vtype ->
+  | Var q, NoOffset when (not q.vformal) && (not q.vglob) && Ast_types.C.is_ptr q.vtype ->
     (match base_of_exp e with
      | Some v when v.vformal -> Hashtbl.replace ctx.derived q.vid v
      | Some v ->
@@ -487,16 +491,17 @@ and walk_stmt ctx conds partial (s : stmt) =
        let prev = Option.value (Hashtbl.find_opt ctx.temp_defs v.vid) ~default:[] in
        if List.length prev < 8 then Hashtbl.replace ctx.temp_defs v.vid (prev @ [ (conds, value) ])
      | _ -> ())
-  | Instr (Local_init (v, AssignInit (SingleInit e), loc)) ->
+  | Instr (Local_init (v, AssignInit init, loc)) ->
     let line = loc_s loc in
-    note_derivation ctx (Var v, NoOffset) e;
-    collect_reads (record_read ctx line) e
+    (match init with
+     | SingleInit e -> note_derivation ctx (Var v, NoOffset) e
+     | CompoundInit _ -> ());
+    collect_init_reads (record_read ctx line) init
   | Instr (Local_init (_, ConsInit (f, args, _), loc)) ->
     let line = loc_s loc in
     List.iter (collect_reads (record_read ctx line)) args;
     let name = call_json ctx ~lhost:(Var f) ~args ~loc:line ~in_loop:(ctx.loop_stack <> []) ~conds ~partial in
     List.iter (fun l -> if not (List.mem name l.l_calls) then l.l_calls <- name :: l.l_calls) ctx.loop_stack
-  | Instr (Local_init _) -> ()
   | Instr (Call (ret, lhost, args, loc)) ->
     let line = loc_s loc in
     List.iter (collect_reads (record_read ctx line)) args;
@@ -639,23 +644,75 @@ and add_return ctx conds partial (e : exp option) line =
 
 (* --- Formals and aliasing ---------------------------------------------------------------------- *)
 
+(* Unroll typedefs deeply and strip every attribute (both C qualifiers and GCC attributes), so
+   canonical pointee types compare cleanly across aliasing checks. *)
+let rec strip_all_unroll (t : typ) : typ =
+  match t.tnode with
+  | TNamed ti -> strip_all_unroll ti.ttype
+  | TVoid -> Cil_const.mk_tvoid ()
+  | TInt ik -> Cil_const.mk_tint ik
+  | TFloat fk -> Cil_const.mk_tfloat fk
+  | TComp ci -> Cil_const.mk_tcomp ci
+  | TEnum ei -> Cil_const.mk_tenum ei
+  | TBuiltin_va_list -> Cil_const.mk_tbuiltin ()
+  | TPtr bt -> Cil_const.mk_tptr (strip_all_unroll bt)
+  | TArray (bt, len) -> Cil_const.mk_tarray ~push_qualifiers:false (strip_all_unroll bt) len
+  | TFun (rt, args, va) ->
+    let rt' = strip_all_unroll rt in
+    let args' =
+      Option.map
+        (List.map (fun (an, at, _aa) -> (an, strip_all_unroll at, [])))
+        args
+    in
+    Cil_const.mk_tfun rt' args' va
+
+let keep_c_qualifiers (al : attributes) : attributes =
+  List.filter
+    (function
+      | ("const" | "volatile" | "restrict" | "_Atomic"), [] -> true
+      | _ -> false)
+    al
+
+(* Preserve typedef names and C qualifiers (`const`, `volatile`, `restrict`, `_Atomic`), while
+   stripping GCC attributes (such as `__visibility__`, `__malloc__`, `__nonnull__`) recursively. *)
+let rec strip_non_qualifiers (t : typ) : typ =
+  let tattr = keep_c_qualifiers t.tattr in
+  match t.tnode with
+  | TNamed ti -> Cil_const.mk_tnamed ~tattr ti
+  | TVoid -> Cil_const.mk_tvoid ~tattr ()
+  | TInt ik -> Cil_const.mk_tint ~tattr ik
+  | TFloat fk -> Cil_const.mk_tfloat ~tattr fk
+  | TComp ci -> Cil_const.mk_tcomp ~tattr ci
+  | TEnum ei -> Cil_const.mk_tenum ~tattr ei
+  | TBuiltin_va_list -> Cil_const.mk_tbuiltin ~tattr ()
+  | TPtr bt -> Cil_const.mk_tptr ~tattr (strip_non_qualifiers bt)
+  | TArray (bt, len) -> Cil_const.mk_tarray ~tattr (strip_non_qualifiers bt) len
+  | TFun (rt, args, va) ->
+    let rt' = strip_non_qualifiers rt in
+    let args' =
+      Option.map
+        (List.map (fun (an, at, aa) -> (an, strip_non_qualifiers at, keep_c_qualifiers aa)))
+        args
+    in
+    Cil_const.mk_tfun ~tattr rt' args' va
+
 let pointee_of t =
-  match (Ast_types.unroll t).tnode with
+  match (Ast_types.C.unroll t).tnode with
   | TPtr inner -> Some inner
   | TArray (inner, _) -> Some inner
   | _ -> None
 
-(* Canonical pointee: typedefs unrolled, qualifiers dropped, so `uint8_t const` matches `uint8_t`. *)
-let canon_type t = typ_s (Ast_types.remove_qualifiers_deep (Ast_types.unroll_deep t))
+(* Canonical pointee: typedefs unrolled, qualifiers and GCC attributes dropped, so `uint8_t const` matches `uint8_t`. *)
+let canon_type t = typ_s (strip_all_unroll t)
 
 let formal_json (v : varinfo) =
-  let t = Ast_types.unroll v.vtype in
-  let is_fn_ptr = Ast_types.is_fun (Option.value (pointee_of t) ~default:t) && Ast_types.is_ptr t in
-  let pointer = Ast_types.is_ptr t || Ast_types.is_array t in
+  let t = Ast_types.C.unroll v.vtype in
+  let is_fn_ptr = Ast_types.C.is_fun (Option.value (pointee_of t) ~default:t) && Ast_types.C.is_ptr t in
+  let pointer = Ast_types.C.is_ptr t || Ast_types.C.is_array t in
   let restrict = Ast_attributes.contains "restrict" t.tattr in
   let base =
     [ ("name", S v.vorig_name); ("type", S (typ_s v.vtype));
-      ("kind", S (if is_fn_ptr then "function_pointer" else if pointer then "pointer" else if Ast_types.is_struct_or_union t then "aggregate" else "scalar"));
+      ("kind", S (if is_fn_ptr then "function_pointer" else if pointer then "pointer" else if Ast_types.C.is_struct_or_union t then "aggregate" else "scalar"));
       ("restrict", B restrict) ]
   in
   match pointee_of t with
@@ -663,8 +720,8 @@ let formal_json (v : varinfo) =
     O
       (base
        @ [ ("pointee", S (typ_s p)); ("pointee_canon", S (canon_type p));
-           ("pointee_const", B (Ast_types.is_const p));
-           ("char_like", B (Ast_types.is_any_char (Ast_types.unroll p) || Ast_types.is_void (Ast_types.unroll p))) ])
+           ("pointee_const", B (Ast_types.C.is_const p));
+           ("char_like", B (Ast_types.C.is_any_char (Ast_types.C.unroll p) || Ast_types.C.is_void (Ast_types.C.unroll p))) ])
   | _ -> O base
 
 (* --- One function ------------------------------------------------------------------------------ *)
@@ -721,15 +778,26 @@ let function_json kf =
          | None -> acc)
       ctx.derived []
   in
+  (* The definition's location: vi.vdecl is the first declaration, often a header prototype. *)
+  let def_loc = Cil_datatype.Global.loc (Kernel_function.get_global kf) in
+  let formals = Kernel_function.get_formals kf in
   let return_type =
-    match (Ast_types.unroll vi.vtype).tnode with
-    | TFun (ret, _, _) -> typ_s ret
+    match (Ast_types.C.unroll vi.vtype).tnode with
+    | TFun (ret, _, _) -> typ_s (strip_non_qualifiers ret)
     | _ -> ""
   in
+  (* Frama-C's default Variadic plugin rewrites `...` into a trailing `__va_params` formal and
+     clears the `TFun` variadic flag; check both. *)
+  let has_va_params =
+    match List.rev formals with
+    | last :: _ -> last.vorig_name = "__va_params" || last.vname = "__va_params"
+    | [] -> false
+  in
   let variadic =
-    match (Ast_types.unroll vi.vtype).tnode with
-    | TFun (_, _, v) -> v
-    | _ -> false
+    has_va_params
+    || match (Ast_types.C.unroll vi.vtype).tnode with
+       | TFun (_, _, v) -> v
+       | _ -> false
   in
   (* The kernel's own variables (`tmp`, `tmp_0`, `__retres`), by the name the printer gives them in
      every expression above. A source variable called `tmp` is not in this list: the kernel renames
@@ -740,11 +808,11 @@ let function_json kf =
   O
     [ ("kernel_name", S vi.vname);
       ("name", S vi.vorig_name);
-      ("loc", S (loc_s vi.vdecl));
+      ("loc", S (loc_s def_loc));
       ("static", B (vi.vstorage = Static));
       ("variadic", B variadic);
       ("return_type", S return_type);
-      ("formals", L (List.map formal_json (Kernel_function.get_formals kf)));
+      ("formals", L (List.map formal_json formals));
       ("loops", L (List.rev_map loop_json ctx.loops));
       ("calls", L (List.rev ctx.calls));
       ("writes", L (List.rev_map (fun (_, a, vs) -> write_json a !vs) ctx.writes));

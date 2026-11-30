@@ -62,6 +62,7 @@ let one_line pp x =
   let b = Buffer.create 64 in
   let f = Format.formatter_of_buffer b in
   Format.pp_set_margin f 1_000_000;
+  Format.pp_set_max_indent f 999_999;
   pp f x;
   Format.pp_print_flush f ();
   String.concat " " (List.filter (fun s -> s <> "") (String.split_on_char '\n' (Buffer.contents b)))
@@ -74,7 +75,7 @@ let exp_s = one_line Printer.pp_exp
    can make the location name a file that does not hold the code (a `#line "toke.l"` Frama-C ignores
    leaves the position in the last header entered); the root is still the compiled source, which
    phase0_model.py uses to attribute such a definition. "" when unknown. *)
-let root_s (loc : location) =
+let root_s (loc : Fileloc.t) =
   try
     let p = Fclib.Fileloc.start_pos loc in
     let r = match List.rev (Fclib.Filepos.inclusions p) with [] -> p | outer :: _ -> outer in
@@ -82,25 +83,86 @@ let root_s (loc : location) =
   with _ -> ""
 
 (* First and last source line of a location; 0 for a generated or unknown one. *)
-let lines (loc : location) =
+let lines (loc : Fileloc.t) =
   try
     let a = Fclib.Filepos.line (Fclib.Fileloc.start_pos loc)
     and b = Fclib.Filepos.line (Fclib.Fileloc.end_pos loc) in
     (a, max a b)
   with _ -> (0, 0)
 
-(* Canonical type: typedefs unrolled, qualifiers dropped, so call sites and definitions compare. *)
-let canon t = one_line Printer.pp_typ (Ast_types.remove_qualifiers_deep (Ast_types.unroll_deep t))
+(* Unroll typedefs deeply and strip every attribute (both C qualifiers and GCC attributes), so
+   canonical types and signatures compare cleanly across declarations, definitions and call sites. *)
+let rec strip_all_unroll (t : typ) : typ =
+  match t.tnode with
+  | TNamed ti -> strip_all_unroll ti.ttype
+  | TVoid -> Cil_const.mk_tvoid ()
+  | TInt ik -> Cil_const.mk_tint ik
+  | TFloat fk -> Cil_const.mk_tfloat fk
+  | TComp ci -> Cil_const.mk_tcomp ci
+  | TEnum ei -> Cil_const.mk_tenum ei
+  | TBuiltin_va_list -> Cil_const.mk_tbuiltin ()
+  | TPtr bt -> Cil_const.mk_tptr (strip_all_unroll bt)
+  | TArray (bt, len) -> Cil_const.mk_tarray ~push_qualifiers:false (strip_all_unroll bt) len
+  | TFun (rt, args, va) ->
+    let rt' = strip_all_unroll rt in
+    let args' =
+      Option.map
+        (List.map (fun (an, at, _aa) -> (an, strip_all_unroll at, [])))
+        args
+    in
+    Cil_const.mk_tfun rt' args' va
+
+let keep_c_qualifiers (al : attributes) : attributes =
+  List.filter
+    (function
+      | ("const" | "volatile" | "restrict" | "_Atomic"), [] -> true
+      | _ -> false)
+    al
+
+(* Preserve typedef names and C qualifiers (`const`, `volatile`, `restrict`, `_Atomic`), while
+   stripping GCC attributes (such as `__visibility__`, `aligned`, `used`) recursively. *)
+let rec strip_non_qualifiers (t : typ) : typ =
+  let tattr = keep_c_qualifiers t.tattr in
+  match t.tnode with
+  | TNamed ti -> Cil_const.mk_tnamed ~tattr ti
+  | TVoid -> Cil_const.mk_tvoid ~tattr ()
+  | TInt ik -> Cil_const.mk_tint ~tattr ik
+  | TFloat fk -> Cil_const.mk_tfloat ~tattr fk
+  | TComp ci -> Cil_const.mk_tcomp ~tattr ci
+  | TEnum ei -> Cil_const.mk_tenum ~tattr ei
+  | TBuiltin_va_list -> Cil_const.mk_tbuiltin ~tattr ()
+  | TPtr bt -> Cil_const.mk_tptr ~tattr (strip_non_qualifiers bt)
+  | TArray (bt, len) -> Cil_const.mk_tarray ~tattr (strip_non_qualifiers bt) len
+  | TFun (rt, args, va) ->
+    let rt' = strip_non_qualifiers rt in
+    let args' =
+      Option.map
+        (List.map (fun (an, at, aa) -> (an, strip_non_qualifiers at, keep_c_qualifiers aa)))
+        args
+    in
+    Cil_const.mk_tfun ~tattr rt' args' va
+
+(* Canonical type: typedefs unrolled, qualifiers and GCC attributes dropped, so call sites and definitions compare. *)
+let canon t = one_line Printer.pp_typ (strip_all_unroll t)
+
+(* Raw un-canonicalized C type: typedef names and C qualifiers kept, non-qualifier GCC attributes dropped. *)
+let raw_type t = one_line Printer.pp_typ (strip_non_qualifiers t)
 
 (* Signature without parameter names: `ret(arg1,arg2,...)`. *)
 let signature t =
-  match (Ast_types.unroll t).tnode with
+  match (Ast_types.C.unroll t).tnode with
   | TFun (ret, args, variadic) ->
     let args = match args with None -> [] | Some l -> List.map (fun (_, t, _) -> canon t) l in
-    Printf.sprintf "%s(%s%s)" (canon ret) (String.concat "," args) (if variadic then ",..." else "")
+    let body =
+      match args, variadic with
+      | [], true -> "..."
+      | _, true -> String.concat "," args ^ ",..."
+      | _, false -> String.concat "," args
+    in
+    Printf.sprintf "%s(%s)" (canon ret) body
   | _ -> canon t
 
-let is_fun_var (v : varinfo) = Ast_types.is_fun v.vtype
+let is_fun_var (v : varinfo) = Ast_types.C.is_fun v.vtype
 
 let is_constructor (v : varinfo) =
   Ast_attributes.contains "constructor" v.vattr || Ast_attributes.contains "constructor" v.vtype.tattr
@@ -142,10 +204,11 @@ class ref_scan (r : refs) = object
   method! vvrbl v = note_var r v; Cil.DoChildren
 end
 
-(* The variable a pointer expression is based on (`p`, `p + i`, `(char * )p`), if any. *)
+(* The variable a pointer expression is based on (`p`, `p + i`, `&a[i]`, `(char * )p->q`), if any. *)
 let rec base_var (e : exp) =
   match (Cil.stripCasts e).enode with
-  | Lval (Var v, NoOffset) -> Some v
+  | Lval (Var v, _) | StartOf (Var v, _) | AddrOf (Var v, _) -> Some v
+  | Lval (Mem e', _) | StartOf (Mem e', _) | AddrOf (Mem e', _) -> base_var e'
   | BinOp ((PlusPI | MinusPI), e1, _, _) -> base_var e1
   | _ -> None
 
@@ -171,11 +234,11 @@ let formals_json kf =
   L
     (List.map
        (fun (v : varinfo) ->
-          let t = Ast_types.unroll v.vtype in
+          let t = Ast_types.C.unroll v.vtype in
           let kind =
-            if Ast_types.is_ptr t then
-              if Ast_types.C.has_qualifier "const" (Ast_types.direct_pointed_type t) then "const_pointer" else "pointer"
-            else if Ast_types.is_array t then "pointer"
+            if Ast_types.C.is_ptr t then
+              if Ast_types.C.has_qualifier "const" (Ast_types.C.direct_pointed t) then "const_pointer" else "pointer"
+            else if Ast_types.C.is_array t then "pointer"
             else "value"
           in
           O [ ("name", S v.vorig_name); ("kind", S kind) ])
@@ -202,9 +265,9 @@ let rec arg_size (e : exp) =
        (match bytes_of (Cil.typeOfLval parent), bytes_of (Cil.typeOfLval lv), const_int i with
         | Some whole, Some elt, Some k when k >= 0 && whole - k * elt > 0 -> Some (whole - k * elt)
         | _ -> None)
-     | _ -> if Ast_types.is_fun (Cil.typeOfLval lv) then None else bytes_of (Cil.typeOfLval lv))
+     | _ -> if Ast_types.C.is_fun (Cil.typeOfLval lv) then None else bytes_of (Cil.typeOfLval lv))
   | BinOp (PlusPI, p, off, t) ->
-    (match arg_size p, bytes_of (Ast_types.direct_pointed_type (Ast_types.unroll t)), const_int off with
+    (match arg_size p, bytes_of (Ast_types.C.direct_pointed (Ast_types.C.unroll t)), const_int off with
      | Some whole, Some elt, Some k when k >= 0 && whole - k * elt > 0 -> Some (whole - k * elt)
      | _ -> None)
   | _ -> None
@@ -362,7 +425,7 @@ let run () =
     let globals =
       List.filter_map
         (function
-          | GVar (vi, ii, loc) as g when not (is_fun_var vi) ->
+          | GVar (vi, ii, loc) as g when not (is_fun_var vi) && not (Ast_info.is_string_literal vi) ->
             let r = new_refs () in
             ignore (Visitor.visitFramacGlobal (new ref_scan r) g);
             let gvars = List.filter (fun n -> n <> vi.vname) r.gvars in
@@ -370,8 +433,8 @@ let run () =
             Some
               (O ([ ("name", S vi.vorig_name); ("kernel_name", S vi.vname); ("loc", S (loc_s loc));
                     ("root", S (root_s loc)); ("static", B (vi.vstorage = Static)); ("type", S (canon vi.vtype));
-                    ("const", B (Ast_types.is_const vi.vtype)); ("has_init", B (Option.is_some ii.init));
-                    ("raw_type", S (one_line Printer.pp_typ vi.vtype)) ]
+                    ("const", B (Ast_types.C.is_const vi.vtype)); ("has_init", B (Option.is_some ii.init));
+                    ("raw_type", S (raw_type vi.vtype)) ]
                   @ size_field
                   @ [ ("init_functions", names r.faddr); ("init_globals", names gvars) ]))
           | _ -> None)

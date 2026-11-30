@@ -57,6 +57,7 @@ let one_line pp x =
   let b = Buffer.create 64 in
   let f = Format.formatter_of_buffer b in
   Format.pp_set_margin f 1_000_000;
+  Format.pp_set_max_indent f 999_999;
   pp f x;
   Format.pp_print_flush f ();
   String.concat " " (List.filter (fun s -> s <> "") (String.split_on_char '\n' (Buffer.contents b)))
@@ -77,7 +78,7 @@ let site_json kf stmt e loc =
          let vars = Alias.API.Abstract_state.find_vars (Mem e, NoOffset) state in
          let fns =
            Alias.API.VarSet.fold
-             (fun v acc -> if Ast_types.is_fun v.vtype then S v.vname :: acc else acc)
+             (fun v acc -> if Ast_types.C.is_fun v.vtype then S v.vname :: acc else acc)
              vars []
          in
          if fns = [] then [ ("status", S "no_targets") ] else [ ("status", S "targets"); ("targets", L fns) ]

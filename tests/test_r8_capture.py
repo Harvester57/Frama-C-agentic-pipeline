@@ -256,8 +256,8 @@ def test_both_images_create_the_scratch_directory_world_writable():
     # The Debian/Python/opam bases stay aligned by pinned digests (decision D9).
     assert _unpinned_bases(text) == []
     assert "pinned digests" in text
-    # The image build runs only the model selftest; the canaries run in CI.
-    assert _image_script_runs(text) == [("phase0_model", "selftest")]
+    # The image build runs only the dump-module selftests; the canaries run in CI.
+    assert _image_script_runs(text) == [("phase0_model", "selftest"), ("kernel_ast", "selftest")]
 
 
 def _unpinned_bases(text: str) -> list[str]:

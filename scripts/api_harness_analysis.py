@@ -83,7 +83,16 @@ from api_harness_types import (
     c_string_literal,
     param_size,
 )
-from seed_harvest import _LEN_NAME_RE, _norm_type, classify_type, is_length, is_length_ptr, is_variadic, split_signature
+from seed_harvest import (
+    _LEN_NAME_RE,
+    _norm_type,
+    _strip_attributes,
+    classify_type,
+    is_length,
+    is_length_ptr,
+    is_variadic,
+    split_signature,
+)
 
 
 def recorded_input_buffers(traces: list[list[dict]] | None) -> dict[str, set[int]]:
@@ -1320,8 +1329,8 @@ def _schema_instances_index(
         g_units = [str(u) for u in g.get("units") or [] if u]
         if allowed_units and g_units and not (set(g_units) & allowed_units):
             continue
-        raw_t = str(g.get("raw_type") or "").strip()
-        canon_t = str(g.get("type") or "").strip()
+        raw_t = " ".join(_strip_attributes(str(g.get("raw_type") or "")).split())
+        canon_t = " ".join(_strip_attributes(str(g.get("type") or "")).split())
         if any("[" in t or "*" in t or "(" in t for t in (raw_t, canon_t) if t):
             continue
         keys: set[str] = set()
@@ -1366,14 +1375,14 @@ def _record_schema_extern(api: ApiInfo, inst: dict[str, Any], pointee: str, decl
     name = str(inst.get("name") or "")
     if not name or not _IDENT_RE.fullmatch(name) or name in api.schema_externs:
         return
-    raw_t = " ".join(str(inst.get("raw_type") or "").split())
+    raw_t = " ".join(_strip_attributes(str(inst.get("raw_type") or "")).split())
     if raw_t and "__anon" not in raw_t and not any(c in raw_t for c in "[]()*"):
         if re.search(r"\bconst\b", raw_t):
             api.schema_externs[name] = f"extern {raw_t} {name};"
         else:
             api.schema_externs[name] = f"extern const {raw_t} {name};"
         return
-    t = " ".join(str(decl or api.anon_tags.get(pointee) or pointee).split())
+    t = " ".join(_strip_attributes(str(decl or api.anon_tags.get(pointee) or pointee)).split())
     if t and "__anon" not in t and not any(c in t for c in "[]()*"):
         api.schema_externs[name] = f"extern const {t} {name};"
 

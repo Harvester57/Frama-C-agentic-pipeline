@@ -1129,5 +1129,548 @@ def test_build_model_attaches_parse_warnings_and_warns_only_on_parse_loss(tmp_pa
     assert not any("libclean.a: Frama-C -no-annot parse warnings" in w for w in model["warnings"])
 
 
+@pytest.mark.unit
+def test_indirect_calls_match_attributed_signatures_and_preserve_unattributed():
+    assert pm.normalize_signature("int(int)") == "int(int)"
+    assert pm.normalize_signature("void *(unsigned long,unsigned long)") == "void *(unsigned long,unsigned long)"
+    assert pm.normalize_signature('int __attribute__((__visibility__("default")))(int)') == "int(int)"
+    assert (
+        pm.normalize_signature('void * __attribute__((__visibility__("default")))(unsigned long,unsigned long)')
+        == "void *(unsigned long,unsigned long)"
+    )
+    assert (
+        pm.normalize_signature(
+            'int __attribute__((__visibility__("default"))) __attribute__((__nonnull__(1)))'
+            "(char * __attribute__((__nonnull__(1))),int)"
+        )
+        == "int(char *,int)"
+    )
+    assert (
+        pm.normalize_signature('int __attribute__((__visibility__("default")))(void (*)(int),int)')
+        == "int(void (*)(int),int)"
+    )
+    assert pm.normalize_signature('void (* __attribute__((__visibility__("default"))))(void)()') == "void (*)(void)()"
+    assert pm.normalize_signature('char * __attribute__((__visibility__("default"))) *(int)') == "char **(int)"
+
+    b = _builder(LIB_EXE)
+    b.add_dump(
+        ["libkv.a"],
+        {
+            "functions": [
+                _fn(
+                    "sudo_mmap_allocarray_v1",
+                    "sudo_mmap_allocarray_v1",
+                    "src/lexer.c",
+                    10,
+                    signature='void * __attribute__((__visibility__("default")))(unsigned long,unsigned long)',
+                ),
+                _fn(
+                    "sudo_mmap_free_v1",
+                    "sudo_mmap_free_v1",
+                    "src/lexer.c",
+                    20,
+                    signature='void __attribute__((__visibility__("default")))(void *)',
+                ),
+            ],
+            "address_taken": ["sudo_mmap_allocarray_v1", "sudo_mmap_free_v1"],
+        },
+    )
+    b.add_dump(
+        ["kvfmt"],
+        {
+            "functions": [
+                _fn(
+                    "main",
+                    "main",
+                    "tools/main.c",
+                    5,
+                    [_indirect(signature="void *(unsigned long,unsigned long)", expr="alloc_fn")],
+                ),
+            ],
+            "address_taken": [],
+        },
+    )
+    b.resolve()
+    assert b.indirect_sites[0]["candidates"] == ["src/lexer.c#sudo_mmap_allocarray_v1"]
+    assert ("tools/main.c#main", "src/lexer.c#sudo_mmap_allocarray_v1", "indirect") in b.edges
+    assert ("tools/main.c#main", "src/lexer.c#sudo_mmap_free_v1", "indirect") not in b.edges
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("a.c:12", ("a.c", 12)),
+        ("a.c:12-15", ("a.c", 12)),
+        ("a.c:12:3", ("a.c", 12)),
+        ("a.c:12:3-9", ("a.c", 12)),
+        ("a.c:12-15:3-9", ("a.c", 12)),
+        ("a.c:12:3-15:9", ("a.c", 12)),
+        ("src/dir:1/a.c:42:1-50:9", ("src/dir:1/a.c", 42)),
+        ("", None),
+        ("<generated>", None),
+    ],
+)
+def test_parse_location_handles_line_col_ranges(raw, expected):
+    assert pm.parse_location(raw) == expected
+
+
+@pytest.mark.unit
+def test_cross_unit_function_args_resolve_threads_and_callbacks():
+    units = {
+        "libworker.a": {"kind": "static_lib", "files": ["lib/worker.c"], "links": []},
+        "libother.a": {"kind": "static_lib", "files": ["lib/other.c"], "links": []},
+        "app": {"kind": "executable", "files": ["app/main.c"], "links": ["libworker.a"]},
+    }
+    b = _builder(units)
+    b.add_dump(
+        ["libworker.a"],
+        {
+            "functions": [
+                _fn("worker_entry", "worker_entry", "lib/worker.c", 1, signature="void *(void *)"),
+                _fn("cmp_cb", "cmp_cb", "lib/worker.c", 10, signature="int(void *,void *)"),
+                _fn(
+                    "spawn_from_lib",
+                    "spawn_from_lib",
+                    "lib/worker.c",
+                    20,
+                    [_call("thrd_create", args=["app_thread"])],
+                ),
+            ],
+            "address_taken": ["worker_entry", "cmp_cb"],
+        },
+    )
+    b.add_dump(
+        ["libother.a"],
+        {
+            "functions": [
+                _fn("unrelated_cb", "unrelated_cb", "lib/other.c", 1, signature="int(void *,void *)"),
+            ],
+            "address_taken": ["unrelated_cb"],
+        },
+    )
+    b.add_dump(
+        ["app"],
+        {
+            "functions": [
+                _fn("local_cb_0", "local_cb", "app/main.c", 1, static=True, signature="int(void *,void *)"),
+                _fn("app_thread", "app_thread", "app/main.c", 5, signature="int(void *)"),
+                _fn(
+                    "main",
+                    "main",
+                    "app/main.c",
+                    10,
+                    [
+                        _call("pthread_create", args=["worker_entry"]),
+                        _call("qsort", args=["cmp_cb", "local_cb_0", "strcmp", "unrelated_cb"]),
+                    ],
+                ),
+            ],
+            "address_taken": ["local_cb_0", "app_thread"],
+        },
+    )
+    b.resolve()
+    assert b.thread_entries == {"lib/worker.c#worker_entry", "app/main.c#app_thread"}
+    assert b.concurrent == {"app", "libworker.a"}
+    assert b.edges[("app/main.c#main", "lib/worker.c#worker_entry", "indirect")] == {"thread-spawn"}
+    assert b.edges[("lib/worker.c#spawn_from_lib", "app/main.c#app_thread", "indirect")] == {"thread-spawn"}
+    assert b.edges[("app/main.c#main", "lib/worker.c#cmp_cb", "indirect")] == {"callback-arg"}
+    assert b.edges[("app/main.c#main", "app/main.c#local_cb", "indirect")] == {"callback-arg"}
+    assert ("app/main.c#main", "lib/other.c#unrelated_cb", "indirect") not in b.edges
+
+
+@pytest.mark.unit
+def test_selftest_validates_schemas_4_5_7_8_with_mocked_runner(monkeypatch):
+    def _make_dump(tree: str) -> dict:
+        def fn(k, name, file, line, **kw):
+            return {
+                "kernel_name": k,
+                "name": name,
+                "loc": f"{file}:{line}",
+                "root": f"{tree}/{kw.pop('root_file', file)}",
+                "first_line": line,
+                "last_line": line + 1,
+                "static": kw.pop("static", False),
+                "inline": kw.pop("inline", False),
+                "constructor": kw.pop("constructor", False),
+                "signature": kw.pop("signature", "int(int)"),
+                "loops": kw.pop("loops", 0),
+                "cyclomatic": 1,
+                "formals": [],
+                "writes": kw.pop("writes", {"pointer": 0, "params": [], "globals": []}),
+                "address_refs": kw.pop("address_refs", []),
+                "global_refs": kw.pop("global_refs", []),
+                "calls": kw.pop("calls", []),
+            }
+
+        return {
+            "schema": 8,
+            "functions": [
+                fn("helper", "helper", "a.c", 1, static=True),
+                fn("helper_0", "helper", "b.c", 2, static=True),
+                fn("inc_h", "inc_h", "h.h", 1, static=True, inline=True, root_file="b.c"),
+                fn("twice", "twice", "a.c", 2),
+                fn("pub_twice", "pub_twice", "a.c", 19),
+                fn("apply", "apply", "a.c", 3, calls=[_indirect("int(int)", "f")]),
+                fn(
+                    "run_a",
+                    "run_a",
+                    "a.c",
+                    4,
+                    address_refs=["twice"],
+                    calls=[_call("apply", args=["twice"]), _call("helper")],
+                ),
+                fn(
+                    "run_pub",
+                    "run_pub",
+                    "a.c",
+                    20,
+                    address_refs=["pub_twice"],
+                    calls=[_call("apply", args=["pub_twice"])],
+                ),
+                fn("run_b", "run_b", "b.c", 4, loops=1, calls=[_call("helper_0", "helper"), _call("inc_h")]),
+                fn(
+                    "fill",
+                    "fill",
+                    "a.c",
+                    6,
+                    writes={"pointer": 1, "params": ["p"], "globals": ["counter"]},
+                    global_refs=["counter"],
+                ),
+                fn("write_field", "write_field", "a.c", 22, writes={"pointer": 1, "params": ["s"], "globals": []}),
+                fn("use_table", "use_table", "a.c", 8, global_refs=["table"]),
+                fn("use_local_table", "use_local_table", "a.c", 10, global_refs=["sl"]),
+                fn("use_compound", "use_compound", "a.c", 11, address_refs=["twice"]),
+                fn("use_cast", "use_cast", "a.c", 12, address_refs=["twice"]),
+                fn("init_ctor", "init_ctor", "a.c", 13, constructor=True),
+                fn("sink_str", "sink_str", "a.c", 14, signature="int(char *)"),
+                fn(
+                    "call_lits",
+                    "call_lits",
+                    "a.c",
+                    15,
+                    signature="int()",
+                    calls=[
+                        {
+                            "kernel_name": "sink_str",
+                            "name": "sink_str",
+                            "indirect": False,
+                            "function_args": [],
+                            "literal_args": {"0": "init"},
+                            "initializer": True,
+                            "loc": "a.c:15:25-15:40",
+                        },
+                        {
+                            "kernel_name": "sink_str",
+                            "name": "sink_str",
+                            "indirect": False,
+                            "function_args": [],
+                            "literal_args": {"0": "body"},
+                            "initializer": False,
+                            "loc": "a.c:15:55-15:70",
+                        },
+                    ],
+                ),
+            ],
+            "globals": [
+                {
+                    "name": "counter",
+                    "kernel_name": "counter",
+                    "loc": "a.c:5",
+                    "root": f"{tree}/a.c",
+                    "static": False,
+                    "const": False,
+                    "has_init": False,
+                    "type": "int",
+                    "raw_type": "int",
+                    "size": 4,
+                    "init_functions": [],
+                    "init_globals": [],
+                },
+                {
+                    "name": "table",
+                    "kernel_name": "table",
+                    "loc": "a.c:7",
+                    "root": f"{tree}/a.c",
+                    "static": False,
+                    "const": False,
+                    "has_init": True,
+                    "type": "int (*[1])(int)",
+                    "raw_type": "int (*[1])(int)",
+                    "size": 8,
+                    "init_functions": ["twice"],
+                    "init_globals": [],
+                },
+                {
+                    "name": "sl",
+                    "kernel_name": "sl",
+                    "loc": "a.c:10",
+                    "root": f"{tree}/a.c",
+                    "static": True,
+                    "const": False,
+                    "has_init": True,
+                    "type": "int (*[1])(int)",
+                    "raw_type": "int (*const [1])(int)",
+                    "size": 8,
+                    "init_functions": ["twice"],
+                    "init_globals": [],
+                },
+                {
+                    "name": "pub_schema",
+                    "kernel_name": "pub_schema",
+                    "loc": "a.c:17",
+                    "root": f"{tree}/a.c",
+                    "static": False,
+                    "const": True,
+                    "has_init": True,
+                    "type": "struct schema_desc_s",
+                    "raw_type": "schema_desc_t const",
+                    "size": 8,
+                    "init_functions": [],
+                    "init_globals": [],
+                },
+                {
+                    "name": "tentative_schema",
+                    "kernel_name": "tentative_schema",
+                    "loc": "a.c:18",
+                    "root": f"{tree}/a.c",
+                    "static": False,
+                    "const": True,
+                    "has_init": False,
+                    "type": "struct schema_desc_s",
+                    "raw_type": "schema_desc_t const",
+                    "size": 8,
+                    "init_functions": [],
+                    "init_globals": [],
+                },
+            ],
+            "address_taken": ["twice", "pub_twice"],
+            "declared": [],
+        }
+
+    def run_with_mutation(mutate):
+        def fake_compile(work_dir, runner=None, dump_source=None):
+            return Path(work_dir) / "dump.cmxs", ""
+
+        def fake_runner(cmd, **kw):
+            env = kw.get("env") or {}
+            tree = str(kw.get("cwd"))
+            dump = _make_dump(tree)
+            mutate(dump)
+            Path(env[pm.DUMP_OUT_ENV]).write_text(json.dumps(dump), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(pm, "compile_dump_module", fake_compile)
+        return pm.selftest(runner=fake_runner)
+
+    ok_res = run_with_mutation(lambda _d: None)
+    assert ok_res == {"ok": True, "status": "ok", "reason": ""}
+
+    bad_attr = run_with_mutation(
+        lambda d: next(g for g in d["globals"] if g["name"] == "pub_schema").update(
+            raw_type='schema_desc_t const __attribute__((__visibility__("default")))'
+        )
+    )
+    assert not bad_attr["ok"] and "pub_schema" in bad_attr["reason"]
+
+    bad_write = run_with_mutation(
+        lambda d: next(f for f in d["functions"] if f["name"] == "write_field")["writes"].update(params=[])
+    )
+    assert not bad_write["ok"] and "write_field" in bad_write["reason"]
+
+    bad_lit = run_with_mutation(
+        lambda d: d["globals"].append(
+            {
+                "name": "__fc_lit_string_0",
+                "kernel_name": "__fc_lit_string_0",
+                "loc": "a.c:15",
+                "static": True,
+                "type": "char [5]",
+            }
+        )
+    )
+    assert not bad_lit["ok"] and "string literal" in bad_lit["reason"]
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_phase0_dump_attributes_schema8_and_pointer_writes_in_docker():
+    require_docker_images(ANALYSIS_IMAGE)
+    probe = r"""
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, "/opt/framac-pipeline/scripts")
+import api_harness_analysis as aha
+import api_harness_types as aht
+import phase0_model as pm
+
+src = '''
+typedef struct desc_s { int tag; int flags; } desc_t;
+typedef const struct cdesc_s { int id; } cdesc_t;
+
+__attribute__((__visibility__("default"))) const desc_t pub_desc = { 1, 2 };
+cdesc_t typedef_const_desc = { 7 };
+const desc_t tentative_desc;
+
+int __attribute__((__visibility__("default"))) __attribute__((__nonnull__(1)))
+pub_cb(const char *s) { return s ? (int)s[0] : 0; }
+
+int invoke_cb(int (*fn)(const char *), const char *s) { return fn(s); }
+int call_sites_fn(void) {
+    int a = invoke_cb(pub_cb, "first");
+    int b = 0;
+    b = invoke_cb(pub_cb, "second");
+    return a + b;
+}
+
+struct holder { int *buf; };
+void write_buf(struct holder *h) { h->buf[0] = 99; }
+'''
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "probe.c").write_text(src, encoding="utf-8")
+    mod, why = pm.compile_dump_module(root, dump_source=pm.DUMP_SOURCE)
+    assert mod is not None, why
+    job = {"key": "probe", "compiles": [{"source": "probe.c", "flags": [], "system_flags": []}]}
+    res = pm.framac_parse(job, str(root), None, mod, root / "logs", broker=False)
+    assert res["status"] == "ok", res
+    dump = res["dump"]
+    assert dump.get("schema", 0) >= 8, dump
+    assert not any(str(g.get("name") or "").startswith("__fc_lit_") for g in dump.get("globals") or []), dump["globals"]
+    b = pm.ModelBuilder({"units": {"u": {"kind": "static_lib", "files": ["probe.c"], "links": []}}}, str(root))
+    b.add_dump(["u"], dump, sources=["probe.c"])
+    b.resolve()
+    assert b.functions["probe.c#pub_cb"]["signature"] == "int(char *)"
+    assert ("probe.c#invoke_cb", "probe.c#pub_cb", "indirect") in b.edges
+    assert b.functions["probe.c#write_buf"]["writes"]["params"] == ["h"]
+    pub_g = b.global_vars["probe.c#pub_desc"]
+    assert pub_g["const"] is True and pub_g["has_init"] is True
+    assert pub_g["type"] == "struct desc_s" and "desc_t" in pub_g["raw_type"]
+    assert "__attribute" not in pub_g["type"] and "__attribute" not in pub_g["raw_type"]
+    tconst_g = b.global_vars["probe.c#typedef_const_desc"]
+    assert tconst_g["const"] is True and tconst_g["has_init"] is True
+    tent_g = b.global_vars["probe.c#tentative_desc"]
+    assert tent_g["const"] is True and tent_g["has_init"] is False
+    idx = aha._schema_instances_index(b.global_vars, unit="u")
+    assert [g["name"] for g in idx["desc_t"]] == ["pub_desc"]
+    assert [g["name"] for g in idx["cdesc_t"]] == ["typedef_const_desc"]
+    api = aht.ApiInfo()
+    aha._record_schema_extern(api, idx["desc_t"][0], "struct desc_s")
+    assert "__attribute" not in api.schema_externs["pub_desc"]
+    print(json.dumps({"ok": True}))
+"""
+    proc = subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", "none",
+            "-v", f"{ROOT / 'scripts'}:/opt/framac-pipeline/scripts:ro",
+            "--entrypoint", "python3", ANALYSIS_IMAGE, "-c", probe,
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["ok"] is True
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_phase0_alias_strict_compile_and_narrowing_in_docker():
+    require_docker_images(ANALYSIS_IMAGE)
+    probe = r"""
+import json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, "/opt/framac-pipeline/scripts")
+import phase0_model as pm
+
+src = '''
+int a(int x) { return x + 1; }
+int b(int x) { return x + 2; }
+int c(int x) { return x + 3; }
+
+int pick(int flag, int x) {
+    int (*p)(int) = flag ? a : c;
+    return p(x);
+}
+
+int apply(int (*f)(int), int x) {
+    return f(x);
+}
+
+int main(int argc, char **argv) {
+    (void)argv;
+    return pick(argc, 1) + apply(b, 2);
+}
+'''
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    # 1. Strict compile: 0 warnings and 0 deprecation alerts (no -w -a, no -alert -deprecated).
+    ml = root / "phase0_alias.ml"
+    shutil.copyfile("/opt/framac-pipeline/scripts/phase0_alias.ml", ml)
+    comp = subprocess.run(
+        [
+            "ocamlfind", "ocamlopt", "-shared",
+            "-package", "frama-c.kernel,frama-c-alias.core,unix",
+            ml.name, "-o", "phase0_alias.cmxs",
+        ],
+        cwd=root, capture_output=True, text=True, check=False,
+    )
+    assert comp.returncode == 0, comp.stdout + comp.stderr
+    assert comp.stdout == "" and comp.stderr == "", f"warnings/alerts: {comp.stdout!r} {comp.stderr!r}"
+
+    # 2. Load alongside phase0_dump.cmxs and confirm site matching and target narrowing.
+    dump_mod, why = pm.compile_dump_module(root, dump_source=pm.DUMP_SOURCE)
+    assert dump_mod is not None, why
+    src_file = root / "cb.c"
+    src_file.write_text(src, encoding="utf-8")
+    dump_out = root / "dump.json"
+    alias_out = root / "alias.json"
+    env = dict(os.environ)
+    env[pm.DUMP_OUT_ENV] = str(dump_out)
+    env[pm.ALIAS_OUT_ENV] = str(alias_out)
+    proc = subprocess.run(
+        [
+            "frama-c", "-no-unicode", "-no-annot",
+            "-keep-unused-functions", "all",
+            "-machdep", "gcc_x86_64",
+            str(src_file),
+            "-load-module", str(dump_mod),
+            "-load-module", str(root / "phase0_alias.cmxs"),
+        ],
+        cwd=root, env=env, capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    dump = json.loads(dump_out.read_text(encoding="utf-8"))
+    alias = json.loads(alias_out.read_text(encoding="utf-8"))
+    assert alias["status"] == "ok", alias
+
+    alias_by_fn = {f["kernel_name"]: f["sites"] for f in alias["functions"]}
+    dump_by_fn = {
+        f["kernel_name"]: [c for c in f.get("calls") or [] if c.get("indirect")]
+        for f in dump["functions"]
+    }
+    assert alias_by_fn["pick"][0]["status"] == "targets"
+    assert sorted(alias_by_fn["pick"][0]["targets"]) == ["a", "c"]
+    assert alias_by_fn["apply"][0]["status"] == "no_targets"
+    # Expression and location strings match phase0_dump.ml one-to-one.
+    for fn_name in ("pick", "apply"):
+        a_site = alias_by_fn[fn_name][0]
+        d_site = dump_by_fn[fn_name][0]
+        assert (a_site["expr"], a_site["loc"]) == (d_site["expr"], d_site["loc"]), (a_site, d_site)
+    print(json.dumps({"ok": True}))
+"""
+    proc = subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", "none",
+            "-v", f"{ROOT / 'scripts'}:/opt/framac-pipeline/scripts:ro",
+            "--entrypoint", "python3", ANALYSIS_IMAGE, "-c", probe,
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["ok"] is True
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

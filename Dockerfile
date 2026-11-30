@@ -196,8 +196,9 @@ RUN chmod -R a+rX /opt/framac-pipeline \
     && chmod a+x /opt/framac-pipeline/scripts/*.py /opt/framac-pipeline/scripts/*.sh \
     && mkdir -p /home/opam/.cache /framac-run /framac-scratch /framac-cache \
     && chmod 1777 /home/opam /home/opam/.cache /framac-run /framac-scratch /framac-cache
-# The Phase 0 model's dump module must compile and load against this kernel.
-RUN python3 /opt/framac-pipeline/scripts/phase0_model.py selftest
+# The Phase 0 model and kernel AST dump modules must compile and load against this kernel.
+RUN python3 /opt/framac-pipeline/scripts/phase0_model.py selftest \
+    && python3 /opt/framac-pipeline/scripts/kernel_ast.py selftest
 
 WORKDIR /framac-run
 ENTRYPOINT ["/bin/bash", "-lc"]

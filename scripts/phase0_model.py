@@ -154,7 +154,10 @@ ALIAS_TIMEOUT_ENV = "FRAMAC_P0_ALIAS_TIMEOUT"
 ALIAS_TIMEOUT_S = 300
 ALIAS_DEFAULT = False  # I4: measured, not adopted (docs/plans/archive/phase0-redesign.md §7)
 
-_LOC_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?:-\d+)?(?::\d+(?:-\d+)?)?$")
+# Fileloc.pretty: `file:12`, `file:12-15`, `file:12:3`, `file:12:3-9`, `file:12-15:3-9`, `file:12:3-15:9`
+# (matches scripts/kernel_ast.py so `a.c:12:3-15:9` parses as `("a.c", 12)`, never `("a.c:12", 3)`).
+_LOC_RE = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?:-\d+(?::\d+(?:-\d+)?)?|:\d+-\d+:\d+|:\d+(?:-\d+)?)?$")
+_ATTR_START_RE = re.compile(r"\b__attribute(?:__)?\s*\(")
 _LINE_MARKER_RE = re.compile(r'^#\s*(?:line\s+)?\d+\s+"(?P<file>[^"]*)"')
 _OBJECT_DEFINE_RE = re.compile(r"^#define\s+(?P<name>[A-Za-z_]\w*)\s+(?P<value>[A-Za-z_]\w*)\s*$")
 _CI_NODE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"\\]+)(?:\\n([^":]+):(\d+))?')
@@ -170,6 +173,7 @@ LINE_DIRECTIVE_DIR = "line-directives"
 C_TEXT_SUFFIXES = (".c", ".h", ".inc")
 
 _SELFTEST_FILES = {
+    "h.h": "static inline int inc_h(int x) { return x + 2; }\n",
     "a.c": (
         "static int helper(int x) { return x + 1; }\n"
         "int twice(int x) { return 2 * x; }\n"
@@ -184,11 +188,21 @@ _SELFTEST_FILES = {
         "int use_compound(int x) { const struct cb_box *b = &(struct cb_box){ .fn = twice }; return b->fn(x); }\n"
         "void (*use_cast(void))(void) { return (void (*)(void))twice; }\n"
         "static void __attribute__((constructor)) init_ctor(void) { counter = 1; }\n"
+        "int sink_str(const char *s) { return s ? (int)s[0] : 0; }\n"
+        'int call_lits(void) { int a = sink_str("init"); int b = 0; b = sink_str("body"); return a + b; }\n'
+        "typedef struct schema_desc_s { int tag; int count; } schema_desc_t;\n"
+        '__attribute__((__visibility__("default"))) const schema_desc_t pub_schema = { 1, 2 };\n'
+        "const schema_desc_t tentative_schema;\n"
+        'int __attribute__((__visibility__("default"))) pub_twice(int x) { return 2 * x; }\n'
+        "int run_pub(int x) { return apply(pub_twice, x); }\n"
+        "struct buf_box { int *buf; };\n"
+        "void write_field(struct buf_box *s) { s->buf[0] = 42; }\n"
     ),
     "b.c": (
+        '#include "h.h"\n'
         "static int helper(int x) { return x - 1; }\n"
         "int apply(int (*f)(int), int x);\n"
-        "int run_b(int x) { int s = 0; for (int i = 0; i < x; i++) s += helper(i); return s; }\n"
+        "int run_b(int x) { int s = 0; for (int i = 0; i < x; i++) s += helper(i); return inc_h(s); }\n"
     ),
 }
 
@@ -357,6 +371,68 @@ def _body_facts(fn: dict, literals: bool = True) -> dict:
 def parse_location(loc: str) -> tuple[str, int] | None:
     m = _LOC_RE.match((loc or "").strip())
     return (m.group("file"), int(m.group("line"))) if m else None
+
+
+def _match_parens(text: str, start: int) -> int:
+    """Index of the `)` matching `text[start] == '('`, skipping quoted strings, or -1 if unbalanced."""
+    depth = 0
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\"'":
+            j = i + 1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def strip_gcc_attributes(text: str) -> str:
+    """
+    `text` without balanced GCC `__attribute((...))` / `__attribute__((...))` groups (handling nested
+    parentheses and quoted string arguments). Unbalanced groups are left intact.
+    """
+    if "__attribute" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    while (m := _ATTR_START_RE.search(text, i)) is not None:
+        end = _match_parens(text, m.end() - 1)
+        if end < 0:
+            break
+        out.append(text[i : m.start()])
+        out.append(" ")
+        i = end + 1
+    out.append(text[i:])
+    return " ".join("".join(out).split())
+
+
+def normalize_signature(sig: str) -> str:
+    """
+    Canonical form of a model function signature for indirect-call type matching. Unattributed
+    signatures are returned verbatim; attributed signatures (from legacy dumps written before
+    phase0_dump.ml stripped attributes) have GCC `__attribute__((...))` groups removed and delimiter
+    spacing restored so they match unattributed function-pointer signatures.
+    """
+    if "__attribute" not in sig:
+        return sig
+    cleaned = strip_gcc_attributes(sig)
+    while "* *" in cleaned:
+        cleaned = cleaned.replace("* *", "**")
+    cleaned = re.sub(r"\s+\((?!\*)", "(", cleaned)
+    cleaned = re.sub(r"\(\s+", "(", cleaned)
+    cleaned = re.sub(r"\s+([,)])", r"\1", cleaned)
+    cleaned = re.sub(r",\s+", ",", cleaned)
+    return cleaned.strip()
 
 
 def snapshot_dirs(snapshot_root: str | None, system_flags: Iterable[str]) -> list[str]:
@@ -1437,9 +1513,18 @@ class ModelBuilder:
                     self.edges[(caller, callee, "direct")].add(SOURCE_FRAMAC)
                     self._record_arg_sizes(caller, callee, call)
                     continue
-                args = [kmap.get(a) for a in call.get("function_args") or []]
+                resolved_args: list[str] = []
+                unresolved_args: list[str] = []
+                for a in call.get("function_args") or []:
+                    arg_fid = kmap.get(a)
+                    if arg_fid:
+                        resolved_args.append(arg_fid)
+                    elif a:
+                        unresolved_args.append(a)
                 for u in units:
-                    self.pending_calls.append((u, caller, {**call, "resolved_args": args}))
+                    self.pending_calls.append(
+                        (u, caller, {**call, "resolved_args": resolved_args, "unresolved_args": unresolved_args})
+                    )
 
     def add_gcc(self, units: list[str], g: dict) -> None:
         self.failed_units.update(units)
@@ -1563,9 +1648,12 @@ class ModelBuilder:
             self.externals.add(name)
             if name:
                 self.external_calls[caller].add(name)
-            for fid in call.get("resolved_args") or []:
-                if not fid:
-                    continue
+            arg_fids = [fid for fid in (call.get("resolved_args") or []) if fid]
+            for arg_name in call.get("unresolved_args") or []:
+                fid = self._lookup_global(unit, arg_name)
+                if fid and fid not in arg_fids:
+                    arg_fids.append(fid)
+            for fid in arg_fids:
                 if name in THREAD_SPAWNERS:
                     self.thread_entries.add(fid)
                     self.concurrent.add(unit)
@@ -1582,7 +1670,8 @@ class ModelBuilder:
                 if any(u in prog for u in site["units"]):
                     for u in prog:
                         pool |= self.taken.get(u, set())
-            cands = sorted(f for f in pool if self.functions[f]["signature"] == site["signature"])
+            site_sig = normalize_signature(site["signature"])
+            cands = sorted(f for f in pool if normalize_signature(self.functions[f]["signature"]) == site_sig)
             kept, reason = self._narrow(site, cands, alias)
             site["candidates"] = kept
             site.update(
@@ -1919,7 +2008,8 @@ def validate_model(model: dict) -> list[str]:
 
 
 def selftest(runner: Runner | None = None) -> dict:
-    """Compile the dump module and check it on a known two-file program."""
+    """Compile the dump module and check it on a known multi-file program covering dump schemas 3-8."""
+    c_files = sorted(n for n in _SELFTEST_FILES if n.endswith(".c"))
     with tempfile.TemporaryDirectory(prefix="framac-p0-selftest-") as tmp:
         root = Path(tmp)
         for name, text in _SELFTEST_FILES.items():
@@ -1929,35 +2019,45 @@ def selftest(runner: Runner | None = None) -> dict:
             return {"ok": False, "status": "compile_failed", "reason": why[-2000:]}
         job = {
             "key": "selftest",
-            "compiles": [{"source": n, "flags": [], "system_flags": []} for n in sorted(_SELFTEST_FILES)],
+            "compiles": [{"source": n, "flags": [], "system_flags": []} for n in c_files],
         }
         res = framac_parse(job, str(root), None, module, root / "logs", broker=False, runner=runner)
         if res["status"] != "ok":
             return {"ok": False, "status": res["status"], "reason": res.get("error", "")}
+        dump = res["dump"]
         builder = ModelBuilder(
-            {"units": {"selftest": {"kind": "static_lib", "files": sorted(_SELFTEST_FILES), "links": []}}}, str(root)
+            {"units": {"selftest": {"kind": "static_lib", "files": c_files, "links": []}}}, str(root)
         )
-        builder.add_dump(["selftest"], res["dump"])
+        builder.add_dump(["selftest"], dump, sources=c_files)
         builder.resolve()
     want_fns = {
         "a.c#helper",
         "b.c#helper",
+        "h.h#inc_h",
         "a.c#twice",
+        "a.c#pub_twice",
         "a.c#apply",
         "a.c#run_a",
+        "a.c#run_pub",
         "b.c#run_b",
         "a.c#fill",
+        "a.c#write_field",
         "a.c#use_table",
         "a.c#use_local_table",
         "a.c#use_compound",
         "a.c#use_cast",
         "a.c#init_ctor",
+        "a.c#sink_str",
+        "a.c#call_lits",
     }
     edges = {(a, b, k) for (a, b, k) in builder.edges}
     want_edges = {
         ("a.c#run_a", "a.c#helper", "direct"),
+        ("a.c#run_pub", "a.c#apply", "direct"),
         ("b.c#run_b", "b.c#helper", "direct"),
+        ("b.c#run_b", "h.h#inc_h", "direct"),
         ("a.c#apply", "a.c#twice", "indirect"),
+        ("a.c#apply", "a.c#pub_twice", "indirect"),
     }
     loops = builder.functions.get("b.c#run_b", {}).get("loops")
     problems = []
@@ -1970,13 +2070,61 @@ def selftest(runner: Runner | None = None) -> dict:
     writes = builder.functions.get("a.c#fill", {}).get("writes") or {}
     if writes.get("params") != ["p"] or writes.get("globals") != ["counter"] or not writes.get("pointer"):
         problems.append(f"fill writes {writes}")
+    wf_writes = builder.functions.get("a.c#write_field", {}).get("writes") or {}
+    if wf_writes.get("params") != ["s"] or not wf_writes.get("pointer"):
+        problems.append(f"write_field writes {wf_writes}")
     if "a.c#counter" not in builder.global_vars:
         problems.append(f"globals {sorted(builder.global_vars)}")
+    pub_sig = (builder.functions.get("a.c#pub_twice") or {}).get("signature")
+    if pub_sig != "int(int)":
+        problems.append(f"pub_twice signature {pub_sig!r}")
+    # Schemas 4 & 5: string-literal arguments (`call_sites`) and `initializer` (true vs false),
+    # with Frama-C's synthetic `__fc_lit_string*` globals excluded from the raw dump.
+    call_sites = (builder.functions.get("a.c#call_lits") or {}).get("call_sites") or []
+    got_sites = [(s.get("callee"), s.get("literals"), s.get("initializer")) for s in call_sites]
+    want_sites = [("sink_str", {"0": "init"}, True), ("sink_str", {"0": "body"}, False)]
+    if got_sites != want_sites or any(int(s.get("line") or 0) <= 0 for s in call_sites):
+        problems.append(f"call_lits call_sites {call_sites}")
+    lit_globals = [g.get("name") for g in dump.get("globals") or [] if str(g.get("name") or "").startswith("__fc_lit_")]
+    if lit_globals:
+        problems.append(f"string literal globals leaked {lit_globals}")
+    # Schema 7: `root` names the compiled source of an included header definition while `loc` keeps the header.
+    raw_inc = next((f for f in dump.get("functions") or [] if f.get("name") == "inc_h"), None)
+    inc_loc = parse_location(str((raw_inc or {}).get("loc") or ""))
+    inc_root = str((raw_inc or {}).get("root") or "")
+    inc_rec = builder.functions.get("h.h#inc_h") or {}
+    if (
+        raw_inc is None
+        or inc_loc is None
+        or Path(inc_loc[0]).name != "h.h"
+        or Path(inc_root).name != "b.c"
+        or not inc_rec.get("header")
+    ):
+        problems.append(f"schema 7 root/loc {raw_inc!r}")
+    # Schema 8: `const`, `has_init`, and attribute-free `type`/`raw_type` on globals.
+    pub_schema = builder.global_vars.get("a.c#pub_schema") or {}
+    tentative = builder.global_vars.get("a.c#tentative_schema") or {}
+    counter_g = builder.global_vars.get("a.c#counter") or {}
+    if (
+        pub_schema.get("const") is not True
+        or pub_schema.get("has_init") is not True
+        or pub_schema.get("type") != "struct schema_desc_s"
+        or "schema_desc_t" not in str(pub_schema.get("raw_type") or "")
+        or "__attribute" in str(pub_schema.get("type") or "")
+        or "__attribute" in str(pub_schema.get("raw_type") or "")
+    ):
+        problems.append(f"pub_schema {pub_schema}")
+    if tentative.get("const") is not True or tentative.get("has_init") is not False:
+        problems.append(f"tentative_schema {tentative}")
+    if counter_g.get("const") is not False or counter_g.get("has_init") is not False:
+        problems.append(f"counter schema8 {counter_g}")
     # Address flow (dump schema 6): `run_a`, `use_compound`, `use_cast` take `twice`'s address;
-    # `table` and static-local `sl` hold it in initializers; `use_table` and `use_local_table` read
-    # them; `fill` and `init_ctor` write `counter`; `init_ctor` is a constructor; globals carry size.
+    # `run_pub` takes `pub_twice`'s address; `table` and static-local `sl` hold `twice` in
+    # initializers; `use_table` and `use_local_table` read them; `fill` and `init_ctor` write
+    # `counter`; `init_ctor` is a constructor; globals carry size.
     flow = {
         "run_a address_refs": (builder.functions.get("a.c#run_a") or {}).get("address_refs"),
+        "run_pub address_refs": (builder.functions.get("a.c#run_pub") or {}).get("address_refs"),
         "use_compound address_refs": (builder.functions.get("a.c#use_compound") or {}).get("address_refs"),
         "use_cast address_refs": (builder.functions.get("a.c#use_cast") or {}).get("address_refs"),
         "use_table global_refs": (builder.functions.get("a.c#use_table") or {}).get("global_refs"),
@@ -1991,6 +2139,7 @@ def selftest(runner: Runner | None = None) -> dict:
     }
     want_flow = {
         "run_a address_refs": ["a.c#twice"],
+        "run_pub address_refs": ["a.c#pub_twice"],
         "use_compound address_refs": ["a.c#twice"],
         "use_cast address_refs": ["a.c#twice"],
         "use_table global_refs": ["a.c#table"],

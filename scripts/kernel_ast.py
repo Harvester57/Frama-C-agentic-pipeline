@@ -51,10 +51,35 @@ _LOC_RE = re.compile(
     r"(?:-(?P<end>\d+)(?::\d+(?:-\d+)?)?|:\d+-(?P<end2>\d+):\d+|:\d+(?:-\d+)?)?$"
 )
 _NOTE_LIMIT = 2000
-_SELFTEST_SOURCE = """int total(const int *a, int n) {
+_SELFTEST_HEADER = """#ifndef SELFTEST_FOO_H
+#define SELFTEST_FOO_H
+int helper(int x);
+#endif
+"""
+_SELFTEST_A = """#include "foo.h"
+int total(const int *a, int n) {
   int s = 0;
   for (int i = 0; i < n; i++) s += a[i];
-  return s;
+  return s + helper(n);
+}
+"""
+_SELFTEST_B = """#include "foo.h"
+#include <stdarg.h>
+struct pair { int first; int second; };
+int helper(int x) { return x + 1; }
+int init_read(const int *p) {
+  struct pair q = { *p, p[1] };
+  return q.first + q.second;
+}
+int log_sum(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int v = va_arg(ap, int);
+  va_end(ap);
+  return n + v;
+}
+int __attribute__((__visibility__("default"))) exported_fn(int x) {
+  return x;
 }
 """
 
@@ -286,15 +311,36 @@ def call_graph(functions: Iterable[dict]) -> dict:
 
 
 def selftest(runner: Callable | None = None) -> dict:
-    """Compile and load the dump, and check it on one known loop."""
+    """Compile and load the dump, and verify its core invariants on a two-file program."""
     with tempfile.TemporaryDirectory(prefix="framac-kernel-ast-selftest-") as tmp:
-        source = Path(tmp) / "selftest.c"
-        source.write_text(_SELFTEST_SOURCE, encoding="utf-8")
-        res = dump_kernel_ast([str(source)], cwd=Path(tmp), runner=runner)
-    functions = res.get("functions") or []
-    loops = (functions[0].get("loops") or []) if functions else []
-    ok = res.get("status") == "ok" and len(loops) == 1 and loops[0].get("guard") == "i < n"
-    return {"ok": ok, "status": res.get("status"), "reason": res.get("reason") or ("" if ok else "unexpected dump")}
+        root = Path(tmp)
+        (root / "foo.h").write_text(_SELFTEST_HEADER, encoding="utf-8")
+        src_a = root / "a.c"
+        src_b = root / "b.c"
+        src_a.write_text(_SELFTEST_A, encoding="utf-8")
+        src_b.write_text(_SELFTEST_B, encoding="utf-8")
+        res = dump_kernel_ast([str(src_a), str(src_b)], cppflags="-I.", cwd=root, runner=runner)
+    if res.get("status") != "ok":
+        return {"ok": False, "status": res.get("status"), "reason": res.get("reason") or "dump failed"}
+    by_name = {str(fn.get("name")): fn for fn in res.get("functions") or []}
+    problems: list[str] = []
+    total_loops = (by_name.get("total") or {}).get("loops") or []
+    if len(total_loops) != 1 or total_loops[0].get("guard") != "i < n":
+        problems.append(f"total loops {total_loops!r}")
+    helper_loc = parse_location((by_name.get("helper") or {}).get("loc"))
+    if not helper_loc["known"] or Path(helper_loc["file"]).name != "b.c":
+        problems.append(f"helper loc {(by_name.get('helper') or {}).get('loc')!r}")
+    init_reads = (by_name.get("init_read") or {}).get("reads") or []
+    if not any(r.get("base") == "p" and r.get("through_pointer") for r in init_reads):
+        problems.append(f"init_read reads {init_reads!r}")
+    log_fn = by_name.get("log_sum") or {}
+    if log_fn.get("variadic") is not True:
+        problems.append(f"log_sum variadic {log_fn.get('variadic')!r}")
+    exp_ret = str((by_name.get("exported_fn") or {}).get("return_type") or "")
+    if exp_ret != "int" or "__attribute" in exp_ret:
+        problems.append(f"exported_fn return_type {exp_ret!r}")
+    ok = not problems
+    return {"ok": ok, "status": res.get("status"), "reason": "" if ok else "; ".join(problems)}
 
 
 def main(argv: list[str] | None = None) -> int:
