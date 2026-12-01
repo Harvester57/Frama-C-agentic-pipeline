@@ -140,20 +140,20 @@ Pinned Contract C semantics:
 
 ## Pinned Step 0 Corpus Summary
 
-[`./corpus/manifest.json`](./corpus/manifest.json) pins **8 distinct C/ACSL projects** (3 `proved_suite` + 5 `real_c_slice`, excluding `upstream-smoke` which is strictly `smoke_only`) verified inside `framac-analysis:latest` (`-wp -wp-rte -wp-split -wp-cache none -wp-prover none`):
+[`./corpus/manifest.json`](./corpus/manifest.json) pins **8 distinct C/ACSL projects** (3 `proved_suite` + 5 `real_c_slice`, excluding `upstream-smoke` which is strictly `smoke_only`) verified inside `framac-analysis:latest` against `wp_sched_probe.cmxs` (`WP_SCHED_MODE=features`, true post-Qed non-trivial goals after `Wpo.compute`):
 
-| Project | Category | Units | Verified Non-Qed VCs | Theories & Workload Profile |
+| Project | Category | Units | Verified Post-Qed Non-Qed VCs | Theories & Workload Profile |
 | :--- | :--- | :---: | :---: | :--- |
-| `frama-c-wp-tests` | `proved_suite` | 20 | 374 | Bitvectors, IEEE floats/reals, nonlinear/div_mod, inductive/gallery proofs |
-| `acsl-by-example` | `proved_suite` | 11 | 427 | Quantified array/loop/heap/sorting invariants and lemmas (v33.0.1) |
-| `verker` | `proved_suite` | 10 | 474 | Linux kernel C string/memory/bitop/nonlinear (`int_sqrt`, `_parse_integer`) proofs |
-| `x509-parser` | `real_c_slice` | 3 | 275 | ANSSI X.509 ASN.1 DER bit/length/time parser with ACSL contracts + RTEs |
-| `libmnl` | `real_c_slice` | 4 | 319 | Netlink library slices with real ACSL contracts and residual intermediate VCs |
-| `qcbor` | `real_c_slice` | 2 | 292 | IEEE-754 half/single/double bit conversions (`ieee754.c`) + `UsefulBuf.c` bounds/RTEs |
-| `minmea` | `real_c_slice` | 2 | 196 | NMEA GPS sentence/time parsing with strong CVC5/Z3/Alt-Ergo complementarity + RTEs |
-| `picohttpparser` | `real_c_slice` | 1 | 229 | HTTP/1.x parser loops, hex decoding, pointer bounds + realistic unprovable RTEs |
-| **Non-smoke total** | **8 projects** | **53** | **2,586** | Balanced across proved suites (`1,275`) and real C slices (`1,311`) |
-| `upstream-smoke` | `smoke_only` | 3 | 88 | [`../../docs/upstream/sources/`](../../docs/upstream/sources/README.md) (`bsearch.c`, `euclid.c`, `find.i`), skipped by default |
+| `frama-c-wp-tests` | `proved_suite` | 22 | 242 | Bitvectors, IEEE floats/reals, nonlinear/div_mod, pointers/assigns, inductive/gallery proofs |
+| `acsl-by-example` | `proved_suite` | 11 | 272 | Quantified array/loop/heap/sorting invariants and lemmas (v33.0.1) |
+| `verker` | `proved_suite` | 10 | 178 | Linux kernel C string/memory/bitop/nonlinear (`int_sqrt`, `_parse_integer`) proofs |
+| `x509-parser` | `real_c_slice` | 4 | 264 | ANSSI X.509 ASN.1 DER bit/length/string/signature parser with ACSL contracts + RTEs |
+| `libmnl` | `real_c_slice` | 4 | 180 | Netlink library slices with real ACSL contracts and residual intermediate VCs |
+| `qcbor` | `real_c_slice` | 2 | 230 | IEEE-754 half/single/double bit conversions (`ieee754.c`) + `UsefulBuf.c` bounds/RTEs |
+| `minmea` | `real_c_slice` | 2 | 172 | NMEA GPS sentence/time parsing with strong CVC5/Z3/Alt-Ergo complementarity + RTEs |
+| `picohttpparser` | `real_c_slice` | 1 | 165 | HTTP/1.x parser loops, hex decoding, pointer bounds + realistic unprovable RTEs |
+| **Non-smoke total** | **8 projects** | **56** | **1,703** | Balanced across proved suites (`692`) and real C slices (`1,011`) |
+| `upstream-smoke` | `smoke_only` | 3 | 56 | [`../../docs/upstream/sources/`](../../docs/upstream/sources/README.md) (`bsearch.c`, `euclid.c`, `find.i`), skipped by default |
 
 ### Reproducing Cached Upstream Corpus Checkouts
 

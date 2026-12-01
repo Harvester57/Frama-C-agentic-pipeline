@@ -11,7 +11,7 @@
         "-wp-rte",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 374,
+      "expected_non_qed_vcs": 242,
       "units": [
         {
           "unit_id": "gallery_binmul_noovf",
@@ -56,14 +56,14 @@
           "wp_fct": []
         },
         {
-          "unit_id": "acsl_bitwise",
-          "files": ["wp_acsl/bitwise.i"],
+          "unit_id": "gallery_strcmp",
+          "files": ["wp_gallery/string-compare.c"],
           "cppflags": [],
           "wp_fct": []
         },
         {
-          "unit_id": "acsl_bitwise2",
-          "files": ["wp_acsl/bitwise2.i"],
+          "unit_id": "acsl_bitwise",
+          "files": ["wp_acsl/bitwise.i"],
           "cppflags": [],
           "wp_fct": []
         },
@@ -122,6 +122,18 @@
           "wp_fct": []
         },
         {
+          "unit_id": "acsl_assigns_range",
+          "files": ["wp_acsl/assigns_range.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_pointer",
+          "files": ["wp_acsl/pointer.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
           "unit_id": "acsl_unit_bit_test",
           "files": ["wp_acsl/unit_bit_test.c"],
           "cppflags": [],
@@ -145,7 +157,7 @@
         "-wp-rte",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 196,
+      "expected_non_qed_vcs": 172,
       "source_url": "https://github.com/kosma/minmea.git",
       "units": [
         {
@@ -204,7 +216,7 @@
         "Typed",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 427,
+      "expected_non_qed_vcs": 272,
       "source_url": "https://github.com/fraunhoferfokus/acsl-by-example.git",
       "source_revision": "3e8cd9adf79955d9b722185f9beb4518c66d57f2",
       "units": [
@@ -294,7 +306,7 @@
         "-wp-rte",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 319,
+      "expected_non_qed_vcs": 180,
       "units": [
         {
           "unit_id": "attr",
@@ -364,7 +376,7 @@
         "Typed",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 474,
+      "expected_non_qed_vcs": 178,
       "source_url": "https://github.com/evdenis/verker.git",
       "source_revision": "8d2757738390fd5ab66b6d39335cc71466bb9d16",
       "units": [
@@ -450,7 +462,7 @@
         "-wp-split",
         "-wp-no-init-const"
       ],
-      "expected_non_qed_vcs": 275,
+      "expected_non_qed_vcs": 264,
       "source_url": "https://github.com/ANSSI-FR/x509-parser.git",
       "source_revision": "6f3bae3c52989180df6af46da1acb0329315b82a",
       "units": [
@@ -465,7 +477,13 @@
           "files": ["src/x509-utils.c", "src/x509-common.c"],
           "cppflags": ["-I/corpus/x509/src"],
           "wp_fct": [
+            "_extract_complex_tag",
+            "get_identifier",
+            "get_length",
             "parse_id_len",
+            "parse_explicit_id_len",
+            "_parse_arc",
+            "_parse_integer",
             "parse_integer",
             "parse_non_negative_integer",
             "parse_OID",
@@ -474,11 +492,28 @@
           ]
         },
         {
-          "unit_id": "x509_time_check",
+          "unit_id": "x509_common_strings",
           "files": ["src/x509-utils.c", "src/x509-common.c"],
           "cppflags": ["-I/corpus/x509/src"],
           "wp_fct": [
-            "verify_correct_time_use"
+            "check_utf8_string",
+            "check_printable_string",
+            "check_numeric_string",
+            "check_visible_string",
+            "check_ia5_string",
+            "parse_DisplayText"
+          ]
+        },
+        {
+          "unit_id": "x509_common_sigs",
+          "files": ["src/x509-utils.c", "src/x509-common.c"],
+          "cppflags": ["-I/corpus/x509/src"],
+          "wp_fct": [
+            "parse_sig_ecdsa",
+            "parse_sig_rsa_pkcs1_v15",
+            "parse_sig_rsa_ssa_pss",
+            "parse_sig_dsa",
+            "parse_sig_ed25519"
           ]
         }
       ]
@@ -493,7 +528,7 @@
         "-wp-rte",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 292,
+      "expected_non_qed_vcs": 230,
       "source_url": "https://github.com/laurencelundblade/QCBOR.git",
       "units": [
         {
@@ -528,7 +563,7 @@
         "-wp-rte",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 229,
+      "expected_non_qed_vcs": 165,
       "units": [
         {
           "unit_id": "http_headers_and_version",
@@ -558,7 +593,7 @@
         "-wp-rte",
         "-wp-split"
       ],
-      "expected_non_qed_vcs": 88,
+      "expected_non_qed_vcs": 56,
       "units": [
         {
           "unit_id": "bsearch",
