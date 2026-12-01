@@ -1,0 +1,619 @@
+{
+  "schema_version": 1,
+  "projects": [
+    {
+      "project": "frama-c-wp-tests",
+      "category": "proved_suite",
+      "host_dir": "C:/Users/Florian/OneDrive/Documents/Dev/frama-c-codebase/frama-c/plugins/wp/tests",
+      "container_mount": "/corpus/fc-wp",
+      "wp_flags": [
+        "-wp",
+        "-wp-rte",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 242,
+      "units": [
+        {
+          "unit_id": "gallery_binmul_noovf",
+          "files": ["wp_gallery/binary-multiplication-without-overflow.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_binmul",
+          "files": ["wp_gallery/binary-multiplication.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_euclid2",
+          "files": ["wp_gallery/euclid2.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_euclid3",
+          "files": ["wp_gallery/euclid3.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_exo1",
+          "files": ["wp_gallery/frama_c_exo1_solved.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_exo2",
+          "files": ["wp_gallery/frama_c_exo2_solved.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_exo3",
+          "files": ["wp_gallery/frama_c_exo3_solved.simplified.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "gallery_strcmp",
+          "files": ["wp_gallery/string-compare.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_bitwise",
+          "files": ["wp_acsl/bitwise.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_bitwise_land_mask",
+          "files": ["wp_acsl/bitwise_land_mask.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_div_mod",
+          "files": ["wp_acsl/div_mod.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_float_compare",
+          "files": ["wp_acsl/float_compare.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_float_const",
+          "files": ["wp_acsl/float_const.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_float_sign",
+          "files": ["wp_acsl/float_sign.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_classify_float",
+          "files": ["wp_acsl/classify_float.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_real",
+          "files": ["wp_acsl/real.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_sqrt_builtins",
+          "files": ["wp_acsl/sqrt_builtins.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_inductive",
+          "files": ["wp_acsl/inductive.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_assigns_range",
+          "files": ["wp_acsl/assigns_range.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_pointer",
+          "files": ["wp_acsl/pointer.i"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_unit_bit_test",
+          "files": ["wp_acsl/unit_bit_test.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "acsl_poly",
+          "files": ["wp_acsl/poly.c"],
+          "cppflags": [],
+          "wp_fct": []
+        }
+      ]
+    },
+    {
+      "project": "minmea",
+      "category": "real_c_slice",
+      "host_dir": "C:/Users/Florian/OneDrive/Documents/Dev/targets/minmea",
+      "container_mount": "/corpus/minmea",
+      "wp_flags": [
+        "-wp",
+        "-wp-rte",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 172,
+      "source_url": "https://github.com/kosma/minmea.git",
+      "units": [
+        {
+          "unit_id": "minmea_parsers_core",
+          "files": ["minmea.c"],
+          "cppflags": [
+            "-I/corpus/minmea",
+            "-D_POSIX_C_SOURCE=199309L",
+            "-D_DEFAULT_SOURCE"
+          ],
+          "wp_fct": [
+            "hex2int",
+            "minmea_sentence_id",
+            "minmea_talker_id",
+            "minmea_parse_rmc",
+            "minmea_parse_gga",
+            "minmea_parse_gll",
+            "minmea_parse_vtg",
+            "minmea_parse_zda",
+            "minmea_parse_gbs",
+            "minmea_parse_gsa",
+            "minmea_parse_gst",
+            "minmea_parse_gsv"
+          ]
+        },
+        {
+          "unit_id": "minmea_time",
+          "files": ["minmea.c"],
+          "cppflags": [
+            "-I/corpus/minmea",
+            "-D_POSIX_C_SOURCE=199309L",
+            "-D_DEFAULT_SOURCE"
+          ],
+          "wp_fct": [
+            "minmea_getdatetime",
+            "minmea_gettime"
+          ]
+        }
+      ]
+    },
+    {
+      "project": "acsl-by-example",
+      "category": "proved_suite",
+      "host_dir": "C:/Users/Florian/.cache/wp-scheduler-corpus/acsl-by-example/StandardAlgorithms",
+      "container_mount": "/corpus/abe",
+      "wp_flags": [
+        "-pp-annot",
+        "-no-unicode",
+        "-no-warn-unaligned-pointer",
+        "-rte-no-pointer-call",
+        "-wp",
+        "-wp-rte",
+        "-warn-unsigned-overflow",
+        "-warn-unsigned-downcast",
+        "-wp-model",
+        "Typed",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 272,
+      "source_url": "https://github.com/fraunhoferfokus/acsl-by-example.git",
+      "source_revision": "3e8cd9adf79955d9b722185f9beb4518c66d57f2",
+      "units": [
+        {
+          "unit_id": "binary_search",
+          "files": ["BinarySearch/binary_search.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/BinarySearch"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "lower_bound",
+          "files": ["BinarySearch/lower_bound.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/BinarySearch"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "equal_range",
+          "files": ["BinarySearch/equal_range.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/BinarySearch", "-I/corpus/abe/MinMax"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "make_heap",
+          "files": ["Heap/make_heap.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Heap", "-I/corpus/abe/Mutating"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "sort_heap",
+          "files": ["Heap/sort_heap.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Heap", "-I/corpus/abe/Mutating"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "reverse",
+          "files": ["Mutating/reverse.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Mutating"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "rotate",
+          "files": ["Mutating/rotate.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Mutating"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "search",
+          "files": ["Nonmutating/search.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Nonmutating"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "accumulate",
+          "files": ["Numeric/accumulate.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Numeric"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "inner_product",
+          "files": ["Numeric/inner_product.c"],
+          "cppflags": ["-I/corpus/abe", "-I/corpus/abe/Logic", "-I/corpus/abe/Numeric"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "insertion_sort",
+          "files": ["Sorting/insertion_sort.c"],
+          "cppflags": [
+            "-I/corpus/abe",
+            "-I/corpus/abe/Logic",
+            "-I/corpus/abe/BinarySearch",
+            "-I/corpus/abe/Mutating",
+            "-I/corpus/abe/Sorting"
+          ],
+          "wp_fct": []
+        }
+      ]
+    },
+    {
+      "project": "libmnl",
+      "category": "real_c_slice",
+      "host_dir": "C:/Users/Florian/OneDrive/Documents/Dev/targets/libmnl/framac-run-1-results/workspace",
+      "container_mount": "/corpus/libmnl",
+      "wp_flags": [
+        "-machdep",
+        "gcc_x86_64",
+        "-wp",
+        "-wp-rte",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 180,
+      "units": [
+        {
+          "unit_id": "attr",
+          "files": ["work/src/attr.c"],
+          "cppflags": [
+            "-I/corpus/libmnl/harnesses/include",
+            "-I/corpus/libmnl/work/include",
+            "-I/corpus/libmnl/work/src"
+          ],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "callback",
+          "files": ["work/src/callback.c"],
+          "cppflags": [
+            "-I/corpus/libmnl/harnesses/include",
+            "-I/corpus/libmnl/work/include",
+            "-I/corpus/libmnl/work/src"
+          ],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "socket",
+          "files": ["work/src/socket.c"],
+          "cppflags": [
+            "-I/corpus/libmnl/harnesses/include",
+            "-I/corpus/libmnl/work/include",
+            "-I/corpus/libmnl/work/src"
+          ],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "nlmsg_core",
+          "files": ["work/src/nlmsg.c"],
+          "cppflags": [
+            "-I/corpus/libmnl/harnesses/include",
+            "-I/corpus/libmnl/work/include",
+            "-I/corpus/libmnl/work/src"
+          ],
+          "wp_fct": [
+            "mnl_nlmsg_ok",
+            "mnl_nlmsg_next",
+            "mnl_nlmsg_put_header",
+            "mnl_nlmsg_put_extra_header",
+            "mnl_nlmsg_seq_ok",
+            "mnl_nlmsg_portid_ok",
+            "mnl_nlmsg_batch_start",
+            "mnl_nlmsg_batch_next",
+            "mnl_nlmsg_batch_reset"
+          ]
+        }
+      ]
+    },
+    {
+      "project": "verker",
+      "category": "proved_suite",
+      "host_dir": "C:/Users/Florian/.cache/wp-scheduler-corpus/verker",
+      "container_mount": "/corpus/verker",
+      "wp_flags": [
+        "-pp-annot",
+        "-no-unicode",
+        "-machdep",
+        "gcc_x86_64",
+        "-wp",
+        "-wp-rte",
+        "-wp-model",
+        "Typed",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 178,
+      "source_url": "https://github.com/evdenis/verker.git",
+      "source_revision": "8d2757738390fd5ab66b6d39335cc71466bb9d16",
+      "units": [
+        {
+          "unit_id": "int_sqrt",
+          "files": ["src/int_sqrt.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "check_bytes8",
+          "files": ["src/check_bytes8.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "hex2bin",
+          "files": ["src/hex2bin.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "memchr_inv",
+          "files": ["src/memchr_inv.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "memcmp",
+          "files": ["src/memcmp.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "memcpy",
+          "files": ["src/memcpy.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "memmove",
+          "files": ["src/memmove.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "bsearch",
+          "files": ["src/bsearch.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "parse_integer",
+          "files": ["src/_parse_integer.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "strscpy",
+          "files": ["src/strscpy.c"],
+          "cppflags": ["-I/corpus/verker/src", "-DSPEC"],
+          "wp_fct": []
+        }
+      ]
+    },
+    {
+      "project": "x509-parser",
+      "category": "real_c_slice",
+      "host_dir": "C:/Users/Florian/.cache/wp-scheduler-corpus/x509-parser",
+      "container_mount": "/corpus/x509",
+      "wp_flags": [
+        "-machdep",
+        "x86_64",
+        "-pp-annot",
+        "-warn-left-shift-negative",
+        "-warn-right-shift-negative",
+        "-warn-signed-downcast",
+        "-warn-signed-overflow",
+        "-warn-unsigned-downcast",
+        "-warn-unsigned-overflow",
+        "-wp",
+        "-wp-rte",
+        "-wp-split",
+        "-wp-no-init-const"
+      ],
+      "expected_non_qed_vcs": 264,
+      "source_url": "https://github.com/ANSSI-FR/x509-parser.git",
+      "source_revision": "6f3bae3c52989180df6af46da1acb0329315b82a",
+      "units": [
+        {
+          "unit_id": "x509_utils",
+          "files": ["src/x509-utils.c"],
+          "cppflags": ["-I/corpus/x509/src"],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "x509_common_asn1",
+          "files": ["src/x509-utils.c", "src/x509-common.c"],
+          "cppflags": ["-I/corpus/x509/src"],
+          "wp_fct": [
+            "_extract_complex_tag",
+            "get_identifier",
+            "get_length",
+            "parse_id_len",
+            "parse_explicit_id_len",
+            "_parse_arc",
+            "_parse_integer",
+            "parse_integer",
+            "parse_non_negative_integer",
+            "parse_OID",
+            "parse_boolean",
+            "parse_null"
+          ]
+        },
+        {
+          "unit_id": "x509_common_strings",
+          "files": ["src/x509-utils.c", "src/x509-common.c"],
+          "cppflags": ["-I/corpus/x509/src"],
+          "wp_fct": [
+            "check_utf8_string",
+            "check_printable_string",
+            "check_numeric_string",
+            "check_visible_string",
+            "check_ia5_string",
+            "parse_DisplayText"
+          ]
+        },
+        {
+          "unit_id": "x509_common_sigs",
+          "files": ["src/x509-utils.c", "src/x509-common.c"],
+          "cppflags": ["-I/corpus/x509/src"],
+          "wp_fct": [
+            "parse_sig_ecdsa",
+            "parse_sig_rsa_pkcs1_v15",
+            "parse_sig_rsa_ssa_pss",
+            "parse_sig_dsa",
+            "parse_sig_ed25519"
+          ]
+        }
+      ]
+    },
+    {
+      "project": "qcbor",
+      "category": "real_c_slice",
+      "host_dir": "C:/Users/Florian/OneDrive/Documents/Dev/targets/QCBOR",
+      "container_mount": "/corpus/qcbor",
+      "wp_flags": [
+        "-wp",
+        "-wp-rte",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 230,
+      "source_url": "https://github.com/laurencelundblade/QCBOR.git",
+      "units": [
+        {
+          "unit_id": "ieee754",
+          "files": ["src/ieee754.c"],
+          "cppflags": [
+            "-I/corpus/qcbor/src",
+            "-I/corpus/qcbor/inc",
+            "-I/corpus/qcbor/inc/qcbor"
+          ],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "useful_buf",
+          "files": ["src/UsefulBuf.c"],
+          "cppflags": [
+            "-I/corpus/qcbor/src",
+            "-I/corpus/qcbor/inc",
+            "-I/corpus/qcbor/inc/qcbor"
+          ],
+          "wp_fct": []
+        }
+      ]
+    },
+    {
+      "project": "picohttpparser",
+      "category": "real_c_slice",
+      "host_dir": "C:/Users/Florian/OneDrive/Documents/Dev/targets/picohttpparser",
+      "container_mount": "/corpus/pico",
+      "wp_flags": [
+        "-wp",
+        "-wp-rte",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 165,
+      "units": [
+        {
+          "unit_id": "http_headers_and_version",
+          "files": ["picohttpparser.c"],
+          "cppflags": ["-I/corpus/pico"],
+          "wp_fct": [
+            "parse_headers",
+            "parse_response",
+            "parse_http_version",
+            "is_complete",
+            "parse_token",
+            "decode_hex",
+            "phr_parse_request",
+            "phr_parse_response",
+            "phr_parse_headers"
+          ]
+        }
+      ]
+    },
+    {
+      "project": "upstream-smoke",
+      "category": "smoke_only",
+      "host_dir": "docs/upstream/sources",
+      "container_mount": "/corpus/smoke",
+      "wp_flags": [
+        "-wp",
+        "-wp-rte",
+        "-wp-split"
+      ],
+      "expected_non_qed_vcs": 56,
+      "units": [
+        {
+          "unit_id": "bsearch",
+          "files": ["bsearch.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "euclid",
+          "files": ["euclid.c"],
+          "cppflags": [],
+          "wp_fct": []
+        },
+        {
+          "unit_id": "find",
+          "files": ["find.i"],
+          "cppflags": [],
+          "wp_fct": []
+        }
+      ]
+    }
+  ]
+}
