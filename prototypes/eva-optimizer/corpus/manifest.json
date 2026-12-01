@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "oscs_sha": "4a852abb5661b35ea69d328fcdd50ba8764c6990",
+  "targets": [
+    {
+      "slug": "hiredis",
+      "role": "benchmark",
+      "oscs_dir": "hiredis",
+      "oscs_make_target": "hiredis-format.eva",
+      "entry_fn": "eva_main",
+      "ordered_files": [
+        "hiredis/alloc.c",
+        "hiredis/async.c",
+        "hiredis/dict.c",
+        "hiredis/hiredis.c",
+        "hiredis/net.c",
+        "hiredis/read.c",
+        "hiredis/sds.c",
+        "hiredis/sockcompat.c",
+        "hiredis/test.c",
+        "$FRAMAC_SHARE/libc/string.c",
+        "$FRAMAC_SHARE/libc/netdb.c",
+        "hiredis/.frama-c/fc_stubs.c"
+      ],
+      "cppflags": [
+        "-include__fc_builtin.h",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-DEVA_TEST_FORMAT"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_32",
+        "-warn-special-float",
+        "none"
+      ],
+      "harness_files": [
+        "hiredis/.frama-c/fc_stubs.c",
+        "hiredis/test.c"
+      ],
+      "expected_p1_unknowns_min": 90,
+      "notes": "OSCS GNUmakefile sets -machdep x86_32 and -warn-special-float none; verified 113 target Unknowns at P1 (36.5s) in framac-analysis:latest."
+    },
+    {
+      "slug": "miniz",
+      "role": "benchmark",
+      "oscs_dir": "miniz",
+      "oscs_make_target": "miniz-example1.eva",
+      "entry_fn": "eva_main",
+      "ordered_files": [
+        "miniz/.frama-c/stubs.c",
+        "miniz/examples/example1.c",
+        "miniz/miniz.c",
+        "miniz/miniz_tdef.c",
+        "miniz/miniz_tinfl.c"
+      ],
+      "cppflags": [
+        "-Iminiz"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_64"
+      ],
+      "harness_files": [
+        "miniz/.frama-c/stubs.c",
+        "miniz/examples/example1.c"
+      ],
+      "expected_p1_unknowns_min": 20,
+      "notes": "OSCS GNUmakefile sets -machdep x86_64; verified 28 target Unknowns at P1 (1.0s, 47.6% stmt coverage) in framac-analysis:latest."
+    },
+    {
+      "slug": "x509-parser",
+      "role": "benchmark",
+      "oscs_dir": "x509-parser",
+      "oscs_make_target": "x509-parser.eva",
+      "entry_fn": "main",
+      "ordered_files": [
+        "x509-parser/src/x509-parser.c"
+      ],
+      "cppflags": [
+        "-CC"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_64",
+        "-warn-left-shift-negative",
+        "-warn-right-shift-negative",
+        "-warn-signed-downcast",
+        "-warn-signed-overflow",
+        "-warn-unsigned-downcast",
+        "-warn-unsigned-overflow"
+      ],
+      "harness_files": [],
+      "expected_p1_unknowns_min": 600,
+      "notes": "OSCS GNUmakefile sets -machdep x86_64, -CC (preserve ACSL comments), and strict integer-check warnings; verified 718 target Unknowns at P1 (20.9s) in framac-analysis:latest."
+    },
+    {
+      "slug": "libmodbus",
+      "role": "benchmark",
+      "oscs_dir": "libmodbus",
+      "oscs_make_target": "libmodbus-random-client.eva",
+      "entry_fn": "main",
+      "ordered_files": [
+        "libmodbus/src/modbus-data.c",
+        "libmodbus/src/modbus-rtu.c",
+        "libmodbus/src/modbus-tcp.c",
+        "libmodbus/src/modbus.c",
+        "libmodbus/tests/random-test-client.c",
+        "$FRAMAC_SHARE/libc/string.c"
+      ],
+      "cppflags": [
+        "-Ilibmodbus/.frama-c",
+        "-include__fc_libc_fixes.h",
+        "-Ilibmodbus/src",
+        "-Ilibmodbus"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "gcc_x86_64"
+      ],
+      "harness_files": [
+        "libmodbus/tests/random-test-client.c"
+      ],
+      "expected_p1_unknowns_min": 30,
+      "notes": "OSCS GNUmakefile sets -machdep gcc_x86_64 and includes .frama-c/__fc_libc_fixes.h; verified 36 target Unknowns at P1 (25.7s) in framac-analysis:latest."
+    },
+    {
+      "slug": "libspng",
+      "role": "benchmark",
+      "oscs_dir": "libspng",
+      "oscs_make_target": "libspng-example.eva",
+      "entry_fn": "main",
+      "ordered_files": [
+        "libspng/.frama-c/fc_stubs.c",
+        "libspng/examples/example.c",
+        "libspng/spng.c",
+        "$FRAMAC_SHARE/libc/stdio.c"
+      ],
+      "cppflags": [
+        "-Ilibspng"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_32"
+      ],
+      "harness_files": [
+        "libspng/.frama-c/fc_stubs.c",
+        "libspng/examples/example.c"
+      ],
+      "expected_p1_unknowns_min": 180,
+      "notes": "OSCS GNUmakefile sets -machdep x86_32 with default entry main; verified 227 target Unknowns at P1 (15.5s) in framac-analysis:latest."
+    },
+    {
+      "slug": "semver",
+      "role": "benchmark",
+      "oscs_dir": "semver",
+      "oscs_make_target": "semver.eva",
+      "entry_fn": "main",
+      "ordered_files": [
+        "semver/semver.c",
+        "semver/semver_test.c"
+      ],
+      "cppflags": [],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_32"
+      ],
+      "harness_files": [
+        "semver/semver_test.c"
+      ],
+      "expected_p1_unknowns_min": 40,
+      "notes": "OSCS GNUmakefile sets -machdep x86_32; verified 50 target Unknowns at P1 (10.1s) in framac-analysis:latest."
+    },
+    {
+      "slug": "libyaml",
+      "role": "benchmark",
+      "oscs_dir": "libyaml",
+      "oscs_make_target": "test-reader.eva",
+      "entry_fn": "main",
+      "ordered_files": [
+        "libyaml/src/api.c",
+        "libyaml/src/dumper.c",
+        "libyaml/src/emitter.c",
+        "libyaml/src/loader.c",
+        "libyaml/src/parser.c",
+        "libyaml/src/reader.c",
+        "libyaml/src/scanner.c",
+        "libyaml/src/writer.c",
+        "libyaml/tests/test-reader.c"
+      ],
+      "cppflags": [
+        "-Ilibyaml/include",
+        "-DHAVE_CONFIG_H",
+        "-DYAML_DECLARE_STATIC"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_64"
+      ],
+      "harness_files": [
+        "libyaml/tests/test-reader.c"
+      ],
+      "expected_p1_unknowns_min": 50,
+      "notes": "OSCS GNUmakefile sets -machdep x86_64 with -DHAVE_CONFIG_H -DYAML_DECLARE_STATIC; verified 68 target Unknowns at P1 (14.4s) in framac-analysis:latest."
+    },
+    {
+      "slug": "qlz",
+      "role": "smoke_only",
+      "oscs_dir": "qlz",
+      "oscs_make_target": "qlz-compress.eva",
+      "entry_fn": "eva_main",
+      "ordered_files": [
+        "qlz/compress_file.c",
+        "qlz/quicklz.c",
+        "qlz/.frama-c/fc_stubs.c"
+      ],
+      "cppflags": [],
+      "extra_parse_flags": [
+        "-machdep",
+        "x86_32"
+      ],
+      "harness_files": [
+        "qlz/.frama-c/fc_stubs.c",
+        "qlz/compress_file.c"
+      ],
+      "expected_p1_unknowns_min": 10,
+      "notes": "Sub-second smoke fixture only (never counted toward benchmark gate); verified 15 target Unknowns at P1 (0.6s) in framac-analysis:latest."
+    },
+    {
+      "slug": "mini-gmp",
+      "role": "smoke_only",
+      "oscs_dir": "mini-gmp",
+      "oscs_make_target": "mini-gmp.eva",
+      "entry_fn": "testmain",
+      "ordered_files": [
+        "$FRAMAC_SHARE/libc/stdio.c",
+        "mini-gmp/tests/testutils.c",
+        "mini-gmp/tests/t-add.c",
+        "mini-gmp/tests/hex-random.c",
+        "mini-gmp/tests/mini-random.c",
+        "mini-gmp/.frama-c/fc_stubs.h"
+      ],
+      "cppflags": [
+        "-std=c11",
+        "-Imini-gmp",
+        "-D__gmp_asprintf=asprintf"
+      ],
+      "extra_parse_flags": [
+        "-machdep",
+        "gcc_x86_32"
+      ],
+      "harness_files": [
+        "mini-gmp/.frama-c/fc_stubs.h",
+        "mini-gmp/tests/testutils.c",
+        "mini-gmp/tests/t-add.c",
+        "mini-gmp/tests/hex-random.c",
+        "mini-gmp/tests/mini-random.c"
+      ],
+      "expected_p1_unknowns_min": 40,
+      "notes": "Small smoke fixture only (never counted toward benchmark gate); verified 59 target Unknowns at P1 (6.3s) in framac-analysis:latest."
+    }
+  ]
+}
