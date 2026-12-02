@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1
+#
+# Throwaway Wave 2 trial Dockerfile for the Adaptive WP Prover Scheduler
+# Alt-Ergo 2.6.x toolchain-skew / drift check.
+#
+# Derives from the pinned Frama-C 34.0~beta analysis image (which ships
+# alt-ergo-free 2.4.3) and upgrades only Alt-Ergo to 2.6.4 inside the existing
+# OCaml 5.5 opam switch, keeping Frama-C 34.0~beta, Why3 1.8.2, CVC5 1.1.2,
+# and Z3 4.13.3 unchanged. Isolated under prototypes/wp-scheduler/docker/ so
+# the repository root Dockerfile is never modified by prototype experiments.
+#
+# License note: `alt-ergo.2.6.4` is distributed under OCamlPro's non-commercial
+# license (Apache-2.0 for Gold-level Alt-Ergo Users' Club members), unlike
+# `alt-ergo-free.2.4.3` (CeCILL-C).
+#
+# Build example:
+#   docker build \
+#     -f prototypes/wp-scheduler/docker/Dockerfile.ae26-trial \
+#     -t framac-analysis:ae26-trial \
+#     prototypes/wp-scheduler/docker
+#
+# Note: if your local `framac-analysis:latest` image already bundles Frama-C
+# 34.0~beta + Alt-Ergo 2.6.4 + CVC5 1.1.2 + Z3 4.13.3, `ae26_check.py` can
+# run directly against `framac-analysis:latest` without rebuilding this image.
+
+ARG BASE_IMAGE=framac-analysis:34.0-beta-stock
+FROM ${BASE_IMAGE}
+
+LABEL description="Throwaway Wave 2 trial image: Frama-C 34.0~beta with Alt-Ergo 2.6.4 for prover-scheduler drift check"
+
+ARG ALT_ERGO_VERSION=2.6.4
+ARG OPAM_SWITCH=5.5
+
+ENV OPAMROOT=/home/opam/.opam
+ENV OPAMYES=1
+ENV OPAMCONFIRMLEVEL=unsafe-yes
+ENV OPAMCOLOR=never
+ENV PATH="/home/opam/.opam/${OPAM_SWITCH}/bin:${PATH}"
+ENV FRAMAC_SHARE="/home/opam/.opam/${OPAM_SWITCH}/share/frama-c"
+ENV WHY3CONFIG="/home/opam/.why3.conf"
+
+# Install opam temporarily to upgrade alt-ergo-free -> alt-ergo.${ALT_ERGO_VERSION}
+# inside the existing OCaml ${OPAM_SWITCH} switch, then remove temporary opam state
+# and re-run `why3 config detect` so Frama-C WP registers Alt-Ergo ${ALT_ERGO_VERSION}.
+RUN set -euo pipefail \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bubblewrap \
+        curl \
+        m4 \
+        opam \
+        patch \
+        pkg-config \
+        rsync \
+        unzip \
+    && if [ ! -f "${OPAMROOT}/config" ]; then \
+        opam init --bare --disable-sandboxing --no-setup --root="${OPAMROOT}"; \
+    fi \
+    && opam switch set "${OPAM_SWITCH}" \
+    && opam update --switch="${OPAM_SWITCH}" \
+    && (opam remove --switch="${OPAM_SWITCH}" -y alt-ergo-free || true) \
+    && opam install --switch="${OPAM_SWITCH}" -y "alt-ergo.${ALT_ERGO_VERSION}" \
+    && opam clean --all-switches --download-cache --logs --repo-cache \
+    && rm -rf \
+        "${OPAMROOT}/${OPAM_SWITCH}/.opam-switch/sources" \
+        "${OPAMROOT}/${OPAM_SWITCH}/.opam-switch/build" \
+        "${OPAMROOT}/${OPAM_SWITCH}/doc" \
+        "${OPAMROOT}/${OPAM_SWITCH}/man" \
+        "${OPAMROOT}/repo" \
+    && apt-get purge -y --auto-remove opam bubblewrap \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod -R a+rX "${OPAMROOT}" \
+    && python3 -c "from pathlib import Path; p = Path('/home/opam/.opam/${OPAM_SWITCH}/share/why3/provers-detection-data.conf'); p.write_text(p.read_text().replace(')$', ')'))" \
+    && why3 config detect -C /home/opam/.why3.conf \
+    && cp -f /home/opam/.why3.conf /root/.why3.conf \
+    && chmod 644 /home/opam/.why3.conf /root/.why3.conf
+
+# Verify Frama-C WP detects Alt-Ergo ${ALT_ERGO_VERSION}, CVC5 1.1.2, and Z3 4.13.3.
+RUN set -euo pipefail \
+    && alt-ergo --version | grep -q "${ALT_ERGO_VERSION}" \
+    && provers_out="$(frama-c -wp-list-provers)" \
+    && printf '%s\n' "${provers_out}" \
+    && printf '%s\n' "${provers_out}" | grep -q "Alt-Ergo:${ALT_ERGO_VERSION}" \
+    && printf '%s\n' "${provers_out}" | grep -q "CVC5:1.1.2" \
+    && printf '%s\n' "${provers_out}" | grep -q "Z3:4.13.3"
+
+WORKDIR /framac-run
+ENTRYPOINT ["/bin/bash", "-lc"]
