@@ -1,13 +1,12 @@
-# Prototype 1: Automated SMT Transfer-Function Soundness Verifier
+# Soundness CI Prototypes (Prototype 1 & Prototype 2)
 
-- **OCaml Probe:** [`./ocaml/transfer_probe.ml`](./ocaml/transfer_probe.ml)
-- **Python Package:** [`./src/soundness_ci/`](./src/soundness_ci/__init__.py)
-- **Unit Tests:** [`./tests/`](./tests/test_smt_encoder.py)
-- **Baseline Allowlist:** [`./allowlist.json`](./allowlist.json)
+- **Prototype 1 (Kernel Transfer-Function SMT Verifier & Fuzzer):** [`./ocaml/transfer_probe.ml`](./ocaml/transfer_probe.ml), [`./src/soundness_ci/runner.py`](./src/soundness_ci/runner.py), [`./allowlist.json`](./allowlist.json)
+- **Prototype 2 (`share/libc` Vacuity & Contract-Consistency Scanner):** [`./ocaml/libc_probe.ml`](./ocaml/libc_probe.ml), [`./src/soundness_ci/libc_audit.py`](./src/soundness_ci/libc_audit.py), [`./libc_allowlist.json`](./libc_allowlist.json)
+- **Unit Tests:** [`./tests/test_smt_encoder.py`](./tests/test_smt_encoder.py), [`./tests/test_runner.py`](./tests/test_runner.py), [`./tests/test_libc_audit.py`](./tests/test_libc_audit.py)
 - **CI Workflow:** [`../../.github/workflows/soundness-ci.yml`](../../.github/workflows/soundness-ci.yml)
 - **Pinned Toolchain:** [`../../Dockerfile`](../../Dockerfile) (`framac-analysis:latest`: Frama-C `34.0~beta`, OCaml `5.5`, `Z3 4.13.3`, `CVC5 1.1.2`)
 
-This isolated prototype implements Step 1 of the Frama-C soundness CI roadmap: automated SMT verification of Frama-C's core abstract-interpretation transfer functions (`Ival` and `Fval`) with zero modifications to Frama-C or the production pipeline.
+This isolated prototype suite implements Step 1 of the Frama-C soundness CI roadmap with zero modifications to Frama-C or the production pipeline.
 
 ---
 
@@ -116,4 +115,51 @@ Measured with `--profile quick --seed 42 --workers 4 --timeout-ms 2000` (`z3` pr
   1. `ival_backward_mult_int_left` (`21` cases): re-confirms known upstream bug `89` (`src/kernel/services/abstract_interp/ival.ml` passing `Z.one` instead of `Z.minus_one` when `right` straddles `0`).
   2. `fval_backward_cast` (`4` cases, **newly discovered**): `Float_interval.backward_cast ~src:Double ~dst:Single` (`float_interval.ml:1100-1101`) applies `F.next_float Double (-inf) -> -DBL_MAX` and `F.prev_float Double (+inf) -> +DBL_MAX`, dropping `±inf`. Reproduces end-to-end in `frama-c -eva -warn-special-float none`, where Eva proves `assert d != -INFINITY;` `Valid` and eliminates a reachable NULL-pointer dereference as dead code.
   3. `ival_complement_int_under` (`3` cases, **newly discovered**): `Int_interval.complement_under` (`int_interval.ml:398-402`) computes `inject_range (Z.succ e) max` without clamping `Z.succ e` to `>= min` (or `Z.pred b` to `<= max`), returning out-of-type values such as `[-1..255]` for `u8` on `{-2}`.
+
+---
+
+## Prototype 2: `share/libc` Vacuity & Contract-Consistency Scanner
+
+Audits every public C/POSIX header under `$(frama-c -print-share-path)/libc/` (`112/114` parseable headers, `1,158` specified functions) using three complementary checks:
+
+1. **Static typed-AST checks (`ocaml/libc_probe.ml`):**
+   - `missing_reads_on_axiomatic_pred`: state-dependent abstract predicates/functions (`l_labels <> []`) with `LBnone`.
+   - `assigns_from_fc_global_addr`: `assigns *formal_ptr \from ... &__fc_*`.
+   - Advisory hygiene: `unbounded_range_in_spec` (`(0..)` / `(..)`) and `missing_assigns_on_spec`.
+2. **WP contract vacuity & contradiction checks (`frama-c -wp -wp-prop pre_unsat,post_unsat`):**
+   - Generates per-function and per-behavior wrappers with `/*@ check pre_unsat: \false; */` before the call and `/*@ check post_unsat: \false; */` after.
+   - `wp_pre_unsat`: precondition/behavior `assumes` is itself unsatisfiable.
+   - `wp_post_unsat`: preconditions are consistent, yet `requires + assigns + ensures` proves `\false`.
+   - `wp_spec_error`: WP aborts directly on a `FRAMAC_SHARE/libc` contract (`Invalid infinite range`, etc.).
+3. **Eva call-feasibility & postcondition checks (`frama-c -eva`):**
+   - Generates a batched `switch (__sel)` harness per header with initialized synthetic buffers, non-null handler struct variants, and reentrant `*_r` output-pointer checks.
+   - Detects `eva_ensures_false`, `eva_post_call_dead` (zero red preconditions), `eva_outptr_never_matches_buf` (`*_r`), and `eva_spec_error` (`FRAMAC_SHARE/libc` User Errors).
+
+### Prototype 2 Commands
+
+```powershell
+$env:PYTHONIOENCODING="utf-8"
+$env:PYTHONPATH="prototypes/soundness-ci/src"
+py -m soundness_ci.libc_audit `
+  --mode container `
+  --image framac-analysis:latest `
+  --headers all `
+  --checks static,wp,eva `
+  --wp-provers qed,z3 `
+  --wp-timeout 1 `
+  --workers 4 `
+  --allowlist prototypes/soundness-ci/libc_allowlist.json `
+  --out C:/tmp/soundness-ci-libc
+```
+
+### Prototype 2 Calibration Results
+
+- **Stock unpatched `34.0~beta` (5 known-bug headers):** Caught `pclose` (`wp_post_unsat` + `missing_reads_on_axiomatic_pred`), `getsockopt` (`wp_spec_error` + `eva_post_call_dead`), all 5 reentrant `getpwnam_r`/`getpwuid_r`/`getut*_r` (`eva_outptr_never_matches_buf` + `assigns_from_fc_global_addr`), `sigaction` (`assigns_from_fc_global_addr`), and `freopen` (`assigns_from_fc_global_addr`).
+- **Patched `framac-analysis:latest` (all `112/114` public headers, `1,158` specified functions, `0` harness parse errors):** Surfaced **5 newly discovered upstream `share/libc` / WP issues** (tracked in [`./libc_allowlist.json`](./libc_allowlist.json)):
+  1. `stdlib.h:1111-1139` (`realpath`): `behavior filesystem_error` overlaps `resolved_name_buffer` and `not_enough_memory`, causing WP (`qed`) to prove `\false`.
+  2. `stdlib.h:546,550,560,567` (`aligned_alloc`): `#if __STDC__VERSION` typo (for `__STDC_VERSION__`) activates `behavior no_allocation_invalid_align` alongside C11 `requires is_valid_alignment`, causing WP (`qed`) to prove `\false`.
+  3. `string.h:23-25` (`non_escaping` / `memrchr`): WP translates unimplemented `\dangling` inside `predicate non_escaping(s, n)` into `forall i. 0 <= i => !(i < n)` (equivalent to `n <= 0`), causing Z3 to prove `\false` in 28ms on `memrchr` (`found`) and any caller assuming `non_escaping(s, n)` with `n > 0`.
+  4. `stdio.h:204` (`freopen`): `assigns *stream \from ..., &__fc_fopen` assigns an array address into a `FILE` struct value.
+  5. `iconv.h:21,25,30` (`iconv`, `iconv_close`, `iconv_open`): bare `assigns __fc_errno;` without `\from` triggers Eva User Errors.
+
 

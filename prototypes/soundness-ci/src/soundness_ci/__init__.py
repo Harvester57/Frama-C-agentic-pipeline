@@ -2,4 +2,4 @@
 
 from __future__ import annotations
 
-__all__ = ["schema", "smt_encoder", "solver", "runner"]
+__all__ = ["schema", "smt_encoder", "solver", "runner", "libc_audit"]

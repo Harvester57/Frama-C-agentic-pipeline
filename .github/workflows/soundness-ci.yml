@@ -224,3 +224,72 @@ jobs:
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
           exit "${rc}"
+
+  share-libc-audit:
+    name: Prototype 2 share/libc Vacuity & Consistency Audit
+    needs:
+      - unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Build analysis image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          target: framac-analysis
+          load: true
+          tags: framac-analysis:latest
+          cache-from: type=gha,scope=framac-analysis
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run share/libc vacuity and consistency audit
+        env:
+          USE_ALLOWLIST: ${{ github.event_name != 'workflow_dispatch' || inputs.use_allowlist }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          OUT_DIR="${RUNNER_TEMP}/soundness-ci-libc"
+          mkdir -p "${OUT_DIR}"
+          WORKERS="$(nproc)"
+          ARGS=(
+            --mode container
+            --image framac-analysis:latest
+            --headers all
+            --checks static,wp,eva
+            --wp-provers qed,z3
+            --wp-timeout 1
+            --workers "${WORKERS}"
+            --out "${OUT_DIR}"
+          )
+          if [[ "${USE_ALLOWLIST}" == "true" ]]; then
+            ARGS+=(--allowlist prototypes/soundness-ci/libc_allowlist.json)
+          fi
+          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.libc_audit "${ARGS[@]}"
+          rc=$?
+          if [[ -f "${OUT_DIR}/summary.md" ]]; then
+            cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${rc}"
