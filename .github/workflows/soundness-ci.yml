@@ -1,0 +1,226 @@
+name: Soundness CI (Prototype 1)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/soundness-ci.yml"
+      - "Dockerfile"
+      - "opam/**"
+      - "prototypes/soundness-ci/**"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/soundness-ci.yml"
+      - "Dockerfile"
+      - "opam/**"
+      - "prototypes/soundness-ci/**"
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Baseline profile (quick, full, or fuzz)"
+        required: false
+        default: "quick"
+        type: choice
+        options:
+          - quick
+          - full
+          - fuzz
+      budget_seconds:
+        description: "Per-shard fuzzing budget in seconds (max safe ~19200 = 5h20m under GitHub's 6h job limit)"
+        required: false
+        default: "19200"
+        type: string
+      shards:
+        description: "Parallel independent fuzzing shards (each uses 4 workers and a fresh seed)"
+        required: false
+        default: "4"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "4"
+          - "8"
+      seed:
+        description: "RNG seed integer or 'auto' (blank = 42 for PRs, 'auto' when budgeted/fuzzing)"
+        required: false
+        default: "auto"
+        type: string
+      fuzz_only:
+        description: "Skip deterministic boundary grid and run randomized fuzz waves immediately"
+        required: false
+        default: false
+        type: boolean
+      use_allowlist:
+        description: "Allowlist known open upstream bugs (set false for strict audit)"
+        required: false
+        default: true
+        type: boolean
+
+# Default to zero permissions at the workflow level; each job grants only what it requires.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONIOENCODING: utf-8
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  unit-tests:
+    name: Prototype 1 Unit Tests & Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dev tools
+        run: python -m pip install --upgrade "pytest>=8.0,<10.0" "pytest-xdist" "ruff" "mypy"
+
+      - name: Lint, format check, and typecheck Prototype 1
+        run: |
+          python -m ruff check prototypes/soundness-ci/src prototypes/soundness-ci/tests
+          python -m ruff format --check prototypes/soundness-ci/src prototypes/soundness-ci/tests
+          python -m mypy prototypes/soundness-ci/src prototypes/soundness-ci/tests
+
+      - name: Run Prototype 1 unit tests
+        run: python -m pytest prototypes/soundness-ci/tests -n auto
+
+      - name: Compute parallel shard plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHARDS: ${{ inputs.shards }}
+        shell: bash
+        run: |
+          python -c 'import json, os; ev = os.environ.get("EVENT_NAME", ""); n = max(1, min(8, int(os.environ.get("INPUT_SHARDS") or "4"))) if ev == "workflow_dispatch" else (4 if ev == "schedule" else 1); print("shard_matrix=" + json.dumps(list(range(1, n + 1))))' >> "${GITHUB_OUTPUT}"
+
+  transfer-function-smt:
+    name: Kernel Transfer-Function SMT Gate (shard ${{ matrix.shard }})
+    needs:
+      - unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.unit-tests.outputs.shard_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Build analysis image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          target: framac-analysis
+          load: true
+          tags: framac-analysis:latest
+          cache-from: type=gha,scope=framac-analysis
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run SMT transfer-function soundness verifier
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SHARD_ID: ${{ matrix.shard }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_BUDGET: ${{ inputs.budget_seconds }}
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_FUZZ_ONLY: ${{ inputs.fuzz_only }}
+          USE_ALLOWLIST: ${{ github.event_name != 'workflow_dispatch' || inputs.use_allowlist }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          OUT_DIR="${RUNNER_TEMP}/soundness-ci-shard-${SHARD_ID}"
+          mkdir -p "${OUT_DIR}"
+
+          WORKERS="$(nproc)"
+          PROFILE="${INPUT_PROFILE:-quick}"
+          FUZZ_ONLY="${INPUT_FUZZ_ONLY:-false}"
+
+          if [[ "${EVENT_NAME}" == "schedule" ]]; then
+            BUDGET="18000"
+            SEED="auto"
+            if [[ "${SHARD_ID}" != "1" ]]; then
+              FUZZ_ONLY="true"
+            fi
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            BUDGET="${INPUT_BUDGET:-19200}"
+            SEED="${INPUT_SEED:-auto}"
+            # Shard 1 keeps the baseline grid unless fuzz_only=true; extra shards jump straight into fuzzing.
+            if [[ "${SHARD_ID}" != "1" ]]; then
+              FUZZ_ONLY="true"
+            fi
+          else
+            BUDGET="0"
+            SEED="42"
+          fi
+
+          ARGS=(
+            --mode container
+            --image framac-analysis:latest
+            --profile "${PROFILE}"
+            --budget-seconds "${BUDGET}"
+            --workers "${WORKERS}"
+            --timeout-ms 2000
+            --out "${OUT_DIR}"
+          )
+          if [[ -n "${SEED}" ]]; then
+            ARGS+=(--seed "${SEED}")
+          fi
+          if [[ "${FUZZ_ONLY}" == "true" ]]; then
+            ARGS+=(--fuzz-only)
+          fi
+          if [[ "${USE_ALLOWLIST}" == "true" ]]; then
+            ARGS+=(--allowlist prototypes/soundness-ci/allowlist.json)
+          fi
+
+          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.runner "${ARGS[@]}"
+          rc=$?
+          if [[ -f "${OUT_DIR}/summary.md" ]]; then
+            {
+              echo "### Shard ${SHARD_ID} (workers=${WORKERS}, budget=${BUDGET}s, fuzz_only=${FUZZ_ONLY})"
+              echo ""
+              cat "${OUT_DIR}/summary.md"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${rc}"

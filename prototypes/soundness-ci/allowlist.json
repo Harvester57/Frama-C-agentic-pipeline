@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "frama_c_baseline": "34.0~beta (Selenium)",
+  "allowlisted_ops": [
+    "ival_backward_mult_int_left",
+    "fval_backward_cast",
+    "ival_complement_int_under"
+  ],
+  "notes": {
+    "ival_backward_mult_int_left": "Known upstream bug (local package 89): src/kernel/services/abstract_interp/ival.ml passes Z.one instead of Z.minus_one to backward_mult_neg_left when right straddles 0, dropping negative-right solutions.",
+    "fval_backward_cast": "Discovered by Prototype 1: src/kernel/services/abstract_interp/float_interval.ml backward_cast (~src:Double ~dst:Single) applies F.next_float Double (-inf) -> -DBL_MAX and F.prev_float Double (+inf) -> +DBL_MAX, dropping +/-inf on double->single backward casts (reproduces end-to-end in Eva under -warn-special-float none).",
+    "ival_complement_int_under": "Discovered by Prototype 1: src/kernel/services/abstract_interp/int_interval.ml complement_under computes inject_range (Z.succ e) max without clamping Z.succ e to >= min (and Z.pred b to <= max), returning out-of-type integers when the input interval lies outside [min, max]."
+  }
+}

@@ -1,0 +1,321 @@
+"""Unit tests for the Prototype 1 CLI runner, report writer, and allowlist handling."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from soundness_ci import runner  # noqa: E402
+from soundness_ci.schema import CheckResult, EncodedQuery, VerdictStatus, parse_probe_record  # noqa: E402
+
+
+def _sample_jsonl(path: Path) -> None:
+    rows = [
+        {
+            "schema_version": 1,
+            "id": "ival_add_000001",
+            "domain": "ival_arith",
+            "op": "ival_add",
+            "params": {},
+            "inputs": {
+                "a": {"kind": "int_set", "values": ["1"]},
+                "b": {"kind": "int_set", "values": ["2"]},
+            },
+            "output": {"kind": "int_set", "values": ["3"]},
+            "pretty": "ival_add({1}, {2}) -> {3}",
+        },
+        {
+            "schema_version": 1,
+            "id": "ival_backward_mult_int_left_000002",
+            "domain": "ival_bwd",
+            "op": "ival_backward_mult_int_left",
+            "params": {},
+            "inputs": {
+                "right": {"kind": "int_interval", "min": "-10", "max": "10", "rem": "0", "modu": "1"},
+                "result": {"kind": "int_interval", "min": "1", "max": "10", "rem": "0", "modu": "1"},
+            },
+            "output": {"kind": "int_interval", "min": "0", "max": "10", "rem": "0", "modu": "1"},
+            "pretty": "backward_mult_int_left(right=[-10..10], result=[1..10]) -> Some [0..10]",
+        },
+    ]
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        for row in rows:
+            fh.write(json.dumps(row) + "\n")
+
+
+@pytest.mark.unit
+def test_parse_probe_record_validation() -> None:
+    good = {
+        "schema_version": 1,
+        "id": "r1",
+        "domain": "ival_arith",
+        "op": "ival_add",
+        "params": {},
+        "inputs": {"a": {"kind": "bottom"}},
+        "output": {"kind": "bottom"},
+        "pretty": "p",
+    }
+    rec = parse_probe_record(good)
+    assert rec.record_id == "r1"
+
+    bad_mod = dict(good, inputs={"a": {"kind": "int_interval", "min": "0", "max": "1", "rem": "0", "modu": "0"}})
+    with pytest.raises(ValueError, match="modulus"):
+        parse_probe_record(bad_mod)
+
+
+@pytest.mark.unit
+def test_build_docker_command_mounts_and_flags(tmp_path: Path) -> None:
+    allow = tmp_path / "allow.json"
+    allow.write_text(json.dumps({"allowlisted_ops": ["ival_backward_mult_int_left"]}), encoding="utf-8")
+    parser = runner.build_arg_parser()
+    args = parser.parse_args(
+        [
+            "--mode",
+            "container",
+            "--image",
+            "framac-analysis:latest",
+            "--out",
+            str(tmp_path / "out"),
+            "--profile",
+            "full",
+            "--domains",
+            "ival_bwd,fval_bwd",
+            "--extra-random",
+            "15",
+            "--allowlist",
+            str(allow),
+            "--fail-on-unknown",
+        ]
+    )
+    cmd = runner.build_docker_command(args)
+    assert cmd[:4] == ["docker", "run", "--rm", "--network=none"]
+    assert "framac-analysis:latest" in cmd
+    inner = cmd[-1]
+    assert "--profile full" in inner
+    assert "--domains ival_bwd,fval_bwd" in inner
+    assert "--extra-random 15" in inner
+    assert "--allowlist /allowlist.json" in inner
+    assert "--fail-on-unknown" in inner
+
+
+@pytest.mark.unit
+def test_run_local_exit_codes_and_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    jsonl = tmp_path / "probe.jsonl"
+    _sample_jsonl(jsonl)
+
+    def fake_verify(items, **_kwargs):
+        out: list[tuple[CheckResult, EncodedQuery]] = []
+        for rec, q in items:
+            if rec.op == "ival_backward_mult_int_left":
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="unsound",
+                    pretty=rec.pretty,
+                    elapsed_ms=2.5,
+                    logic=q.logic,
+                    witness="((x (- 5)) (y (- 2)))",
+                    cross_check="cvc5:unsound",
+                )
+            else:
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="sound",
+                    pretty=rec.pretty,
+                    elapsed_ms=0.5,
+                    logic=q.logic,
+                )
+            out.append((res, q))
+        return out
+
+    monkeypatch.setattr(runner, "verify_queries", fake_verify)
+
+    # Without allowlist: exit 1 and writes standalone .smt2 + counterexamples.jsonl
+    out1 = tmp_path / "run_strict"
+    rc1 = runner.main(["--mode", "local", "--input-jsonl", str(jsonl), "--out", str(out1)])
+    assert rc1 == 1
+    rep1 = json.loads((out1 / "report.json").read_text(encoding="utf-8"))
+    assert rep1["totals"]["sound"] == 1
+    assert rep1["totals"]["unsound"] == 1
+    assert rep1["totals"]["unsound_allowlisted"] == 0
+    smt2_file = out1 / "counterexamples" / "ival_backward_mult_int_left_000002.smt2"
+    assert smt2_file.exists()
+    assert b"\r\n" not in smt2_file.read_bytes()
+    assert (out1 / "counterexamples.jsonl").exists()
+    assert "FAIL" in (out1 / "summary.md").read_text(encoding="utf-8")
+
+    # With allowlist covering known bug 89: exit 0
+    allow = tmp_path / "allow.json"
+    allow.write_text(json.dumps({"allowlisted_ops": ["ival_backward_mult_int_left"]}), encoding="utf-8")
+    out2 = tmp_path / "run_allowlisted"
+    rc2 = runner.main(["--mode", "local", "--input-jsonl", str(jsonl), "--out", str(out2), "--allowlist", str(allow)])
+    assert rc2 == 0
+    rep2 = json.loads((out2 / "report.json").read_text(encoding="utf-8"))
+    assert rep2["totals"]["unsound"] == 0
+    assert rep2["totals"]["unsound_allowlisted"] == 1
+    assert "PASS" in (out2 / "summary.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+def test_checked_in_allowlist_is_valid() -> None:
+    allowlist_path = Path(__file__).resolve().parents[1] / "allowlist.json"
+    ops = runner.load_allowlist(allowlist_path)
+    assert "ival_backward_mult_int_left" in ops
+    assert "fval_backward_cast" in ops
+    assert "ival_complement_int_under" in ops
+
+
+@pytest.mark.unit
+def test_seed_resolution_and_wave_seed_derivation() -> None:
+    assert runner.resolve_seed(None, default_auto=False) == 42
+    assert runner.resolve_seed("12345", default_auto=True) == 12345
+    auto_a = runner.resolve_seed("auto", default_auto=False)
+    auto_b = runner.resolve_seed(None, default_auto=True)
+    assert 0 <= auto_a <= 0x7FFFFFFF
+    assert 0 <= auto_b <= 0x7FFFFFFF
+    wave_seeds = [runner.derive_wave_seed(42, w) for w in range(1, 6)]
+    assert len(set(wave_seeds)) == 5
+
+
+@pytest.mark.unit
+def test_build_docker_command_forwards_fuzz_flags(tmp_path: Path) -> None:
+    parser = runner.build_arg_parser()
+    args = parser.parse_args(
+        [
+            "--mode",
+            "container",
+            "--out",
+            str(tmp_path / "out"),
+            "--seed",
+            "auto",
+            "--budget-seconds",
+            "300",
+            "--fuzz-only",
+            "--wave-size",
+            "40",
+            "--stop-on-new-bug",
+        ]
+    )
+    cmd = runner.build_docker_command(args)
+    inner = cmd[-1]
+    assert "--seed auto" in inner
+    assert "--budget-seconds 300.0" in inner
+    assert "--fuzz-only" in inner
+    assert "--wave-size 40" in inner
+    assert "--stop-on-new-bug" in inner
+
+
+@pytest.mark.unit
+def test_budgeted_fuzz_wave_loop_compiles_once_and_emits_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compile_calls = 0
+    executed_waves: list[tuple[int, int, str]] = []
+
+    def fake_compile(probe_ml: Path, build_dir: Path) -> tuple[Path, float]:
+        nonlocal compile_calls
+        del probe_ml
+        compile_calls += 1
+        cmxs = build_dir / "transfer_probe.cmxs"
+        cmxs.write_bytes(b"fake")
+        return cmxs, 0.01
+
+    def fake_exec(
+        *,
+        cmxs: Path,
+        out_jsonl: Path,
+        profile: str,
+        seed: int,
+        wave: int,
+        wave_size: int,
+        domains: str,
+        extra_random: int | None,
+    ) -> float:
+        del cmxs, wave_size, domains, extra_random
+        executed_waves.append((wave, seed, profile))
+        row = {
+            "schema_version": 1,
+            "id": f"w{wave:03d}_ival_add_000001",
+            "wave": wave,
+            "seed": seed,
+            "domain": "ival_arith",
+            "op": "ival_add",
+            "params": {},
+            "inputs": {
+                "a": {"kind": "int_set", "values": ["1"]},
+                "b": {"kind": "int_set", "values": ["2"]},
+            },
+            "output": {"kind": "int_set", "values": ["3"]},
+            "pretty": f"wave {wave} add",
+        }
+        out_jsonl.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        return 0.01
+
+    def fake_verify(items, **_kwargs):
+        out: list[tuple[CheckResult, EncodedQuery]] = []
+        for rec, q in items:
+            # Wave 2 triggers a new bug; --stop-on-new-bug should stop cleanly right after wave 2.
+            status: VerdictStatus = "unsound" if rec.wave == 2 else "sound"
+            out.append(
+                (
+                    CheckResult(
+                        record_id=rec.record_id,
+                        domain=rec.domain,
+                        op=rec.op,
+                        status=status,
+                        pretty=rec.pretty,
+                        elapsed_ms=1.0,
+                        logic=q.logic,
+                        witness="((x 1) (y 2))" if status == "unsound" else None,
+                        wave=rec.wave,
+                        seed=rec.seed,
+                    ),
+                    q,
+                )
+            )
+        return out
+
+    monkeypatch.setattr(runner, "_frama_c_version_local", lambda: "34.0~beta (mock)")
+    monkeypatch.setattr(runner, "compile_ocaml_probe_local", fake_compile)
+    monkeypatch.setattr(runner, "execute_ocaml_probe_local", fake_exec)
+    monkeypatch.setattr(runner, "verify_queries", fake_verify)
+
+    out_dir = tmp_path / "fuzz_run"
+    rc = runner.main(
+        [
+            "--mode",
+            "local",
+            "--out",
+            str(out_dir),
+            "--fuzz-only",
+            "--seed",
+            "100",
+            "--budget-seconds",
+            "60",
+            "--wave-size",
+            "10",
+            "--stop-on-new-bug",
+        ]
+    )
+    assert rc == 1
+    assert compile_calls == 1
+    assert [w for w, _, _ in executed_waves] == [1, 2]
+    assert all(prof == "fuzz" for _, _, prof in executed_waves)
+    assert executed_waves[0][1] != executed_waves[1][1]
+
+    rep = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+    assert rep["waves_completed"] == 2
+    assert rep["totals"]["unsound"] == 1
+    summary = (out_dir / "summary.md").read_text(encoding="utf-8")
+    assert "Replay Command for First New Fuzz Counterexample" in summary
+    assert f"--seed {executed_waves[1][1]}" in summary
