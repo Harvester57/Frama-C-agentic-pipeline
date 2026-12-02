@@ -10,7 +10,7 @@
 - **Date:** 2026-12-01
 - **Image:** `framac-analysis:34.0-beta-stock` (`sha256:b33b01633608ab723da480b2d6db7fa3ebf39ccffdbea79725fbd2b72ce0f758`, `Frama-C 34.0~beta`, `Alt-Ergo:2.4.3`, `CVC5:1.1.2`, `Z3:4.13.3`)
 - **Benchmark Corpus:** 6 distinct non-smoke C/ACSL projects (`3` proved suites + `3` real C library slices, `16` full manifest compilation units, **`591` non-Qed VCs / `2,213` total VCs** cold; `7` full units / `164` non-Qed VCs warm)
-- **Section 9 Verdict (PIVOT Mode — Zero-ML `OSS`):** **`oss_4step` PASSES ALL 4 SECTION 9 CRITERIA** (0% regressions vs `stock_parallel` and `stock_sbs`, `-56.23%` CPU / `-55.36%` wall at `-wp-par 1`, `-49.37%` CPU / `-45.52%` wall at `-wp-par 4`, `0.011 ms` median overhead, `100.0%` Python-vs-OCaml parity); **`oss_3step`** achieves even deeper savings (`-77.23%` CPU at `-wp-par 1`, `-73.49%` CPU at `-wp-par 4`) but misses `5` slow `Alt-Ergo`-unique goals in `acsl-by-example`; **`rule3`** fails both completeness and worst-project wall bounds (`+29.15%` / `+17.84%` wall regression on `frama-c-wp-tests` vs `oss_3step`). Warm-cache testing reveals a concrete `Cache.ml` timeout-recheck interaction caused by wall-clock rollover drift (0 static misses vs `13`–`26` rollover misses) that has a straightforward upstream fix.
+- **Section 9 Verdict (PIVOT Mode — Zero-ML `OSS`):** **`oss_4step` PASSES ALL 4 SECTION 9 CRITERIA** (0% regressions vs `stock_parallel` and `stock_sbs`, `-56.23%` CPU / `-55.36%` wall at `-wp-par 1`, `-49.37%` CPU / `-45.52%` wall at `-wp-par 4`, `0.011 ms` median overhead, `100.0%` Python-vs-OCaml parity); **`oss_3step`** achieves even deeper savings (`-77.23%` CPU at `-wp-par 1`, `-73.49%` CPU at `-wp-par 4`) but misses `5` slow `Alt-Ergo`-unique goals in `acsl-by-example`; **`rule3`** fails both completeness and worst-project wall bounds (`+29.15%` / `+17.84%` wall regression on `frama-c-wp-tests` vs `oss_3step`). Warm-cache testing reveals a concrete `Cache.ml` timeout-recheck interaction caused by wall-clock rollover drift (0 static misses vs `13`–`26` rollover misses) that has a straightforward upstream fix. The `Alt-Ergo 2.6.4` drift check (`ae26-probe`) confirms complementarity, `Unknown` rates, and unanimous **`PIVOT`** verdicts hold intact under `v2.6.4`, yielding a final recommendation of **`Static Stagger Only` (Zero-ML Upstream RFC)** directly in `ProverTask.ml` + `register.ml`.
 
 ---
 
@@ -199,29 +199,76 @@ Applying Section 9 of [`../plans/adaptive-wp-prover-scheduler-plan.md`](../plans
 | **4b. Live Python-vs-OCaml parity** | `100%` agreement, zero ML deps | **PASS** (`591 / 591 = 100.0%` at `par=1,4`) | **PASS** (`591 / 591 = 100.0%` at `par=1,4`) | **PASS** (`591 / 591 = 100.0%` at `par=1,4`) |
 | **Overall Section 9 Verdict** | All 4 criteria pass | **PASS (Recommended Default)** | **PARTIAL (Fast Opt-In Profile)** | **REJECT (Dominated by Static `OSS`)** |
 
-### Upstream Recommendation & Caveat
+### Summary of Section 9 Outcome
 
 1. **Drop `rule3` and ML completely:** Zero-ML static staged scheduling (`OSS`) captures the entire live benefit with zero AST-feature maintenance burden and zero per-project wall regressions from misrouted theory heuristics.
-2. **Offer static staged scheduling in Frama-C WP (`ProverTask.ml` / `register.ml`) with two clean profiles and cache-aligned discrete slices:**
-   - **Completeness-preserving default (`oss_4step`-style 4-stage cascade):** Cuts CPU by **`-49%` to `-56%`** and wall time by **`-46%` to `-55%`** vs stock parallel `-wp-prover alt-ergo,z3,cvc5` with **zero proved-goal regressions** (`440 / 440`) and **zero SBS regressions** (`0 / 383`), while also beating single-prover `Alt-Ergo` on both speed (`-20%`–`-25%`) and proofs (`+57`–`+58`).
-   - **Fast triage profile (`oss_3step`-style 3-stage cascade):** Cuts CPU by **`-73%` to `-77%`** and wall time by **`-69%` to `-76%`** vs stock parallel when a `< 1%` full-corpus trade-off on slow `Alt-Ergo`-unique lemmas is acceptable.
-   - **Mandatory `Cache.ml` hygiene:** Use deterministic nominal/discrete slice tiers rather than wall-clock remaining/rollover subtraction so incremental `-wp-cache update` reruns achieve `~100%` cache hit rates.
-3. **Pending solver-version drift check (`ae26-probe`):** All measurements in this report use `Alt-Ergo 2.4.3` (`framac-analysis:34.0-beta-stock`) for apples-to-apples fidelity with Step 0. Before filing an upstream Frama-C WP RFC, `ae26-probe` must verify whether `Alt-Ergo 2.6.4` narrows the `minmea` deficit or shifts the optimal stage timings.
+2. **Completeness vs. minimum-CPU Pareto choice:** Under `Alt-Ergo 2.4.3`, live `oss_4step` (`Alt-Ergo 0.3s -> Z3 2.5s -> CVC5 3.5s -> Alt-Ergo 3.7s`) passes all 4 Section 9 criteria (`-49.4%` to `-56.2%` CPU, `-45.5%` to `-55.4%` wall, `0` proved-goal regressions), while `oss_3step` (`Alt-Ergo 0.3s -> Z3 2.5s -> CVC5 7.2s`) reaches `-73.5%` to `-77.2%` CPU at the cost of `5` slow `Alt-Ergo`-unique lemmas. As shown in Section 8 below, placing `CVC5` last in a 4-stage cascade (`CVC5(0.5s) -> Alt-Ergo(2.0s) -> Z3(2.5s) -> CVC5(5.0s)`) combines **both** properties: `100%` completeness (`0` SBS-unique regressions) AND `-68.2%` to `-68.4%` CPU reduction.
 
 ---
 
-## 8. Provenance, Artifacts & Exact Reproduction Commands
+## 8. `Alt-Ergo 2.6.4` Toolchain-Skew & Drift Check (`ae26-probe`)
+
+To test whether the Step 0 / live A/B complementarity findings were an artifact of pairing `Alt-Ergo 2.4.3` (2023) against newer `Z3 4.13.3` and `CVC5 1.1.2`, `ae26-probe` (implemented in `prototypes/wp-scheduler/src/wp_scheduler/ae26_check.py`, `prototypes/wp-scheduler/tests/test_ae26_check.py`, and reproducible throwaway recipe `prototypes/wp-scheduler/docker/Dockerfile.ae26-trial`) replayed the **exact same 6-project, 16-unit, `591`-VC `wave2_balanced` subset** inside `framac-analysis:latest` (`sha256:3a5a1f06049e061ea144c1c754c87df04c0f4b7557aa08a195b23121ddad00fa`, `Frama-C 34.0~beta`, `alt-ergo v2.6.4`, `CVC5 1.1.2`, `Z3 4.13.3`; `--network=none`, `-wp-cache none`, `WP_SCHED_PROCS=1`, `-wp-memlimit 1000`, `T = 10.0s`, pinned disjoint physical CPUs `0,2,4,6`).
+
+All `591 / 591` goals aligned cleanly against Step 0 `Alt-Ergo 2.4.3`, and both control provers reproduced **`100%` identically** (`CVC5:1.1.2`: `373 Valid / 142 Unknown / 76 Timeout`; `Z3:4.13.3`: `382 Valid / 45 Unknown / 141 Timeout / 23 Failed`).
+
+### 8.1 Complementarity, Verdict & Latency Drift (`T = 10.0s`, `591` Non-Qed VCs)
+
+| Metric | `Alt-Ergo 2.4.3` Baseline | `Alt-Ergo 2.6.4` Replay | Drift Assessment |
+| :--- | :---: | :---: | :--- |
+| `Alt-Ergo` `Valid` (% of solvable) | 383 / 440 (87.05%) | 381 / 439 (86.79%) | `+1` gained, `-3` lost (`net -2`); toolchain-skew hypothesis refuted |
+| Max single-prover share (`<= 95%` check) | 87.05% (`Alt-Ergo`) | 87.02% (`Z3:4.13.3`) | **PASS** (`<= 95%` across all `T in {2, 5, 10}s`) |
+| `minmea` `Alt-Ergo` solved (vs `CVC5` / `Z3`) | 13 (vs 65 / 63) | 13 (vs 65 / 63) | `+0` shift; 52-goal SMT deficit completely unchanged |
+| `Alt-Ergo` `Unknown` count (med `wall_s`) | 5 (`0.105s`) | 5 (`0.106s`) | Unchanged (`Timeout`: `203 -> 205`, `Failed`: `0 -> 0`) |
+| Unprovable early-`Unknown` tuples | 70 `(TO,Unk,TO)`, 35 `(TO,Unk,Unk)` | 70 `(TO,Unk,TO)`, 35 `(TO,Unk,Unk)` | Identical; `CVC5` early-`Unknown` CPU savings fully preserved |
+| 5 slow `acsl-by-example` `AE`-unique goals | `1.42s`–`1.89s` (3 Heap), `0.872s`, `0.671s` | 3 Heap `0.321s`–`0.328s` (`4.4x`–`5.7x` faster), `0.720s`, `RotateOne` -> `Timeout` | 3 Heap lemmas drop near `0.3s`; `RotateOne_MultisetReorder` regresses to `Timeout` (`440 -> 439` solvable) |
+
+### 8.2 Strict LOPO & Three-Way Gate Under `Alt-Ergo 2.6.4` (`T in {2, 5, 10}s`)
+
+| Budget `T` | Toolchain | Gate Verdict | `SBS` Proved (CPU) | `Parallel` Proved (CPU) | `OSS` (3-step) Proved (CPU) | `OSS-4step` Proved (CPU) | `Rule3` Proved (CPU) | `VBS-r` Proved (CPU) |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 2.0s | `AE 2.4.3` | **`PIVOT`** | 318 (498.9s) | 440 (827.9s) | 430 (319.9s) | 433 (390.2s) | 409 (336.4s) | 440 (370.4s) |
+| 2.0s | `AE 2.6.4` | **`PIVOT`** | 315 (495.5s) | 439 (820.7s) | 431 (327.0s) | 436 (386.9s) | 410 (341.6s) | 439 (366.8s) |
+| 5.0s | `AE 2.4.3` | **`PIVOT`** | 329 (1,211.9s) | 440 (1,718.8s) | 434 (583.5s) | 439 (696.3s) | 431 (593.1s) | 440 (820.4s) |
+| 5.0s | `AE 2.6.4` | **`PIVOT`** | 329 (1,211.9s) | 439 (1,720.2s) | 433 (594.1s) | 439 (691.5s) | 433 (563.1s) | 439 (819.8s) |
+| **10.0s** | **`AE 2.4.3`** | **`PIVOT`** | 323 (2,499.6s) | 440 (3,179.6s) | 435 (946.7s) | **440 (1,010.1s)** | 434 (972.1s) | 440 (1,570.4s) |
+| **10.0s** | **`AE 2.6.4`** | **`PIVOT`** | 323 (2,446.4s) | 439 (3,194.7s) | 435 (959.0s) | **439 (1,011.1s)** | 436 (909.8s) | 439 (1,574.8s) |
+
+Key LOPO & schedule-design findings under `Alt-Ergo 2.6.4`:
+- **Unanimous `PIVOT` across all budgets (`T in {2, 5, 10}s`):** At `T = 10.0s`, zero-ML `OSS` closes **`96.6%`** (`>= 70%`) of the `SBS`-to-`VBS-realistic` proved-goal gap on contested VCs, cutting CPU by **`-69.98%`** vs `Stock Parallel` (`959.0s` vs `3,194.7s`) and **`-60.80%`** vs `SBS` (`+112` proved). Prover ordering changed in **`0 / 6` LOPO folds** (`Alt-Ergo -> Z3 -> CVC5` in `5 / 6` folds), while slice widths shifted in `4 / 6` folds from `(0.3, 2.5, 7.2)s` to **`(0.5, 3.0, 6.5)s`** to capture the three sped-up `acsl-by-example` Heap lemmas (`0.321s`–`0.328s`).
+- **Dominant 4-step completeness cascade (`CVC5` last):** LOPO `OSS-4step` unanimously (`6 / 6` folds under **both** `Alt-Ergo 2.4.3` and `Alt-Ergo 2.6.4`) selects **`CVC5(0.5s) -> Alt-Ergo(2.0s) -> Z3(2.5s) -> CVC5(5.0s)`**, achieving **`100%` completeness (`440 / 440` under `2.4.3` and `439 / 439` under `2.6.4`, `0` SBS-unique regressions)** in **`1,010.1s` / `1,011.1s` CPU (`-68.2%` / `-68.35%` vs `Stock Parallel`)** — saving `~590`–`640s` CPU relative to putting `Alt-Ergo` at Step 4 (`1,600s` live) because keeping `CVC5` in the final tail harvests `CVC5`'s early `Unknown` verdicts on unprovable goals instead of rolling leftover budget into a second `Alt-Ergo` timeout.
+
+---
+
+## 9. Upstream Frama-C `34.0~beta` WP Integration Audit & Final Recommendation
+
+Direct inspection of Frama-C `34.0~beta`'s WP OCaml sources confirms the exact integration points and rules out an external `-load-module` plugin for production use:
+
+- **Audited Frama-C `34.0~beta` WP internals:**
+  - `Prover.ml:218-221`: `PTable.fold_sorted` enforces a fixed canonical prover order (`Alt-Ergo`, `CVC5`, `Z3`) regardless of `-wp-prover` CLI ordering, causing the `-wp-par 1` canonical-order serialization penalty observed on `minmea` (Section 5).
+  - `ProverTask.ml:147-173` and `register.ml:583-625`: `spawn_wp_proofs` / `spawn_task` enqueue every enabled prover simultaneously per goal onto `ProverTask.server ()`, burning up to `3T` CPU-seconds on unprovable goals.
+  - `Cache.ml:85-120` and `ProverWhy3.ml:121-137`: `promote` checks `time_seized` (`limit <= cached.prover_time`) for `Timeout` hits, records `prover_time = 0.0` on `Unknown`, and never caches `VCS.Failed`.
+- **Why `-load-module` is rejected for production:** A standalone dynamic plugin like `wp_sched_probe.ml` requires `-wp-prover none`, bypasses WP's standard proof reporting, `-wp-report-json`, smoke-test handling, and proof sessions, and is tightly coupled to Frama-C's internal OCaml ABI across releases.
+- **Final Recommendation — `Static Stagger Only` (Zero-ML Upstream RFC):**
+  1. Implement an **opt-in inter-goal static staged scheduling mode directly inside `ProverTask.ml` + `register.ml`** (`~80`–`120` LOC pure OCaml): submit one `Task.thread` per goal onto `ProverTask.server ()` chaining prover stages sequentially via `Task.bind`, preserving full inter-goal parallelism under `-wp-par N` and native `Wpo.set_result`, `-wp-report-json`, session, and smoke-test integration.
+  2. Default the 4-stage completeness cascade to **`CVC5(0.5s) -> Alt-Ergo(2.0s) -> Z3(2.5s) -> CVC5(5.0s)`** (scaled proportionally with `-wp-timeout T`), achieving **`100%` completeness** (`0` regressions vs `stock_parallel` and `stock_sbs`) alongside **`~68%` CPU reduction** across both `Alt-Ergo 2.4.3` and `2.6.4`, with a 3-stage `Alt-Ergo(0.5s) -> Z3(3.0s) -> CVC5(6.5s)` fast triage option.
+  3. Enforce **deterministic nominal / discrete slice tiers** when passing `~timeout` into `ProverWhy3.prove` / `Cache.get_result` (never subtracting wall-clock overhead or expanding rollover from cached instant hits) to guarantee **`0` `Cache.ml` timeout-recheck misses** on incremental `-wp-cache update` runs.
+  4. **Do not pursue per-goal ML or `Rule3`:** Zero-ML static staging already closes `95.5%`–`96.6%` of the `SBS`-to-`VBS-realistic` gap (and `100%` with the 4-stage `CVC5`-last cascade), is solver-version stable across `Alt-Ergo 2.4.3 -> 2.6.4`, and adds zero feature-extraction or model-maintenance surface to Frama-C WP.
+
+---
+
+## 10. Provenance, Artifacts & Exact Reproduction Commands
 
 | Parameter | Value |
 | :--- | :--- |
 | Host platform & CPU | `Windows-10-10.0.19044-SP0`, `AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD` (`32` logical / `16` physical cores) |
-| Docker image & digest | `framac-analysis:34.0-beta-stock` (`sha256:b33b01633608ab723da480b2d6db7fa3ebf39ccffdbea79725fbd2b72ce0f758`) |
-| `frama-c -wp-list-provers` | `Alt-Ergo 2.4.3 [Alt-Ergo:2.4.3]`, `CVC5 1.1.2 [CVC5:1.1.2]`, `Z3 4.13.3 [Z3:4.13.3]` |
+| Live A/B Docker image & digest | `framac-analysis:34.0-beta-stock` (`sha256:b33b01633608ab723da480b2d6db7fa3ebf39ccffdbea79725fbd2b72ce0f758`) |
+| `Alt-Ergo 2.6.4` drift image & digest | `framac-analysis:latest` (`sha256:3a5a1f06049e061ea144c1c754c87df04c0f4b7557aa08a195b23121ddad00fa`, `alt-ergo v2.6.4`) |
+| `frama-c -wp-list-provers` (live A/B) | `Alt-Ergo 2.4.3 [Alt-Ergo:2.4.3]`, `CVC5 1.1.2 [CVC5:1.1.2]`, `Z3 4.13.3 [Z3:4.13.3]` |
 | Container isolation & pinning | `--rm --network=none`, `-wp-memlimit 1000`, `T = 10.0s`, `--cpuset-cpus 0` (`-wp-par 1`), `--cpuset-cpus 0,2,4,6` (`-wp-par 4`) |
-| Prototype source git SHA | `a1c10da2268667961bb162359bc70426a9406a6e` (base commit prior to Wave 2 commit) |
-| Scratch output root (outside git) | `C:\Users\Florian\.gemini\antigravity\brain\731155be-c9e8-4f8a-9ab5-04b485912ac6\scratch\wp-sched-wave2\live-bench\` |
-| Cold A/B summary JSON | `ab-cold\summary.json` (`160` serialized unit `.result.json` + `.timing.json` + `.report.json`/`.jsonl` logs under `ab-cold\runs\cold\`) |
-| Warm A/B summary JSON | `smoke-e2e\summary.json` (`70` serialized populate + warm rerun logs and cache dirs under `smoke-e2e\runs\` and `smoke-e2e\warm_cache\`) |
+| Prototype source git SHA | `a1c10da2268667961bb162359bc70426a9406a6e` (base commit prior to Wave 2 commits) |
+| Live A/B scratch root (outside git) | `C:\Users\Florian\.gemini\antigravity\brain\731155be-c9e8-4f8a-9ab5-04b485912ac6\scratch\wp-sched-wave2\live-bench\` (`ab-cold\summary.json`, `smoke-e2e\summary.json`, `wp_sched_probe.cmxs`) |
+| `ae26-probe` scratch root (outside git) | `C:\Users\Florian\.gemini\antigravity\brain\731155be-c9e8-4f8a-9ab5-04b485912ac6\scratch\wp-sched-wave2\ae26-probe\` (`drift_summary.md`, `drift_summary.json`, `oss_ae26_policy.json`, `oss_4step_ae26_policy.json`, `rule3_ae26_policy.json`) |
 
 Reproduction commands:
 
