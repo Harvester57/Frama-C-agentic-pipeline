@@ -86,6 +86,18 @@ docker run --rm -v "$PWD:/w" -w /w --entrypoint sh framac-analysis:fc34 NN-<slug
   (exits 1 with 2 failing soundness cases before fix; exits 0 after). 90 runs `frama-c -eva` on
   `90-eva-backward-mult.c` (exits 1 with `0 valid, 4 unknown` before fix; exits 0 with
   `4 valid, 0 unknown` after installing `89 + 90`).
+  91 to 97 (7 reproducers from Soundness CI Prototypes 1 & 2, validated on `master` `382121def1`
+  and `34.0~beta` `framac-analysis:latest` on 2026-12-03) are POSIX `sh` scripts with LF endings.
+  Each exits 1 (`RESULT: bug present`) on both stock `382121def1` and stock `34.0~beta`, and flips
+  to exit 0 (`RESULT: fixed`) after applying and installing its patch on `382121def1`: 91 runs
+  `frama-c -eva -warn-special-float none` on `91-kernel-fval-backward-cast-inf.c`; 92 loads
+  `92-kernel-ival-complement-under-clamp.ml` via `ocamlfind ocamlopt` + `frama-c -load-module`
+  (7 `Int_set`/`Int_interval` cases); 93 runs WP (`-wp-prover qed -wp-smoke-tests`) and Eva on
+  `93-libc-realpath-overlapping-behaviors.c`; 94 runs `frama-c -print`, WP Qed smoke tests, and
+  Eva under C11 and C17 on `94-libc-aligned-alloc-stdc-version-typo.c`; 95 runs `frama-c -wp` on
+  `95-wp-dangling-in-predicate-soundness.c` (4 unsound postconditions); 96 runs `frama-c -eva` on
+  `96-libc-freopen-stream-assigns.c` (`freopen` + `fdopen`); 97 runs `frama-c -eva` on
+  `97-libc-iconv-errno-missing-from.c` (`iconv_open`, `iconv`, `iconv_close`).
 - Patched images `framac-master-audit:3dff90f-p28` to `-p31` held `master` with one patch each
   (the "after" runs of 28 to 31). In the master image, install a rebuilt tree with
   `dune install --release --prefix /home/opam/.opam/5.5` (plain `dune install` fails with

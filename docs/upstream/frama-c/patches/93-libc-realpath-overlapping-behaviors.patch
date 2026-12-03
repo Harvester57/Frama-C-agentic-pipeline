@@ -1,0 +1,2527 @@
+From 9f3ef03b930a054ea091e2eb5470a609b4f227ae Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Wed, 2 Dec 2026 23:36:09 +0000
+Subject: [PATCH] [libc] realpath: merge filesystem_error into disjoint
+ behaviors and fix assigns
+
+In share/libc/stdlib.h, realpath's behavior filesystem_error assumed only
+valid_read_string(file_name), overlapping simultaneously with
+resolved_name_buffer, allocate_resolved_name, and not_enough_memory.
+Because active ACSL behaviors are conjoined, any call with a valid
+file_name derived contradictory postconditions:
+
+- With a caller buffer, resolved_name_buffer (\result == resolved_name)
+  and filesystem_error (\result == \null) contradicted
+  \valid(resolved_name + (0 .. PATH_MAX-1)), letting WP (Qed) prove
+  \false and causing Eva to mark the caller non-terminating with
+  [eva:ensures-false].
+- With resolved_name == NULL and !is_allocable(PATH_MAX),
+  not_enough_memory (errno == ENOMEM) contradicted filesystem_error
+  (errno \in {EACCES, EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR}),
+  letting WP (Qed) prove \false.
+- With resolved_name == NULL in general, filesystem_error forced
+  \result == \null unconditionally in WP (and contradicted
+  \fresh(\result, PATH_MAX) in allocate_resolved_name).
+
+In addition, the default assigns clause wrote \result[0 .. PATH_MAX-1]
+without assigning \result itself (triggering [eva:assigns:missing-result],
+[wp:pedantic-assigns], and [inout] warnings), and not_enough_memory
+omitted errno from its assigns clause.
+
+Fold the filesystem error postconditions into the three non-null
+file_name behaviors using \result-guarded implications, add complete and
+disjoint behaviors clauses, fix the default and per-behavior assigns
+clauses, and add regression test tests/libc/realpath.c (updating the two
+affected E-ACSL oracles hidden_malloc and t_fun_lib).
+---
+ .../tests/memory/oracle/gen_hidden_malloc.0.c | 629 +++++++++--------
+ .../memory/oracle/hidden_malloc.0.res.oracle  |  61 +-
+ .../tests/temporal/oracle/gen_t_fun_lib.0.c   | 630 ++++++++++--------
+ .../temporal/oracle/t_fun_lib.0.res.oracle    |  88 ++-
+ share/libc/stdlib.h                           |  64 +-
+ tests/libc/oracle/realpath.0.res.oracle       | 365 ++++++++++
+ tests/libc/oracle/realpath.1.res.oracle       |  30 +
+ tests/libc/realpath.c                         |  45 ++
+ 8 files changed, 1279 insertions(+), 633 deletions(-)
+ create mode 100644 tests/libc/oracle/realpath.0.res.oracle
+ create mode 100644 tests/libc/oracle/realpath.1.res.oracle
+ create mode 100644 tests/libc/realpath.c
+
+diff --git a/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c b/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c
+index 7db4febc..295a1e17 100644
+--- a/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c
++++ b/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c
+@@ -14,16 +14,16 @@ extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
+     requires
+       resolved_name_null_or_allocated:
+         resolved_name == \null || \valid(resolved_name + (0 .. 4096 - 1));
+-    assigns __fc_heap_status, *(\result + (0 .. 4096 - 1)),
+-            *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++    assigns __fc_heap_status, \result, *(resolved_name + (0 .. 4096 - 1)),
++            __fc_errno;
+     assigns __fc_heap_status
+-      \from (indirect: resolved_name), __fc_heap_status;
+-    assigns *(\result + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: file_name),
++            (indirect: *(file_name + (0 ..))), __fc_heap_status;
++    assigns \result
++      \from (indirect: __fc_heap_status), resolved_name,
++            (indirect: file_name), (indirect: *(file_name + (0 ..)));
+     assigns *(resolved_name + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: *(file_name + (0 ..)));
+     assigns __fc_errno
+       \from (indirect: file_name), (indirect: *(file_name + (0 ..))),
+             (indirect: resolved_name), (indirect: __fc_heap_status);
+@@ -35,50 +35,67 @@ extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
+       assigns \result, __fc_errno;
+       assigns \result \from (indirect: file_name);
+       assigns __fc_errno \from (indirect: file_name);
++      allocates \nothing;
+     
+     behavior allocate_resolved_name:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes can_allocate: is_allocable(4096);
+-      ensures allocation: \fresh{Old, Here}(\result,4096);
+-      assigns __fc_heap_status, \result;
+-      assigns __fc_heap_status \from __fc_heap_status;
+-      assigns \result \from (indirect: __fc_heap_status);
++      ensures
++        allocation: \result != \null ==> \fresh{Old, Here}(\result,4096);
++      ensures
++        valid_string_result:
++          \result != \null ==>
++          valid_string(\result) && strlen(\result) < 4096;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns __fc_heap_status, \result, __fc_errno;
++      assigns __fc_heap_status
++        \from __fc_heap_status, (indirect: *(file_name + (0 ..)));
++      assigns \result
++        \from (indirect: __fc_heap_status), (indirect: *(file_name + (0 ..)));
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+     
+     behavior not_enough_memory:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes cannot_allocate: !is_allocable(4096);
+       ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno == 12;
+-      assigns \result;
++      ensures errno_set: __fc_errno \in {12, 13, 5, 40, 36, 2, 20};
++      assigns \result, __fc_errno;
+       assigns \result \from \nothing;
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+       allocates \nothing;
+     
+     behavior resolved_name_buffer:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      assumes
+-        allocated_resolved_name_or_fail:
+-          \valid(resolved_name + (0 .. 4096 - 1));
++      assumes nonnull_file_name: file_name != \null;
++      assumes nonnull_resolved_name: resolved_name != \null;
++      ensures
++        resolved_or_null: \result == \old(resolved_name) || \result == \null;
+       ensures
+         valid_string_resolved_name:
++          \result == \old(resolved_name) ==>
+           valid_string(\old(resolved_name)) &&
+           strlen(\old(resolved_name)) < 4096;
+-      ensures resolved_result: \result == \old(resolved_name);
+-      assigns \result, *(resolved_name + (0 .. 4096 - 1));
+-      assigns \result \from resolved_name;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns \result, *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++      assigns \result \from resolved_name, (indirect: *(file_name + (0 ..)));
+       assigns *(resolved_name + (0 .. 4096 - 1))
+         \from (indirect: *(file_name + (0 ..)));
+-      allocates \nothing;
+-    
+-    behavior filesystem_error:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno \in {13, 5, 40, 36, 2, 20};
+-      assigns \result, __fc_errno;
+-      assigns \result \from (indirect: *(file_name + (0 ..)));
+       assigns __fc_errno \from (indirect: *(file_name + (0 ..)));
+       allocates \nothing;
++    
++    complete behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
++    disjoint behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
+  */
+ char *__gen_e_acsl_realpath(char const * restrict file_name,
+                             char * restrict resolved_name);
+@@ -90,16 +107,16 @@ char const __fc_lit_string1[2UL] = ".";
+     requires
+       resolved_name_null_or_allocated:
+         resolved_name == \null || \valid(resolved_name + (0 .. 4096 - 1));
+-    assigns __fc_heap_status, *(\result + (0 .. 4096 - 1)),
+-            *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++    assigns __fc_heap_status, \result, *(resolved_name + (0 .. 4096 - 1)),
++            __fc_errno;
+     assigns __fc_heap_status
+-      \from (indirect: resolved_name), __fc_heap_status;
+-    assigns *(\result + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: file_name),
++            (indirect: *(file_name + (0 ..))), __fc_heap_status;
++    assigns \result
++      \from (indirect: __fc_heap_status), resolved_name,
++            (indirect: file_name), (indirect: *(file_name + (0 ..)));
+     assigns *(resolved_name + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: *(file_name + (0 ..)));
+     assigns __fc_errno
+       \from (indirect: file_name), (indirect: *(file_name + (0 ..))),
+             (indirect: resolved_name), (indirect: __fc_heap_status);
+@@ -111,55 +128,73 @@ char const __fc_lit_string1[2UL] = ".";
+       assigns \result, __fc_errno;
+       assigns \result \from (indirect: file_name);
+       assigns __fc_errno \from (indirect: file_name);
++      allocates \nothing;
+     
+     behavior allocate_resolved_name:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes can_allocate: is_allocable(4096);
+-      ensures allocation: \fresh{Old, Here}(\result,4096);
+-      assigns __fc_heap_status, \result;
+-      assigns __fc_heap_status \from __fc_heap_status;
+-      assigns \result \from (indirect: __fc_heap_status);
++      ensures
++        allocation: \result != \null ==> \fresh{Old, Here}(\result,4096);
++      ensures
++        valid_string_result:
++          \result != \null ==>
++          valid_string(\result) && strlen(\result) < 4096;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns __fc_heap_status, \result, __fc_errno;
++      assigns __fc_heap_status
++        \from __fc_heap_status, (indirect: *(file_name + (0 ..)));
++      assigns \result
++        \from (indirect: __fc_heap_status), (indirect: *(file_name + (0 ..)));
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+     
+     behavior not_enough_memory:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes cannot_allocate: !is_allocable(4096);
+       ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno == 12;
+-      assigns \result;
++      ensures errno_set: __fc_errno \in {12, 13, 5, 40, 36, 2, 20};
++      assigns \result, __fc_errno;
+       assigns \result \from \nothing;
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+       allocates \nothing;
+     
+     behavior resolved_name_buffer:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      assumes
+-        allocated_resolved_name_or_fail:
+-          \valid(resolved_name + (0 .. 4096 - 1));
++      assumes nonnull_file_name: file_name != \null;
++      assumes nonnull_resolved_name: resolved_name != \null;
++      ensures
++        resolved_or_null: \result == \old(resolved_name) || \result == \null;
+       ensures
+         valid_string_resolved_name:
++          \result == \old(resolved_name) ==>
+           valid_string(\old(resolved_name)) &&
+           strlen(\old(resolved_name)) < 4096;
+-      ensures resolved_result: \result == \old(resolved_name);
+-      assigns \result, *(resolved_name + (0 .. 4096 - 1));
+-      assigns \result \from resolved_name;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns \result, *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++      assigns \result \from resolved_name, (indirect: *(file_name + (0 ..)));
+       assigns *(resolved_name + (0 .. 4096 - 1))
+         \from (indirect: *(file_name + (0 ..)));
+-      allocates \nothing;
+-    
+-    behavior filesystem_error:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno \in {13, 5, 40, 36, 2, 20};
+-      assigns \result, __fc_errno;
+-      assigns \result \from (indirect: *(file_name + (0 ..)));
+       assigns __fc_errno \from (indirect: *(file_name + (0 ..)));
+       allocates \nothing;
++    
++    complete behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
++    disjoint behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
+  */
+ char *__gen_e_acsl_realpath(char const * restrict file_name,
+                             char * restrict resolved_name)
+ {
+   __e_acsl_contract_t *__gen_e_acsl_contract;
++  char *__gen_e_acsl_at_4;
+   char *__gen_e_acsl_at_3;
+   char *__gen_e_acsl_at_2;
+   char *__gen_e_acsl_at;
+@@ -169,9 +204,12 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+     int __gen_e_acsl_aligned;
+     int __gen_e_acsl_aligned_2;
+     int __gen_e_acsl_aligned_3;
+-    int __gen_e_acsl_aligned_6;
++    int __gen_e_acsl_aligned_4;
++    int __gen_e_acsl_aligned_7;
+     int __gen_e_acsl_or;
+-    int __gen_e_acsl_aligned_8;
++    int __gen_e_acsl_aligned_9;
++    int __gen_e_acsl_aligned_14;
++    int __gen_e_acsl_and_3;
+     __e_acsl_store_block((void *)(& resolved_name),8UL);
+     __e_acsl_store_block((void *)(& file_name),8UL);
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
+@@ -188,7 +226,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data.fct = "realpath";
+-      __gen_e_acsl_assert_data.line = 1130;
++      __gen_e_acsl_assert_data.line = 1149;
+       __gen_e_acsl_assert_data.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+@@ -209,7 +247,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_2.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_2.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_2.fct = "realpath";
+-      __gen_e_acsl_assert_data_2.line = 1127;
++      __gen_e_acsl_assert_data_2.line = 1149;
+       __gen_e_acsl_assert_data_2.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_2,& __gen_e_acsl_assert_data_2);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
+@@ -230,69 +268,90 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_3.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_3.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_3.fct = "realpath";
+-      __gen_e_acsl_assert_data_3.line = 1126;
++      __gen_e_acsl_assert_data_3.line = 1148;
+       __gen_e_acsl_assert_data_3.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_3,& __gen_e_acsl_assert_data_3);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+     }
+     __gen_e_acsl_at_3 = resolved_name;
+-    __gen_e_acsl_contract = __e_acsl_contract_init(5UL);
+-    __e_acsl_assert_data_t __gen_e_acsl_assert_data_7 =
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_4 =
+       {.values = (void *)0};
++    __gen_e_acsl_aligned_4 = __e_acsl_aligned((void *)resolved_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_4,
++                                 "resolved_name",(void *)resolved_name);
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_4,
++                                 "\"pointer alignment\": \\aligned(resolved_name,1)",
++                                 0,__gen_e_acsl_aligned_4);
++    /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
++    {
++      __gen_e_acsl_assert_data_4.blocking = 1;
++      __gen_e_acsl_assert_data_4.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_4.pred_txt = "\\aligned(resolved_name,1)";
++      __gen_e_acsl_assert_data_4.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_4.fct = "realpath";
++      __gen_e_acsl_assert_data_4.line = 1146;
++      __gen_e_acsl_assert_data_4.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_4,& __gen_e_acsl_assert_data_4);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_4);
++    }
++    __gen_e_acsl_at_4 = resolved_name;
++    __gen_e_acsl_contract = __e_acsl_contract_init(4UL);
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_8 =
+       {.values = (void *)0};
+-    __gen_e_acsl_aligned_6 = __e_acsl_aligned((void *)resolved_name,1UL);
+-    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_8,
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_9 =
++      {.values = (void *)0};
++    __gen_e_acsl_aligned_7 = __e_acsl_aligned((void *)resolved_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_9,
+                                  "resolved_name",(void *)resolved_name);
+-    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_9,
+                                  "\"pointer alignment\": \\aligned(resolved_name,1)",
+-                                 0,__gen_e_acsl_aligned_6);
++                                 0,__gen_e_acsl_aligned_7);
+     /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
+     {
+-      __gen_e_acsl_assert_data_8.blocking = 1;
+-      __gen_e_acsl_assert_data_8.kind = "E-ACSL RTE";
+-      __gen_e_acsl_assert_data_8.pred_txt = "\\aligned(resolved_name,1)";
+-      __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_8.fct = "realpath";
+-      __gen_e_acsl_assert_data_8.line = 1092;
+-      __gen_e_acsl_assert_data_8.name = "pointer alignment";
+-      __e_acsl_assert(__gen_e_acsl_aligned_6,& __gen_e_acsl_assert_data_8);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
++      __gen_e_acsl_assert_data_9.blocking = 1;
++      __gen_e_acsl_assert_data_9.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_9.pred_txt = "\\aligned(resolved_name,1)";
++      __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_9.fct = "realpath";
++      __gen_e_acsl_assert_data_9.line = 1092;
++      __gen_e_acsl_assert_data_9.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_7,& __gen_e_acsl_assert_data_9);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
+     }
+-    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_7,
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_8,
+                                  "resolved_name",(void *)resolved_name);
+     if (resolved_name == (char *)0) __gen_e_acsl_or = 1;
+     else {
+-      int __gen_e_acsl_aligned_7;
++      int __gen_e_acsl_aligned_8;
+       int __gen_e_acsl_size;
+       int __gen_e_acsl_if;
+       int __gen_e_acsl_valid;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_9 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_10 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_7 = __e_acsl_aligned((void *)resolved_name,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_9,
++      __gen_e_acsl_aligned_8 = __e_acsl_aligned((void *)resolved_name,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_10,
+                                    "resolved_name",(void *)resolved_name);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_9,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_10,
+                                    "\"pointer alignment\": \\aligned(resolved_name,1)",
+-                                   0,__gen_e_acsl_aligned_7);
++                                   0,__gen_e_acsl_aligned_8);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
+       {
+-        __gen_e_acsl_assert_data_9.blocking = 1;
+-        __gen_e_acsl_assert_data_9.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_9.pred_txt = "\\aligned(resolved_name,1)";
+-        __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_9.fct = "realpath";
+-        __gen_e_acsl_assert_data_9.line = 1092;
+-        __gen_e_acsl_assert_data_9.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_7,& __gen_e_acsl_assert_data_9);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
++        __gen_e_acsl_assert_data_10.blocking = 1;
++        __gen_e_acsl_assert_data_10.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_10.pred_txt = "\\aligned(resolved_name,1)";
++        __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_10.fct = "realpath";
++        __gen_e_acsl_assert_data_10.line = 1092;
++        __gen_e_acsl_assert_data_10.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_8,& __gen_e_acsl_assert_data_10);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
+       }
+       __gen_e_acsl_size = 4096;
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,"size",0,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,"size",0,
+                                    __gen_e_acsl_size);
+       if (__gen_e_acsl_size <= 0) __gen_e_acsl_if = 0;
+       else {
+-        __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,"size",0,
++        __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,"size",0,
+                                      __gen_e_acsl_size);
+         __gen_e_acsl_if = __gen_e_acsl_size;
+       }
+@@ -300,49 +359,97 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+                                           (size_t)__gen_e_acsl_if,
+                                           (void *)resolved_name,
+                                           (void *)(& resolved_name));
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_8,
+                                    "resolved_name",(void *)resolved_name);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
+                                    "sizeof(char) * 0",0,0);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
+                                    "sizeof(char) * (((4096 - 1) - 0) + 1)",0,
+                                    4096);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
+                                    "\\valid(resolved_name + (0 .. 4096 - 1))",
+                                    0,__gen_e_acsl_valid);
+       __gen_e_acsl_or = __gen_e_acsl_valid;
+     }
+-    __gen_e_acsl_assert_data_7.blocking = 1;
+-    __gen_e_acsl_assert_data_7.kind = "Precondition";
+-    __gen_e_acsl_assert_data_7.pred_txt = "resolved_name == \\null || \\valid(resolved_name + (0 .. 4096 - 1))";
+-    __gen_e_acsl_assert_data_7.file = "FRAMAC_SHARE/libc/stdlib.h";
+-    __gen_e_acsl_assert_data_7.fct = "realpath";
+-    __gen_e_acsl_assert_data_7.line = 1092;
+-    __gen_e_acsl_assert_data_7.name = "resolved_name_null_or_allocated";
+-    __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_7);
+-    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
+-    __e_acsl_assert_data_t __gen_e_acsl_assert_data_10 =
++    __gen_e_acsl_assert_data_8.blocking = 1;
++    __gen_e_acsl_assert_data_8.kind = "Precondition";
++    __gen_e_acsl_assert_data_8.pred_txt = "resolved_name == \\null || \\valid(resolved_name + (0 .. 4096 - 1))";
++    __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
++    __gen_e_acsl_assert_data_8.fct = "realpath";
++    __gen_e_acsl_assert_data_8.line = 1092;
++    __gen_e_acsl_assert_data_8.name = "resolved_name_null_or_allocated";
++    __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_8);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_11 =
+       {.values = (void *)0};
+-    __gen_e_acsl_aligned_8 = __e_acsl_aligned((void *)file_name,1UL);
+-    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_10,"file_name",
++    __gen_e_acsl_aligned_9 = __e_acsl_aligned((void *)file_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_11,"file_name",
+                                  (void *)file_name);
+-    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_10,
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_11,
+                                  "\"pointer alignment\": \\aligned(file_name,1)",
+-                                 0,__gen_e_acsl_aligned_8);
++                                 0,__gen_e_acsl_aligned_9);
+     /*@ assert E_ACSL: "pointer alignment": \aligned(file_name,1); */
+     {
+-      __gen_e_acsl_assert_data_10.blocking = 1;
+-      __gen_e_acsl_assert_data_10.kind = "E-ACSL RTE";
+-      __gen_e_acsl_assert_data_10.pred_txt = "\\aligned(file_name,1)";
+-      __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_10.fct = "realpath";
+-      __gen_e_acsl_assert_data_10.line = 1100;
+-      __gen_e_acsl_assert_data_10.name = "pointer alignment";
+-      __e_acsl_assert(__gen_e_acsl_aligned_8,& __gen_e_acsl_assert_data_10);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
++      __gen_e_acsl_assert_data_11.blocking = 1;
++      __gen_e_acsl_assert_data_11.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_11.pred_txt = "\\aligned(file_name,1)";
++      __gen_e_acsl_assert_data_11.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_11.fct = "realpath";
++      __gen_e_acsl_assert_data_11.line = 1105;
++      __gen_e_acsl_assert_data_11.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_9,& __gen_e_acsl_assert_data_11);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_11);
+     }
+     __e_acsl_contract_set_behavior_assumes(__gen_e_acsl_contract,0UL,
+                                            file_name == (char const *)0);
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_16 =
++      {.values = (void *)0};
++    __gen_e_acsl_aligned_14 = __e_acsl_aligned((void *)file_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_16,"file_name",
++                                 (void *)file_name);
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_16,
++                                 "\"pointer alignment\": \\aligned(file_name,1)",
++                                 0,__gen_e_acsl_aligned_14);
++    /*@ assert E_ACSL: "pointer alignment": \aligned(file_name,1); */
++    {
++      __gen_e_acsl_assert_data_16.blocking = 1;
++      __gen_e_acsl_assert_data_16.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_16.pred_txt = "\\aligned(file_name,1)";
++      __gen_e_acsl_assert_data_16.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_16.fct = "realpath";
++      __gen_e_acsl_assert_data_16.line = 1137;
++      __gen_e_acsl_assert_data_16.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_14,& __gen_e_acsl_assert_data_16);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_16);
++    }
++    if (file_name != (char const *)0) {
++      int __gen_e_acsl_aligned_15;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_17 =
++        {.values = (void *)0};
++      __gen_e_acsl_aligned_15 = __e_acsl_aligned((void *)resolved_name,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_17,
++                                   "resolved_name",(void *)resolved_name);
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_17,
++                                   "\"pointer alignment\": \\aligned(resolved_name,1)",
++                                   0,__gen_e_acsl_aligned_15);
++      /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
++      {
++        __gen_e_acsl_assert_data_17.blocking = 1;
++        __gen_e_acsl_assert_data_17.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_17.pred_txt = "\\aligned(resolved_name,1)";
++        __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_17.fct = "realpath";
++        __gen_e_acsl_assert_data_17.line = 1138;
++        __gen_e_acsl_assert_data_17.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_15,
++                        & __gen_e_acsl_assert_data_17);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
++      }
++      __gen_e_acsl_and_3 = resolved_name != (char *)0;
++    }
++    else __gen_e_acsl_and_3 = 0;
++    __e_acsl_contract_set_behavior_assumes(__gen_e_acsl_contract,3UL,
++                                           __gen_e_acsl_and_3);
+   }
+   __retres = realpath(file_name,resolved_name);
+   {
+@@ -350,188 +457,164 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+     __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+     ((__e_acsl_contract_t const *)__gen_e_acsl_contract,0UL);
+     if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_13;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_15 =
++      int __gen_e_acsl_aligned_16;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_18 =
+         {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_16 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_13 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_16,"\\result",
++      __gen_e_acsl_aligned_16 = __e_acsl_aligned((void *)__retres,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_19,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_16,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_19,
+                                    "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_13);
++                                   0,__gen_e_acsl_aligned_16);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+       {
+-        __gen_e_acsl_assert_data_16.blocking = 1;
+-        __gen_e_acsl_assert_data_16.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_16.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_16.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_16.fct = "realpath";
+-        __gen_e_acsl_assert_data_16.line = 1102;
+-        __gen_e_acsl_assert_data_16.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_13,
+-                        & __gen_e_acsl_assert_data_16);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_16);
++        __gen_e_acsl_assert_data_19.blocking = 1;
++        __gen_e_acsl_assert_data_19.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_19.pred_txt = "\\aligned(\\result,1)";
++        __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_19.fct = "realpath";
++        __gen_e_acsl_assert_data_19.line = 1108;
++        __gen_e_acsl_assert_data_19.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_16,
++                        & __gen_e_acsl_assert_data_19);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_15,"\\result",
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_18,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_17 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_20 =
+         {.values = (void *)0};
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_17,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_20,
+                                    "__fc_errno",0,errno);
+-      __gen_e_acsl_assert_data_17.blocking = 1;
+-      __gen_e_acsl_assert_data_17.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_17.pred_txt = "__fc_errno == 22";
+-      __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_17.fct = "realpath";
+-      __gen_e_acsl_assert_data_17.line = 1103;
+-      __gen_e_acsl_assert_data_17.name = "null_file_name/errno_set";
+-      __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_17);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
+-      __gen_e_acsl_assert_data_15.blocking = 1;
+-      __gen_e_acsl_assert_data_15.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_15.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_15.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_15.fct = "realpath";
+-      __gen_e_acsl_assert_data_15.line = 1102;
+-      __gen_e_acsl_assert_data_15.name = "null_file_name/null_result";
+-      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_15);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_15);
++      __gen_e_acsl_assert_data_20.blocking = 1;
++      __gen_e_acsl_assert_data_20.kind = "Postcondition";
++      __gen_e_acsl_assert_data_20.pred_txt = "__fc_errno == 22";
++      __gen_e_acsl_assert_data_20.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_20.fct = "realpath";
++      __gen_e_acsl_assert_data_20.line = 1109;
++      __gen_e_acsl_assert_data_20.name = "null_file_name/errno_set";
++      __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_20);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_20);
++      __gen_e_acsl_assert_data_18.blocking = 1;
++      __gen_e_acsl_assert_data_18.kind = "Postcondition";
++      __gen_e_acsl_assert_data_18.pred_txt = "\\result == \\null";
++      __gen_e_acsl_assert_data_18.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_18.fct = "realpath";
++      __gen_e_acsl_assert_data_18.line = 1108;
++      __gen_e_acsl_assert_data_18.name = "null_file_name/null_result";
++      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_18);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_18);
+     }
+     __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+     ((__e_acsl_contract_t const *)__gen_e_acsl_contract,2UL);
+     if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_14;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 =
++      int __gen_e_acsl_aligned_21;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_28 =
+         {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_20 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_29 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_14 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_20,"\\result",
++      __gen_e_acsl_aligned_21 = __e_acsl_aligned((void *)__retres,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_29,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_20,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_29,
+                                    "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_14);
++                                   0,__gen_e_acsl_aligned_21);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+       {
+-        __gen_e_acsl_assert_data_20.blocking = 1;
+-        __gen_e_acsl_assert_data_20.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_20.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_20.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_20.fct = "realpath";
+-        __gen_e_acsl_assert_data_20.line = 1117;
+-        __gen_e_acsl_assert_data_20.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_14,
+-                        & __gen_e_acsl_assert_data_20);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_20);
++        __gen_e_acsl_assert_data_29.blocking = 1;
++        __gen_e_acsl_assert_data_29.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_29.pred_txt = "\\aligned(\\result,1)";
++        __gen_e_acsl_assert_data_29.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_29.fct = "realpath";
++        __gen_e_acsl_assert_data_29.line = 1133;
++        __gen_e_acsl_assert_data_29.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_21,
++                        & __gen_e_acsl_assert_data_29);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_29);
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_19,"\\result",
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_28,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_21 =
+-        {.values = (void *)0};
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_21,
+-                                   "__fc_errno",0,errno);
+-      __gen_e_acsl_assert_data_21.blocking = 1;
+-      __gen_e_acsl_assert_data_21.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_21.pred_txt = "__fc_errno == 12";
+-      __gen_e_acsl_assert_data_21.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_21.fct = "realpath";
+-      __gen_e_acsl_assert_data_21.line = 1118;
+-      __gen_e_acsl_assert_data_21.name = "not_enough_memory/errno_set";
+-      __e_acsl_assert(errno == 12,& __gen_e_acsl_assert_data_21);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_21);
+-      __gen_e_acsl_assert_data_19.blocking = 1;
+-      __gen_e_acsl_assert_data_19.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_19.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_19.fct = "realpath";
+-      __gen_e_acsl_assert_data_19.line = 1117;
+-      __gen_e_acsl_assert_data_19.name = "not_enough_memory/null_result";
+-      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_19);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
++      __gen_e_acsl_assert_data_28.blocking = 1;
++      __gen_e_acsl_assert_data_28.kind = "Postcondition";
++      __gen_e_acsl_assert_data_28.pred_txt = "\\result == \\null";
++      __gen_e_acsl_assert_data_28.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_28.fct = "realpath";
++      __gen_e_acsl_assert_data_28.line = 1133;
++      __gen_e_acsl_assert_data_28.name = "not_enough_memory/null_result";
++      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_28);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_28);
+     }
+     __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+     ((__e_acsl_contract_t const *)__gen_e_acsl_contract,3UL);
+     if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_15;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_23 =
++      int __gen_e_acsl_aligned_22;
++      int __gen_e_acsl_or_2;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_31 =
+         {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_24 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_32 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_15 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_24,"\\result",
++      __gen_e_acsl_aligned_22 = __e_acsl_aligned((void *)__retres,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_32,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_24,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_32,
+                                    "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_15);
++                                   0,__gen_e_acsl_aligned_22);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+       {
+-        __gen_e_acsl_assert_data_24.blocking = 1;
+-        __gen_e_acsl_assert_data_24.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_24.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_24.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_24.fct = "realpath";
+-        __gen_e_acsl_assert_data_24.line = 1130;
+-        __gen_e_acsl_assert_data_24.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_15,
+-                        & __gen_e_acsl_assert_data_24);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_24);
++        __gen_e_acsl_assert_data_32.blocking = 1;
++        __gen_e_acsl_assert_data_32.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_32.pred_txt = "\\aligned(\\result,1)";
++        __gen_e_acsl_assert_data_32.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_32.fct = "realpath";
++        __gen_e_acsl_assert_data_32.line = 1146;
++        __gen_e_acsl_assert_data_32.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_22,
++                        & __gen_e_acsl_assert_data_32);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_32);
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_23,"\\result",
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_31,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_23,
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_31,
+                                    "\\old(resolved_name)",
+-                                   (void *)__gen_e_acsl_at);
+-      __gen_e_acsl_assert_data_23.blocking = 1;
+-      __gen_e_acsl_assert_data_23.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_23.pred_txt = "\\result == \\old(resolved_name)";
+-      __gen_e_acsl_assert_data_23.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_23.fct = "realpath";
+-      __gen_e_acsl_assert_data_23.line = 1130;
+-      __gen_e_acsl_assert_data_23.name = "resolved_name_buffer/resolved_result";
+-      __e_acsl_assert(__retres == __gen_e_acsl_at,
+-                      & __gen_e_acsl_assert_data_23);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_23);
+-    }
+-    __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+-    ((__e_acsl_contract_t const *)__gen_e_acsl_contract,4UL);
+-    if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_16;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_25 =
+-        {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_26 =
+-        {.values = (void *)0};
+-      __gen_e_acsl_aligned_16 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_26,"\\result",
+-                                   (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_26,
+-                                   "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_16);
+-      /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+-      {
+-        __gen_e_acsl_assert_data_26.blocking = 1;
+-        __gen_e_acsl_assert_data_26.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_26.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_26.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_26.fct = "realpath";
+-        __gen_e_acsl_assert_data_26.line = 1136;
+-        __gen_e_acsl_assert_data_26.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_16,
+-                        & __gen_e_acsl_assert_data_26);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_26);
++                                   (void *)__gen_e_acsl_at_4);
++      if (__retres == __gen_e_acsl_at_4) __gen_e_acsl_or_2 = 1;
++      else {
++        int __gen_e_acsl_aligned_23;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_33 =
++          {.values = (void *)0};
++        __gen_e_acsl_aligned_23 = __e_acsl_aligned((void *)__retres,1UL);
++        __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_33,
++                                     "\\result",(void *)__retres);
++        __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_33,
++                                     "\"pointer alignment\": \\aligned(\\result,1)",
++                                     0,__gen_e_acsl_aligned_23);
++        /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
++        {
++          __gen_e_acsl_assert_data_33.blocking = 1;
++          __gen_e_acsl_assert_data_33.kind = "E-ACSL RTE";
++          __gen_e_acsl_assert_data_33.pred_txt = "\\aligned(\\result,1)";
++          __gen_e_acsl_assert_data_33.file = "FRAMAC_SHARE/libc/stdlib.h";
++          __gen_e_acsl_assert_data_33.fct = "realpath";
++          __gen_e_acsl_assert_data_33.line = 1146;
++          __gen_e_acsl_assert_data_33.name = "pointer alignment";
++          __e_acsl_assert(__gen_e_acsl_aligned_23,
++                          & __gen_e_acsl_assert_data_33);
++          __e_acsl_assert_clean(& __gen_e_acsl_assert_data_33);
++        }
++        __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_31,
++                                     "\\result",(void *)__retres);
++        __gen_e_acsl_or_2 = __retres == (char *)0;
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_25,"\\result",
+-                                   (void *)__retres);
+-      __gen_e_acsl_assert_data_25.blocking = 1;
+-      __gen_e_acsl_assert_data_25.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_25.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_25.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_25.fct = "realpath";
+-      __gen_e_acsl_assert_data_25.line = 1136;
+-      __gen_e_acsl_assert_data_25.name = "filesystem_error/null_result";
+-      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_25);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_25);
++      __gen_e_acsl_assert_data_31.blocking = 1;
++      __gen_e_acsl_assert_data_31.kind = "Postcondition";
++      __gen_e_acsl_assert_data_31.pred_txt = "\\result == \\old(resolved_name) || \\result == \\null";
++      __gen_e_acsl_assert_data_31.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_31.fct = "realpath";
++      __gen_e_acsl_assert_data_31.line = 1146;
++      __gen_e_acsl_assert_data_31.name = "resolved_name_buffer/resolved_or_null";
++      __e_acsl_assert(__gen_e_acsl_or_2,& __gen_e_acsl_assert_data_31);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_31);
+     }
+     __e_acsl_contract_clean(__gen_e_acsl_contract);
+     __e_acsl_delete_block((void *)(& resolved_name));
+diff --git a/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle b/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle
+index bc92dfc0..b4ab0cc5 100644
+--- a/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle
++++ b/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle
+@@ -1,7 +1,4 @@
+ [e-acsl] beginning translation.
+-[e-acsl] Warning: annotating undefined function `realpath':
+-  the generated program may miss memory instrumentation
+-  if there are memory-related annotations.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+@@ -12,19 +9,11 @@
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+-  E-ACSL construct `logic functions or predicates performing read accesses'
+-  is not yet supported.
+-  Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1113: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+-  E-ACSL construct `logic functions or predicates performing read accesses'
+-  is not yet supported.
+-  Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1128: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+@@ -35,43 +24,49 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1110: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1118: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+-  E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1126: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1121: Warning: 
+   no assigns clause generated for function valid_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:279: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1124: Warning: 
++  E-ACSL construct
++  `logic functions or predicates with no definition nor reads clause'
++  is not yet supported.
++  Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++  E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1135: Warning: 
++  E-ACSL construct
++  `logic functions or predicates with no definition nor reads clause'
++  is not yet supported.
++  Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:279: Warning: 
++  E-ACSL construct `logic functions or predicates performing read accesses'
++  is not yet supported.
++  Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1152: Warning: 
+   E-ACSL construct
+   `logic functions or predicates with no definition nor reads clause'
+   is not yet supported.
+   Ignoring annotation.
+ [e-acsl] translation done in project "e-acsl".
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1105: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1137: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:assigns:missing-result] FRAMAC_SHARE/libc/stdlib.h:1140: Warning: 
+-  no 'assigns \result \from ...' clause specified for function realpath
+ [eva] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   ignoring unsupported allocates clause
+-[inout] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+-  failed to interpret assigns clause '*(\result + (0 .. 4096 - 1))'
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1102: Warning: 
+-  assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1103: Warning: 
+-  function __e_acsl_assert, behavior blocking: precondition got status invalid.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1117: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1108: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1118: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1109: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status invalid.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1130: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1133: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1136: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1146: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1110: Warning: 
+-  function __gen_e_acsl_realpath, behavior allocate_resolved_name: postcondition 'allocation' got status unknown.
+diff --git a/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c b/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c
+index f7e83c55..38621cb2 100644
+--- a/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c
++++ b/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c
+@@ -14,16 +14,16 @@ extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
+     requires
+       resolved_name_null_or_allocated:
+         resolved_name == \null || \valid(resolved_name + (0 .. 4096 - 1));
+-    assigns __fc_heap_status, *(\result + (0 .. 4096 - 1)),
+-            *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++    assigns __fc_heap_status, \result, *(resolved_name + (0 .. 4096 - 1)),
++            __fc_errno;
+     assigns __fc_heap_status
+-      \from (indirect: resolved_name), __fc_heap_status;
+-    assigns *(\result + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: file_name),
++            (indirect: *(file_name + (0 ..))), __fc_heap_status;
++    assigns \result
++      \from (indirect: __fc_heap_status), resolved_name,
++            (indirect: file_name), (indirect: *(file_name + (0 ..)));
+     assigns *(resolved_name + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: *(file_name + (0 ..)));
+     assigns __fc_errno
+       \from (indirect: file_name), (indirect: *(file_name + (0 ..))),
+             (indirect: resolved_name), (indirect: __fc_heap_status);
+@@ -35,50 +35,67 @@ extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
+       assigns \result, __fc_errno;
+       assigns \result \from (indirect: file_name);
+       assigns __fc_errno \from (indirect: file_name);
++      allocates \nothing;
+     
+     behavior allocate_resolved_name:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes can_allocate: is_allocable(4096);
+-      ensures allocation: \fresh{Old, Here}(\result,4096);
+-      assigns __fc_heap_status, \result;
+-      assigns __fc_heap_status \from __fc_heap_status;
+-      assigns \result \from (indirect: __fc_heap_status);
++      ensures
++        allocation: \result != \null ==> \fresh{Old, Here}(\result,4096);
++      ensures
++        valid_string_result:
++          \result != \null ==>
++          valid_string(\result) && strlen(\result) < 4096;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns __fc_heap_status, \result, __fc_errno;
++      assigns __fc_heap_status
++        \from __fc_heap_status, (indirect: *(file_name + (0 ..)));
++      assigns \result
++        \from (indirect: __fc_heap_status), (indirect: *(file_name + (0 ..)));
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+     
+     behavior not_enough_memory:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes cannot_allocate: !is_allocable(4096);
+       ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno == 12;
+-      assigns \result;
++      ensures errno_set: __fc_errno \in {12, 13, 5, 40, 36, 2, 20};
++      assigns \result, __fc_errno;
+       assigns \result \from \nothing;
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+       allocates \nothing;
+     
+     behavior resolved_name_buffer:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      assumes
+-        allocated_resolved_name_or_fail:
+-          \valid(resolved_name + (0 .. 4096 - 1));
++      assumes nonnull_file_name: file_name != \null;
++      assumes nonnull_resolved_name: resolved_name != \null;
++      ensures
++        resolved_or_null: \result == \old(resolved_name) || \result == \null;
+       ensures
+         valid_string_resolved_name:
++          \result == \old(resolved_name) ==>
+           valid_string(\old(resolved_name)) &&
+           strlen(\old(resolved_name)) < 4096;
+-      ensures resolved_result: \result == \old(resolved_name);
+-      assigns \result, *(resolved_name + (0 .. 4096 - 1));
+-      assigns \result \from resolved_name;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns \result, *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++      assigns \result \from resolved_name, (indirect: *(file_name + (0 ..)));
+       assigns *(resolved_name + (0 .. 4096 - 1))
+         \from (indirect: *(file_name + (0 ..)));
+-      allocates \nothing;
+-    
+-    behavior filesystem_error:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno \in {13, 5, 40, 36, 2, 20};
+-      assigns \result, __fc_errno;
+-      assigns \result \from (indirect: *(file_name + (0 ..)));
+       assigns __fc_errno \from (indirect: *(file_name + (0 ..)));
+       allocates \nothing;
++    
++    complete behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
++    disjoint behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
+  */
+ char *__gen_e_acsl_realpath(char const * restrict file_name,
+                             char * restrict resolved_name);
+@@ -90,16 +107,16 @@ char const __fc_lit_string1[2UL] = ".";
+     requires
+       resolved_name_null_or_allocated:
+         resolved_name == \null || \valid(resolved_name + (0 .. 4096 - 1));
+-    assigns __fc_heap_status, *(\result + (0 .. 4096 - 1)),
+-            *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++    assigns __fc_heap_status, \result, *(resolved_name + (0 .. 4096 - 1)),
++            __fc_errno;
+     assigns __fc_heap_status
+-      \from (indirect: resolved_name), __fc_heap_status;
+-    assigns *(\result + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: file_name),
++            (indirect: *(file_name + (0 ..))), __fc_heap_status;
++    assigns \result
++      \from (indirect: __fc_heap_status), resolved_name,
++            (indirect: file_name), (indirect: *(file_name + (0 ..)));
+     assigns *(resolved_name + (0 .. 4096 - 1))
+-      \from (indirect: __fc_heap_status), (indirect: resolved_name),
+-            (indirect: *(file_name + (0 ..)));
++      \from (indirect: resolved_name), (indirect: *(file_name + (0 ..)));
+     assigns __fc_errno
+       \from (indirect: file_name), (indirect: *(file_name + (0 ..))),
+             (indirect: resolved_name), (indirect: __fc_heap_status);
+@@ -111,55 +128,73 @@ char const __fc_lit_string1[2UL] = ".";
+       assigns \result, __fc_errno;
+       assigns \result \from (indirect: file_name);
+       assigns __fc_errno \from (indirect: file_name);
++      allocates \nothing;
+     
+     behavior allocate_resolved_name:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes can_allocate: is_allocable(4096);
+-      ensures allocation: \fresh{Old, Here}(\result,4096);
+-      assigns __fc_heap_status, \result;
+-      assigns __fc_heap_status \from __fc_heap_status;
+-      assigns \result \from (indirect: __fc_heap_status);
++      ensures
++        allocation: \result != \null ==> \fresh{Old, Here}(\result,4096);
++      ensures
++        valid_string_result:
++          \result != \null ==>
++          valid_string(\result) && strlen(\result) < 4096;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns __fc_heap_status, \result, __fc_errno;
++      assigns __fc_heap_status
++        \from __fc_heap_status, (indirect: *(file_name + (0 ..)));
++      assigns \result
++        \from (indirect: __fc_heap_status), (indirect: *(file_name + (0 ..)));
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+     
+     behavior not_enough_memory:
+-      assumes valid_file_name: valid_read_string(file_name);
++      assumes nonnull_file_name: file_name != \null;
+       assumes resolved_name_null: resolved_name == \null;
+       assumes cannot_allocate: !is_allocable(4096);
+       ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno == 12;
+-      assigns \result;
++      ensures errno_set: __fc_errno \in {12, 13, 5, 40, 36, 2, 20};
++      assigns \result, __fc_errno;
+       assigns \result \from \nothing;
++      assigns __fc_errno
++        \from (indirect: *(file_name + (0 ..))), (indirect: __fc_heap_status);
+       allocates \nothing;
+     
+     behavior resolved_name_buffer:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      assumes
+-        allocated_resolved_name_or_fail:
+-          \valid(resolved_name + (0 .. 4096 - 1));
++      assumes nonnull_file_name: file_name != \null;
++      assumes nonnull_resolved_name: resolved_name != \null;
++      ensures
++        resolved_or_null: \result == \old(resolved_name) || \result == \null;
+       ensures
+         valid_string_resolved_name:
++          \result == \old(resolved_name) ==>
+           valid_string(\old(resolved_name)) &&
+           strlen(\old(resolved_name)) < 4096;
+-      ensures resolved_result: \result == \old(resolved_name);
+-      assigns \result, *(resolved_name + (0 .. 4096 - 1));
+-      assigns \result \from resolved_name;
++      ensures
++        errno_set: \result == \null ==> __fc_errno \in {13, 5, 40, 36, 2, 20};
++      assigns \result, *(resolved_name + (0 .. 4096 - 1)), __fc_errno;
++      assigns \result \from resolved_name, (indirect: *(file_name + (0 ..)));
+       assigns *(resolved_name + (0 .. 4096 - 1))
+         \from (indirect: *(file_name + (0 ..)));
+-      allocates \nothing;
+-    
+-    behavior filesystem_error:
+-      assumes valid_file_name: valid_read_string(file_name);
+-      ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno \in {13, 5, 40, 36, 2, 20};
+-      assigns \result, __fc_errno;
+-      assigns \result \from (indirect: *(file_name + (0 ..)));
+       assigns __fc_errno \from (indirect: *(file_name + (0 ..)));
+       allocates \nothing;
++    
++    complete behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
++    disjoint behaviors resolved_name_buffer,
++                       not_enough_memory,
++                       allocate_resolved_name,
++                       null_file_name;
+  */
+ char *__gen_e_acsl_realpath(char const * restrict file_name,
+                             char * restrict resolved_name)
+ {
+   __e_acsl_contract_t *__gen_e_acsl_contract;
++  char *__gen_e_acsl_at_4;
+   char *__gen_e_acsl_at_3;
+   char *__gen_e_acsl_at_2;
+   char *__gen_e_acsl_at;
+@@ -169,9 +204,12 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+     int __gen_e_acsl_aligned;
+     int __gen_e_acsl_aligned_2;
+     int __gen_e_acsl_aligned_3;
+-    int __gen_e_acsl_aligned_6;
++    int __gen_e_acsl_aligned_4;
++    int __gen_e_acsl_aligned_7;
+     int __gen_e_acsl_or;
+-    int __gen_e_acsl_aligned_8;
++    int __gen_e_acsl_aligned_9;
++    int __gen_e_acsl_aligned_14;
++    int __gen_e_acsl_and_3;
+     __e_acsl_store_block((void *)(& resolved_name),8UL);
+     __e_acsl_store_block((void *)(& file_name),8UL);
+     __e_acsl_temporal_pull_parameter((void *)(& file_name),0U,8UL);
+@@ -190,7 +228,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data.fct = "realpath";
+-      __gen_e_acsl_assert_data.line = 1130;
++      __gen_e_acsl_assert_data.line = 1149;
+       __gen_e_acsl_assert_data.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+@@ -211,7 +249,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_2.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_2.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_2.fct = "realpath";
+-      __gen_e_acsl_assert_data_2.line = 1127;
++      __gen_e_acsl_assert_data_2.line = 1149;
+       __gen_e_acsl_assert_data_2.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_2,& __gen_e_acsl_assert_data_2);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
+@@ -232,69 +270,90 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_3.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_3.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_3.fct = "realpath";
+-      __gen_e_acsl_assert_data_3.line = 1126;
++      __gen_e_acsl_assert_data_3.line = 1148;
+       __gen_e_acsl_assert_data_3.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_3,& __gen_e_acsl_assert_data_3);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+     }
+     __gen_e_acsl_at_3 = resolved_name;
+-    __gen_e_acsl_contract = __e_acsl_contract_init(5UL);
+-    __e_acsl_assert_data_t __gen_e_acsl_assert_data_7 =
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_4 =
+       {.values = (void *)0};
++    __gen_e_acsl_aligned_4 = __e_acsl_aligned((void *)resolved_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_4,
++                                 "resolved_name",(void *)resolved_name);
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_4,
++                                 "\"pointer alignment\": \\aligned(resolved_name,1)",
++                                 0,__gen_e_acsl_aligned_4);
++    /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
++    {
++      __gen_e_acsl_assert_data_4.blocking = 1;
++      __gen_e_acsl_assert_data_4.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_4.pred_txt = "\\aligned(resolved_name,1)";
++      __gen_e_acsl_assert_data_4.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_4.fct = "realpath";
++      __gen_e_acsl_assert_data_4.line = 1146;
++      __gen_e_acsl_assert_data_4.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_4,& __gen_e_acsl_assert_data_4);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_4);
++    }
++    __gen_e_acsl_at_4 = resolved_name;
++    __gen_e_acsl_contract = __e_acsl_contract_init(4UL);
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_8 =
+       {.values = (void *)0};
+-    __gen_e_acsl_aligned_6 = __e_acsl_aligned((void *)resolved_name,1UL);
+-    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_8,
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_9 =
++      {.values = (void *)0};
++    __gen_e_acsl_aligned_7 = __e_acsl_aligned((void *)resolved_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_9,
+                                  "resolved_name",(void *)resolved_name);
+-    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_9,
+                                  "\"pointer alignment\": \\aligned(resolved_name,1)",
+-                                 0,__gen_e_acsl_aligned_6);
++                                 0,__gen_e_acsl_aligned_7);
+     /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
+     {
+-      __gen_e_acsl_assert_data_8.blocking = 1;
+-      __gen_e_acsl_assert_data_8.kind = "E-ACSL RTE";
+-      __gen_e_acsl_assert_data_8.pred_txt = "\\aligned(resolved_name,1)";
+-      __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_8.fct = "realpath";
+-      __gen_e_acsl_assert_data_8.line = 1092;
+-      __gen_e_acsl_assert_data_8.name = "pointer alignment";
+-      __e_acsl_assert(__gen_e_acsl_aligned_6,& __gen_e_acsl_assert_data_8);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
++      __gen_e_acsl_assert_data_9.blocking = 1;
++      __gen_e_acsl_assert_data_9.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_9.pred_txt = "\\aligned(resolved_name,1)";
++      __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_9.fct = "realpath";
++      __gen_e_acsl_assert_data_9.line = 1092;
++      __gen_e_acsl_assert_data_9.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_7,& __gen_e_acsl_assert_data_9);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
+     }
+-    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_7,
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_8,
+                                  "resolved_name",(void *)resolved_name);
+     if (resolved_name == (char *)0) __gen_e_acsl_or = 1;
+     else {
+-      int __gen_e_acsl_aligned_7;
++      int __gen_e_acsl_aligned_8;
+       int __gen_e_acsl_size;
+       int __gen_e_acsl_if;
+       int __gen_e_acsl_valid;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_9 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_10 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_7 = __e_acsl_aligned((void *)resolved_name,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_9,
++      __gen_e_acsl_aligned_8 = __e_acsl_aligned((void *)resolved_name,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_10,
+                                    "resolved_name",(void *)resolved_name);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_9,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_10,
+                                    "\"pointer alignment\": \\aligned(resolved_name,1)",
+-                                   0,__gen_e_acsl_aligned_7);
++                                   0,__gen_e_acsl_aligned_8);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
+       {
+-        __gen_e_acsl_assert_data_9.blocking = 1;
+-        __gen_e_acsl_assert_data_9.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_9.pred_txt = "\\aligned(resolved_name,1)";
+-        __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_9.fct = "realpath";
+-        __gen_e_acsl_assert_data_9.line = 1092;
+-        __gen_e_acsl_assert_data_9.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_7,& __gen_e_acsl_assert_data_9);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
++        __gen_e_acsl_assert_data_10.blocking = 1;
++        __gen_e_acsl_assert_data_10.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_10.pred_txt = "\\aligned(resolved_name,1)";
++        __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_10.fct = "realpath";
++        __gen_e_acsl_assert_data_10.line = 1092;
++        __gen_e_acsl_assert_data_10.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_8,& __gen_e_acsl_assert_data_10);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
+       }
+       __gen_e_acsl_size = 4096;
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,"size",0,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,"size",0,
+                                    __gen_e_acsl_size);
+       if (__gen_e_acsl_size <= 0) __gen_e_acsl_if = 0;
+       else {
+-        __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,"size",0,
++        __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,"size",0,
+                                      __gen_e_acsl_size);
+         __gen_e_acsl_if = __gen_e_acsl_size;
+       }
+@@ -302,49 +361,97 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+                                           (size_t)__gen_e_acsl_if,
+                                           (void *)resolved_name,
+                                           (void *)(& resolved_name));
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_8,
+                                    "resolved_name",(void *)resolved_name);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
+                                    "sizeof(char) * 0",0,0);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
+                                    "sizeof(char) * (((4096 - 1) - 0) + 1)",0,
+                                    4096);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_8,
+                                    "\\valid(resolved_name + (0 .. 4096 - 1))",
+                                    0,__gen_e_acsl_valid);
+       __gen_e_acsl_or = __gen_e_acsl_valid;
+     }
+-    __gen_e_acsl_assert_data_7.blocking = 1;
+-    __gen_e_acsl_assert_data_7.kind = "Precondition";
+-    __gen_e_acsl_assert_data_7.pred_txt = "resolved_name == \\null || \\valid(resolved_name + (0 .. 4096 - 1))";
+-    __gen_e_acsl_assert_data_7.file = "FRAMAC_SHARE/libc/stdlib.h";
+-    __gen_e_acsl_assert_data_7.fct = "realpath";
+-    __gen_e_acsl_assert_data_7.line = 1092;
+-    __gen_e_acsl_assert_data_7.name = "resolved_name_null_or_allocated";
+-    __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_7);
+-    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
+-    __e_acsl_assert_data_t __gen_e_acsl_assert_data_10 =
++    __gen_e_acsl_assert_data_8.blocking = 1;
++    __gen_e_acsl_assert_data_8.kind = "Precondition";
++    __gen_e_acsl_assert_data_8.pred_txt = "resolved_name == \\null || \\valid(resolved_name + (0 .. 4096 - 1))";
++    __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
++    __gen_e_acsl_assert_data_8.fct = "realpath";
++    __gen_e_acsl_assert_data_8.line = 1092;
++    __gen_e_acsl_assert_data_8.name = "resolved_name_null_or_allocated";
++    __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_8);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_11 =
+       {.values = (void *)0};
+-    __gen_e_acsl_aligned_8 = __e_acsl_aligned((void *)file_name,1UL);
+-    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_10,"file_name",
++    __gen_e_acsl_aligned_9 = __e_acsl_aligned((void *)file_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_11,"file_name",
+                                  (void *)file_name);
+-    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_10,
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_11,
+                                  "\"pointer alignment\": \\aligned(file_name,1)",
+-                                 0,__gen_e_acsl_aligned_8);
++                                 0,__gen_e_acsl_aligned_9);
+     /*@ assert E_ACSL: "pointer alignment": \aligned(file_name,1); */
+     {
+-      __gen_e_acsl_assert_data_10.blocking = 1;
+-      __gen_e_acsl_assert_data_10.kind = "E-ACSL RTE";
+-      __gen_e_acsl_assert_data_10.pred_txt = "\\aligned(file_name,1)";
+-      __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_10.fct = "realpath";
+-      __gen_e_acsl_assert_data_10.line = 1100;
+-      __gen_e_acsl_assert_data_10.name = "pointer alignment";
+-      __e_acsl_assert(__gen_e_acsl_aligned_8,& __gen_e_acsl_assert_data_10);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
++      __gen_e_acsl_assert_data_11.blocking = 1;
++      __gen_e_acsl_assert_data_11.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_11.pred_txt = "\\aligned(file_name,1)";
++      __gen_e_acsl_assert_data_11.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_11.fct = "realpath";
++      __gen_e_acsl_assert_data_11.line = 1105;
++      __gen_e_acsl_assert_data_11.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_9,& __gen_e_acsl_assert_data_11);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_11);
+     }
+     __e_acsl_contract_set_behavior_assumes(__gen_e_acsl_contract,0UL,
+                                            file_name == (char const *)0);
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_16 =
++      {.values = (void *)0};
++    __gen_e_acsl_aligned_14 = __e_acsl_aligned((void *)file_name,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_16,"file_name",
++                                 (void *)file_name);
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_16,
++                                 "\"pointer alignment\": \\aligned(file_name,1)",
++                                 0,__gen_e_acsl_aligned_14);
++    /*@ assert E_ACSL: "pointer alignment": \aligned(file_name,1); */
++    {
++      __gen_e_acsl_assert_data_16.blocking = 1;
++      __gen_e_acsl_assert_data_16.kind = "E-ACSL RTE";
++      __gen_e_acsl_assert_data_16.pred_txt = "\\aligned(file_name,1)";
++      __gen_e_acsl_assert_data_16.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_16.fct = "realpath";
++      __gen_e_acsl_assert_data_16.line = 1137;
++      __gen_e_acsl_assert_data_16.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_14,& __gen_e_acsl_assert_data_16);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_16);
++    }
++    if (file_name != (char const *)0) {
++      int __gen_e_acsl_aligned_15;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_17 =
++        {.values = (void *)0};
++      __gen_e_acsl_aligned_15 = __e_acsl_aligned((void *)resolved_name,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_17,
++                                   "resolved_name",(void *)resolved_name);
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_17,
++                                   "\"pointer alignment\": \\aligned(resolved_name,1)",
++                                   0,__gen_e_acsl_aligned_15);
++      /*@ assert E_ACSL: "pointer alignment": \aligned(resolved_name,1); */
++      {
++        __gen_e_acsl_assert_data_17.blocking = 1;
++        __gen_e_acsl_assert_data_17.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_17.pred_txt = "\\aligned(resolved_name,1)";
++        __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_17.fct = "realpath";
++        __gen_e_acsl_assert_data_17.line = 1138;
++        __gen_e_acsl_assert_data_17.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_15,
++                        & __gen_e_acsl_assert_data_17);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
++      }
++      __gen_e_acsl_and_3 = resolved_name != (char *)0;
++    }
++    else __gen_e_acsl_and_3 = 0;
++    __e_acsl_contract_set_behavior_assumes(__gen_e_acsl_contract,3UL,
++                                           __gen_e_acsl_and_3);
+     __e_acsl_temporal_reset_parameters();
+     __e_acsl_temporal_reset_return();
+     __e_acsl_temporal_save_nreferent_parameter((void *)(& file_name),0U);
+@@ -358,188 +465,164 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+     __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+     ((__e_acsl_contract_t const *)__gen_e_acsl_contract,0UL);
+     if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_13;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_15 =
++      int __gen_e_acsl_aligned_16;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_18 =
+         {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_16 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_13 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_16,"\\result",
++      __gen_e_acsl_aligned_16 = __e_acsl_aligned((void *)__retres,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_19,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_16,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_19,
+                                    "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_13);
++                                   0,__gen_e_acsl_aligned_16);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+       {
+-        __gen_e_acsl_assert_data_16.blocking = 1;
+-        __gen_e_acsl_assert_data_16.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_16.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_16.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_16.fct = "realpath";
+-        __gen_e_acsl_assert_data_16.line = 1102;
+-        __gen_e_acsl_assert_data_16.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_13,
+-                        & __gen_e_acsl_assert_data_16);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_16);
++        __gen_e_acsl_assert_data_19.blocking = 1;
++        __gen_e_acsl_assert_data_19.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_19.pred_txt = "\\aligned(\\result,1)";
++        __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_19.fct = "realpath";
++        __gen_e_acsl_assert_data_19.line = 1108;
++        __gen_e_acsl_assert_data_19.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_16,
++                        & __gen_e_acsl_assert_data_19);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_15,"\\result",
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_18,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_17 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_20 =
+         {.values = (void *)0};
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_17,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_20,
+                                    "__fc_errno",0,errno);
+-      __gen_e_acsl_assert_data_17.blocking = 1;
+-      __gen_e_acsl_assert_data_17.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_17.pred_txt = "__fc_errno == 22";
+-      __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_17.fct = "realpath";
+-      __gen_e_acsl_assert_data_17.line = 1103;
+-      __gen_e_acsl_assert_data_17.name = "null_file_name/errno_set";
+-      __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_17);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
+-      __gen_e_acsl_assert_data_15.blocking = 1;
+-      __gen_e_acsl_assert_data_15.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_15.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_15.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_15.fct = "realpath";
+-      __gen_e_acsl_assert_data_15.line = 1102;
+-      __gen_e_acsl_assert_data_15.name = "null_file_name/null_result";
+-      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_15);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_15);
++      __gen_e_acsl_assert_data_20.blocking = 1;
++      __gen_e_acsl_assert_data_20.kind = "Postcondition";
++      __gen_e_acsl_assert_data_20.pred_txt = "__fc_errno == 22";
++      __gen_e_acsl_assert_data_20.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_20.fct = "realpath";
++      __gen_e_acsl_assert_data_20.line = 1109;
++      __gen_e_acsl_assert_data_20.name = "null_file_name/errno_set";
++      __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_20);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_20);
++      __gen_e_acsl_assert_data_18.blocking = 1;
++      __gen_e_acsl_assert_data_18.kind = "Postcondition";
++      __gen_e_acsl_assert_data_18.pred_txt = "\\result == \\null";
++      __gen_e_acsl_assert_data_18.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_18.fct = "realpath";
++      __gen_e_acsl_assert_data_18.line = 1108;
++      __gen_e_acsl_assert_data_18.name = "null_file_name/null_result";
++      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_18);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_18);
+     }
+     __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+     ((__e_acsl_contract_t const *)__gen_e_acsl_contract,2UL);
+     if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_14;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 =
++      int __gen_e_acsl_aligned_21;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_28 =
+         {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_20 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_29 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_14 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_20,"\\result",
++      __gen_e_acsl_aligned_21 = __e_acsl_aligned((void *)__retres,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_29,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_20,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_29,
+                                    "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_14);
++                                   0,__gen_e_acsl_aligned_21);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+       {
+-        __gen_e_acsl_assert_data_20.blocking = 1;
+-        __gen_e_acsl_assert_data_20.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_20.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_20.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_20.fct = "realpath";
+-        __gen_e_acsl_assert_data_20.line = 1117;
+-        __gen_e_acsl_assert_data_20.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_14,
+-                        & __gen_e_acsl_assert_data_20);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_20);
++        __gen_e_acsl_assert_data_29.blocking = 1;
++        __gen_e_acsl_assert_data_29.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_29.pred_txt = "\\aligned(\\result,1)";
++        __gen_e_acsl_assert_data_29.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_29.fct = "realpath";
++        __gen_e_acsl_assert_data_29.line = 1133;
++        __gen_e_acsl_assert_data_29.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_21,
++                        & __gen_e_acsl_assert_data_29);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_29);
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_19,"\\result",
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_28,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_21 =
+-        {.values = (void *)0};
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_21,
+-                                   "__fc_errno",0,errno);
+-      __gen_e_acsl_assert_data_21.blocking = 1;
+-      __gen_e_acsl_assert_data_21.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_21.pred_txt = "__fc_errno == 12";
+-      __gen_e_acsl_assert_data_21.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_21.fct = "realpath";
+-      __gen_e_acsl_assert_data_21.line = 1118;
+-      __gen_e_acsl_assert_data_21.name = "not_enough_memory/errno_set";
+-      __e_acsl_assert(errno == 12,& __gen_e_acsl_assert_data_21);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_21);
+-      __gen_e_acsl_assert_data_19.blocking = 1;
+-      __gen_e_acsl_assert_data_19.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_19.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_19.fct = "realpath";
+-      __gen_e_acsl_assert_data_19.line = 1117;
+-      __gen_e_acsl_assert_data_19.name = "not_enough_memory/null_result";
+-      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_19);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
++      __gen_e_acsl_assert_data_28.blocking = 1;
++      __gen_e_acsl_assert_data_28.kind = "Postcondition";
++      __gen_e_acsl_assert_data_28.pred_txt = "\\result == \\null";
++      __gen_e_acsl_assert_data_28.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_28.fct = "realpath";
++      __gen_e_acsl_assert_data_28.line = 1133;
++      __gen_e_acsl_assert_data_28.name = "not_enough_memory/null_result";
++      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_28);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_28);
+     }
+     __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+     ((__e_acsl_contract_t const *)__gen_e_acsl_contract,3UL);
+     if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_15;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_23 =
++      int __gen_e_acsl_aligned_22;
++      int __gen_e_acsl_or_2;
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_31 =
+         {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_24 =
++      __e_acsl_assert_data_t __gen_e_acsl_assert_data_32 =
+         {.values = (void *)0};
+-      __gen_e_acsl_aligned_15 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_24,"\\result",
++      __gen_e_acsl_aligned_22 = __e_acsl_aligned((void *)__retres,1UL);
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_32,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_24,
++      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_32,
+                                    "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_15);
++                                   0,__gen_e_acsl_aligned_22);
+       /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+       {
+-        __gen_e_acsl_assert_data_24.blocking = 1;
+-        __gen_e_acsl_assert_data_24.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_24.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_24.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_24.fct = "realpath";
+-        __gen_e_acsl_assert_data_24.line = 1130;
+-        __gen_e_acsl_assert_data_24.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_15,
+-                        & __gen_e_acsl_assert_data_24);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_24);
++        __gen_e_acsl_assert_data_32.blocking = 1;
++        __gen_e_acsl_assert_data_32.kind = "E-ACSL RTE";
++        __gen_e_acsl_assert_data_32.pred_txt = "\\aligned(\\result,1)";
++        __gen_e_acsl_assert_data_32.file = "FRAMAC_SHARE/libc/stdlib.h";
++        __gen_e_acsl_assert_data_32.fct = "realpath";
++        __gen_e_acsl_assert_data_32.line = 1146;
++        __gen_e_acsl_assert_data_32.name = "pointer alignment";
++        __e_acsl_assert(__gen_e_acsl_aligned_22,
++                        & __gen_e_acsl_assert_data_32);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_32);
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_23,"\\result",
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_31,"\\result",
+                                    (void *)__retres);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_23,
++      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_31,
+                                    "\\old(resolved_name)",
+-                                   (void *)__gen_e_acsl_at);
+-      __gen_e_acsl_assert_data_23.blocking = 1;
+-      __gen_e_acsl_assert_data_23.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_23.pred_txt = "\\result == \\old(resolved_name)";
+-      __gen_e_acsl_assert_data_23.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_23.fct = "realpath";
+-      __gen_e_acsl_assert_data_23.line = 1130;
+-      __gen_e_acsl_assert_data_23.name = "resolved_name_buffer/resolved_result";
+-      __e_acsl_assert(__retres == __gen_e_acsl_at,
+-                      & __gen_e_acsl_assert_data_23);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_23);
+-    }
+-    __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+-    ((__e_acsl_contract_t const *)__gen_e_acsl_contract,4UL);
+-    if (__gen_e_acsl_assumes_value) {
+-      int __gen_e_acsl_aligned_16;
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_25 =
+-        {.values = (void *)0};
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_26 =
+-        {.values = (void *)0};
+-      __gen_e_acsl_aligned_16 = __e_acsl_aligned((void *)__retres,1UL);
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_26,"\\result",
+-                                   (void *)__retres);
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_26,
+-                                   "\"pointer alignment\": \\aligned(\\result,1)",
+-                                   0,__gen_e_acsl_aligned_16);
+-      /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
+-      {
+-        __gen_e_acsl_assert_data_26.blocking = 1;
+-        __gen_e_acsl_assert_data_26.kind = "E-ACSL RTE";
+-        __gen_e_acsl_assert_data_26.pred_txt = "\\aligned(\\result,1)";
+-        __gen_e_acsl_assert_data_26.file = "FRAMAC_SHARE/libc/stdlib.h";
+-        __gen_e_acsl_assert_data_26.fct = "realpath";
+-        __gen_e_acsl_assert_data_26.line = 1136;
+-        __gen_e_acsl_assert_data_26.name = "pointer alignment";
+-        __e_acsl_assert(__gen_e_acsl_aligned_16,
+-                        & __gen_e_acsl_assert_data_26);
+-        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_26);
++                                   (void *)__gen_e_acsl_at_4);
++      if (__retres == __gen_e_acsl_at_4) __gen_e_acsl_or_2 = 1;
++      else {
++        int __gen_e_acsl_aligned_23;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_33 =
++          {.values = (void *)0};
++        __gen_e_acsl_aligned_23 = __e_acsl_aligned((void *)__retres,1UL);
++        __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_33,
++                                     "\\result",(void *)__retres);
++        __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_33,
++                                     "\"pointer alignment\": \\aligned(\\result,1)",
++                                     0,__gen_e_acsl_aligned_23);
++        /*@ assert E_ACSL: "pointer alignment": \aligned(\result,1); */
++        {
++          __gen_e_acsl_assert_data_33.blocking = 1;
++          __gen_e_acsl_assert_data_33.kind = "E-ACSL RTE";
++          __gen_e_acsl_assert_data_33.pred_txt = "\\aligned(\\result,1)";
++          __gen_e_acsl_assert_data_33.file = "FRAMAC_SHARE/libc/stdlib.h";
++          __gen_e_acsl_assert_data_33.fct = "realpath";
++          __gen_e_acsl_assert_data_33.line = 1146;
++          __gen_e_acsl_assert_data_33.name = "pointer alignment";
++          __e_acsl_assert(__gen_e_acsl_aligned_23,
++                          & __gen_e_acsl_assert_data_33);
++          __e_acsl_assert_clean(& __gen_e_acsl_assert_data_33);
++        }
++        __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_31,
++                                     "\\result",(void *)__retres);
++        __gen_e_acsl_or_2 = __retres == (char *)0;
+       }
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_25,"\\result",
+-                                   (void *)__retres);
+-      __gen_e_acsl_assert_data_25.blocking = 1;
+-      __gen_e_acsl_assert_data_25.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_25.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_25.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_25.fct = "realpath";
+-      __gen_e_acsl_assert_data_25.line = 1136;
+-      __gen_e_acsl_assert_data_25.name = "filesystem_error/null_result";
+-      __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_25);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_25);
++      __gen_e_acsl_assert_data_31.blocking = 1;
++      __gen_e_acsl_assert_data_31.kind = "Postcondition";
++      __gen_e_acsl_assert_data_31.pred_txt = "\\result == \\old(resolved_name) || \\result == \\null";
++      __gen_e_acsl_assert_data_31.file = "FRAMAC_SHARE/libc/stdlib.h";
++      __gen_e_acsl_assert_data_31.fct = "realpath";
++      __gen_e_acsl_assert_data_31.line = 1146;
++      __gen_e_acsl_assert_data_31.name = "resolved_name_buffer/resolved_or_null";
++      __e_acsl_assert(__gen_e_acsl_or_2,& __gen_e_acsl_assert_data_31);
++      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_31);
+     }
+     __e_acsl_contract_clean(__gen_e_acsl_contract);
+     __e_acsl_delete_block((void *)(& resolved_name));
+@@ -739,6 +822,7 @@ int main(void)
+       {.values = (void *)0};
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_7 =
+       {.values = (void *)0};
++    /*@ assert Eva: dangling_pointer: !\dangling(&p); */
+     __gen_e_acsl_aligned_4 = __e_acsl_aligned((void *)p,1UL);
+     __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_7,"p",(void *)p);
+     __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_7,
+diff --git a/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle b/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle
+index 5212fea0..a0ef15b7 100644
+--- a/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle
++++ b/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle
+@@ -1,7 +1,4 @@
+ [e-acsl] beginning translation.
+-[e-acsl] Warning: annotating undefined function `realpath':
+-  the generated program may miss memory instrumentation
+-  if there are memory-related annotations.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+@@ -12,19 +9,11 @@
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+-  E-ACSL construct `logic functions or predicates performing read accesses'
+-  is not yet supported.
+-  Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+-  E-ACSL construct `logic functions or predicates performing read accesses'
+-  is not yet supported.
+-  Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1113: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1128: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+@@ -35,19 +24,33 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1110: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1118: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+-  E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1126: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1121: Warning: 
+   no assigns clause generated for function valid_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:279: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1124: Warning: 
++  E-ACSL construct
++  `logic functions or predicates with no definition nor reads clause'
++  is not yet supported.
++  Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1135: Warning: 
++  E-ACSL construct
++  `logic functions or predicates with no definition nor reads clause'
++  is not yet supported.
++  Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++  E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:279: Warning: 
++  E-ACSL construct `logic functions or predicates performing read accesses'
++  is not yet supported.
++  Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1152: Warning: 
+   E-ACSL construct
+   `logic functions or predicates with no definition nor reads clause'
+   is not yet supported.
+@@ -57,25 +60,50 @@
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+ [eva:alarm] t_fun_lib.c:17: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1130: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1149: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1149: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1127: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1148: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1126: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1146: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+ [eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1092: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+ [eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1092: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1105: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1137: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:assigns:missing-result] FRAMAC_SHARE/libc/stdlib.h:1140: Warning: 
+-  no 'assigns \result \from ...' clause specified for function realpath
+ [eva] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+   ignoring unsupported allocates clause
+-[eva:ensures-false] FRAMAC_SHARE/libc/stdlib.h:1136: Warning: 
+-  function realpath, behavior filesystem_error: this postcondition evaluates to
+-  false in this context. If it is valid, either a precondition was not verified
+-  for this call, or some assigns/from clauses are incomplete (or incorrect).
+-[inout] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
+-  failed to interpret assigns clause '*(\result + (0 .. 4096 - 1))'
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1108: Warning: 
++  assertion 'E_ACSL,pointer alignment' got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1108: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1109: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1133: Warning: 
++  assertion 'E_ACSL,pointer alignment' got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1133: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1146: Warning: 
++  assertion 'E_ACSL,pointer alignment' got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1146: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1146: Warning: 
++  assertion 'E_ACSL,pointer alignment' got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1148: Warning: 
++  function __gen_e_acsl_realpath, behavior resolved_name_buffer: postcondition 'valid_string_resolved_name' got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1151: Warning: 
++  function __gen_e_acsl_realpath, behavior resolved_name_buffer: postcondition 'errno_set' got status unknown.
++[eva:alarm] t_fun_lib.c:24: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] t_fun_lib.c:24: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] t_fun_lib.c:24: Warning: assertion got status unknown.
++[eva:alarm] t_fun_lib.c:31: Warning: 
++  accessing left-value that contains escaping addresses. assert !\dangling(&p);
+diff --git a/share/libc/stdlib.h b/share/libc/stdlib.h
+index 84ad7dea..9ab2e95b 100644
+--- a/share/libc/stdlib.h
++++ b/share/libc/stdlib.h
+@@ -1090,52 +1090,68 @@ extern int mkostemps(char *templat, int suffixlen, int flags);
+     file_name == \null || valid_read_string(file_name);
+   requires resolved_name_null_or_allocated:
+     resolved_name == \null || \valid(resolved_name+(0 .. PATH_MAX-1));
+-  assigns __fc_heap_status \from indirect:resolved_name, __fc_heap_status;
+-  assigns \result[0 .. PATH_MAX-1], resolved_name[0 .. PATH_MAX-1] \from
+-    indirect:__fc_heap_status, indirect:resolved_name, indirect:file_name[0..];
++  assigns __fc_heap_status \from
++    indirect:resolved_name, indirect:file_name, indirect:file_name[0..],
++    __fc_heap_status;
++  assigns \result \from
++    indirect:__fc_heap_status, resolved_name, indirect:file_name,
++    indirect:file_name[0..];
++  assigns resolved_name[0 .. PATH_MAX-1] \from
++    indirect:resolved_name, indirect:file_name[0..];
+   assigns errno \from
+     indirect:file_name, indirect:file_name[0..], indirect:resolved_name,
+     indirect:__fc_heap_status;
+   behavior null_file_name:
+     assumes null_file_name: file_name == \null;
++    allocates \nothing;
+     assigns \result, errno \from indirect:file_name;
+     ensures null_result: \result == \null;
+     ensures errno_set: errno == EINVAL;
+   behavior allocate_resolved_name:
+-    assumes valid_file_name: valid_read_string(file_name);
++    assumes nonnull_file_name: file_name != \null;
+     assumes resolved_name_null: resolved_name == \null;
+     assumes can_allocate: is_allocable(PATH_MAX);
+-    assigns __fc_heap_status \from __fc_heap_status;
+-    assigns \result \from indirect:__fc_heap_status;
+-    ensures allocation: \fresh(\result,PATH_MAX);
++    assigns __fc_heap_status \from __fc_heap_status, indirect:file_name[0..];
++    assigns \result \from indirect:__fc_heap_status, indirect:file_name[0..];
++    assigns errno \from indirect:file_name[0..], indirect:__fc_heap_status;
++    // missing: assigns \result, errno \from indirect:'filesystem';
++    ensures allocation: \result != \null ==> \fresh(\result,PATH_MAX);
++    ensures valid_string_result:
++      \result != \null ==>
++      (valid_string(\result) && strlen(\result) < PATH_MAX);
++    ensures errno_set:
++      \result == \null ==>
++      errno \in {EACCES, EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
+   behavior not_enough_memory:
+-    assumes valid_file_name: valid_read_string(file_name);
++    assumes nonnull_file_name: file_name != \null;
+     assumes resolved_name_null: resolved_name == \null;
+     assumes cannot_allocate: !is_allocable(PATH_MAX);
+     allocates \nothing;
+     assigns \result \from \nothing;
++    assigns errno \from indirect:file_name[0..], indirect:__fc_heap_status;
++    // missing: assigns errno \from indirect:'filesystem';
+     ensures null_result: \result == \null;
+-    ensures errno_set: errno == ENOMEM;
++    ensures errno_set:
++      errno \in {ENOMEM, EACCES, EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
+   behavior resolved_name_buffer:
+-    assumes valid_file_name: valid_read_string(file_name);
+-    assumes allocated_resolved_name_or_fail:
+-      \valid(resolved_name+(0 .. PATH_MAX-1));
++    assumes nonnull_file_name: file_name != \null;
++    assumes nonnull_resolved_name: resolved_name != \null;
+     allocates \nothing;
+-    assigns \result \from resolved_name;
++    assigns \result \from resolved_name, indirect:file_name[0..];
+     assigns resolved_name[0 .. PATH_MAX-1] \from indirect:file_name[0..];
+-    ensures valid_string_resolved_name: valid_string(resolved_name)
+-                                        && strlen(resolved_name) < PATH_MAX;
+-    // missing: assigns \result,
+-    //                  resolved_name[0 .. PATH_MAX-1] \from 'filesystem';
+-    ensures resolved_result: \result == resolved_name;
+-  behavior filesystem_error:
+-    assumes valid_file_name: valid_read_string(file_name);
+-    allocates \nothing;
+-    assigns \result, errno
+-      \from indirect:file_name[0..]; // missing: indirect:'filesystem';
+-    ensures null_result: \result == \null;
++    assigns errno \from indirect:file_name[0..];
++    // missing: assigns \result, resolved_name[0 .. PATH_MAX-1], errno
++    //                  \from indirect:'filesystem';
++    ensures resolved_or_null:
++      \result == resolved_name || \result == \null;
++    ensures valid_string_resolved_name:
++      \result == resolved_name ==>
++      (valid_string(resolved_name) && strlen(resolved_name) < PATH_MAX);
+     ensures errno_set:
++      \result == \null ==>
+       errno \in {EACCES, EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
++  complete behaviors;
++  disjoint behaviors;
+ */
+ extern char *realpath(const char *restrict file_name,
+                       char *restrict resolved_name);
+diff --git a/tests/libc/oracle/realpath.0.res.oracle b/tests/libc/oracle/realpath.0.res.oracle
+new file mode 100644
+index 00000000..f2e7a563
+--- /dev/null
++++ b/tests/libc/oracle/realpath.0.res.oracle
+@@ -0,0 +1,365 @@
++[kernel] Parsing realpath.c (with preprocessing)
++[wp] Running WP plugin...
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:1156: Warning: 
++  Neither code nor explicit exits and terminates for function realpath,
++  generating default clauses. See -generated-spec-* options for more info.
++[wp] Warning: Missing RTE guards
++[wp] FRAMAC_SHARE/libc/stdlib.h:1118: Warning: 
++  Allocation not yet implemented
++  (\fresh{Old, Here}(\at(\result,wp:post),4096))
++------------------------------------------------------------
++  Function main
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "realpath.c", lines 37-45) in 'main':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "realpath.c", lines 37-45) in 'main':
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'ok_ptr' ("realpath.c", line 41):
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Let m = Malloc_0[L_buf_1133 <- 4096].
++Let a = global(K___fc_lit_string1_1135).
++Let a_1 = shift_sint8(global(L_buf_1133), 0).
++Let m_1 = memcpy(Mchar_0, a_1, Mchar_undef_0, a_1, 4096).
++Assume {
++  Type: is_sint32(fc_errno_0).
++  (* Heap *)
++  Type: linked(Malloc_0) /\ is_sint32(fc_heap_status_0) /\ sconst(Mchar_0).
++  (* Initializer *)
++  Init: Mchar_0[shift_sint8(a, 7)] = 0.
++  (* Call 'realpath' *)
++  Have: (K___fc_lit_string1_1135 != 0) /\
++      P_valid_read_string(m, Mchar_0, shift_sint8(a, 0)) /\
++      (((L_buf_1133 = 0) -> ((!P_is_allocable(fc_heap_status_0, 4096)) ->
++       false))) /\ (((L_buf_1133 != 0) -> (a_1 = r))) /\
++      (((L_buf_1133 = 0) -> ((!P_is_allocable(fc_heap_status_0, 4096)) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 12) \/
++        (fc_errno_0 = 13) \/ (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/
++        (fc_errno_0 = 40))))) /\
++      (((L_buf_1133 = 0) -> (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((L_strlen_1_(m_1, r) <= 4095) /\ P_valid_string(m, m_1, r))))) /\
++      (((L_buf_1133 != 0) -> ((a_1 = r) ->
++       ((L_strlen_1_(m_1, a_1) <= 4095) /\ P_valid_string(m, m_1, a_1))))).
++  (* Then *)
++  Have: null != r.
++}
++Prove: a_1 = r.
++
++------------------------------------------------------------
++
++Goal Check 'unreachable_main' ("realpath.c", line 43):
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Let a = shift_sint8(global(L_buf_1133), 0).
++Let m = memcpy(Mchar_0, a, Mchar_undef_0, a, 4096).
++Let m_1 = Malloc_0[L_buf_1133 <- 4096].
++Let a_1 = global(K___fc_lit_string1_1135).
++Assume {
++  Type: is_sint32(fc_errno_0).
++  (* Heap *)
++  Type: linked(Malloc_0) /\ is_sint32(fc_heap_status_0) /\ sconst(Mchar_0).
++  (* Initializer *)
++  Init: Mchar_0[shift_sint8(a_1, 7)] = 0.
++  (* Call 'realpath' *)
++  Have: (((K___fc_lit_string1_1135 = 0) -> (fc_errno_0 = 22))) /\
++      (((K___fc_lit_string1_1135 = 0) -> (null = r))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 = 0) ->
++       ((!P_is_allocable(fc_heap_status_0, 4096)) -> (null = r))))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 != 0) ->
++       ((null = r) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 13) \/
++        (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/ (fc_errno_0 = 40)))))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 != 0) ->
++       ((null = r) \/ (a = r))))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 = 0) -> ((null = r) ->
++       (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 13) \/
++        (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/ (fc_errno_0 = 40))))))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 = 0) ->
++       ((!P_is_allocable(fc_heap_status_0, 4096)) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 12) \/
++        (fc_errno_0 = 13) \/ (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/
++        (fc_errno_0 = 40)))))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 != 0) -> ((a = r) ->
++       ((L_strlen_1_(m, a) <= 4095) /\ P_valid_string(m_1, m, a)))))) /\
++      (((K___fc_lit_string1_1135 != 0) -> ((L_buf_1133 = 0) ->
++       ((null != r) -> (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((L_strlen_1_(m, r) <= 4095) /\ P_valid_string(m_1, m, r))))))) /\
++      ((K___fc_lit_string1_1135 = 0) \/
++       P_valid_read_string(m_1, Mchar_0, shift_sint8(a_1, 0))).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'valid_file_name_or_null' in 'realpath'' in 'main' at initialization of 'r' ("realpath.c", line 39)
++:
++Let a = global(K___fc_lit_string1_1135).
++Assume {
++  (* Heap *)
++  Type: linked(Malloc_0) /\ sconst(Mchar_0).
++  (* Initializer *)
++  Init: Mchar_0[shift_sint8(a, 7)] = 0.
++}
++Prove: (K___fc_lit_string1_1135 = 0) \/
++    P_valid_read_string(Malloc_0[L_buf_1133 <- 4096], Mchar_0,
++      shift_sint8(a, 0)).
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'resolved_name_null_or_allocated' in 'realpath'' in 'main' at initialization of 'r' ("realpath.c", line 39)
++:
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function with_buffer
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "realpath.c", lines 14-18) in 'with_buffer':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "realpath.c", lines 14-18) in 'with_buffer':
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'unreachable_buf' ("realpath.c", line 17):
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Let a = shift_sint8(buf_0, 0).
++Let m = memcpy(Mchar_0, a, Mchar_undef_0, a, 4096).
++Assume {
++  Type: is_sint32(fc_errno_0).
++  (* Heap *)
++  Type: (region(buf_0.base) <= 0) /\ (region(path_0.base) <= 0) /\
++      linked(Malloc_0) /\ is_sint32(fc_heap_status_0) /\ sconst(Mchar_0).
++  (* Pre-condition *)
++  Have: P_valid_read_string(Malloc_0, Mchar_0, path_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, 4096).
++  (* Call 'realpath' *)
++  Have: (((null = path_0) -> (fc_errno_0 = 22))) /\
++      (((null = path_0) -> (null = r))) /\
++      (((null != buf_0) -> ((null != path_0) ->
++       ((r = buf_0) \/ (null = r))))) /\
++      (((null = buf_0) -> ((null != path_0) ->
++       ((!P_is_allocable(fc_heap_status_0, 4096)) -> (null = r))))) /\
++      (((null != buf_0) -> ((null != path_0) -> ((null = r) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 13) \/
++        (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/ (fc_errno_0 = 40)))))) /\
++      (((null = buf_0) -> ((null != path_0) -> ((null = r) ->
++       (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 13) \/
++        (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/ (fc_errno_0 = 40))))))) /\
++      (((null = buf_0) -> ((null != path_0) ->
++       ((!P_is_allocable(fc_heap_status_0, 4096)) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 12) \/
++        (fc_errno_0 = 13) \/ (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/
++        (fc_errno_0 = 40)))))) /\
++      (((r = buf_0) -> ((null != buf_0) -> ((null != path_0) ->
++       ((L_strlen_1_(m, buf_0) <= 4095) /\
++        P_valid_string(Malloc_0, m, buf_0)))))) /\
++      (((null = buf_0) -> ((null != path_0) -> ((null != r) ->
++       (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((L_strlen_1_(m, r) <= 4095) /\ P_valid_string(Malloc_0, m, r))))))).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'valid_file_name_or_null' in 'realpath'' in 'with_buffer' at initialization of 'r' ("realpath.c", line 15)
++:
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'resolved_name_null_or_allocated' in 'realpath'' in 'with_buffer' at initialization of 'r' ("realpath.c", line 15)
++:
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function with_null_any
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "realpath.c", lines 32-35) in 'with_null_any':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "realpath.c", lines 32-35) in 'with_null_any':
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'always_null' ("realpath.c", line 34):
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Let a = shift_sint8(null, 0).
++Let m = memcpy(Mchar_0, a, Mchar_undef_0, a, 4096).
++Assume {
++  Type: is_sint32(fc_errno_0).
++  (* Heap *)
++  Type: (region(path_0.base) <= 0) /\ linked(Malloc_0) /\
++      is_sint32(fc_heap_status_0) /\ sconst(Mchar_0).
++  (* Pre-condition *)
++  Have: P_valid_read_string(Malloc_0, Mchar_0, path_0).
++  (* Call 'realpath' *)
++  Have: (((null = path_0) -> (fc_errno_0 = 22))) /\
++      (((null = path_0) -> (null = r))) /\
++      (((null != path_0) -> ((!P_is_allocable(fc_heap_status_0, 4096)) ->
++       (null = r)))) /\
++      (((null != path_0) -> ((null = r) ->
++       (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 13) \/
++        (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/ (fc_errno_0 = 40)))))) /\
++      (((null != path_0) -> ((!P_is_allocable(fc_heap_status_0, 4096)) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 12) \/
++        (fc_errno_0 = 13) \/ (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/
++        (fc_errno_0 = 40))))) /\
++      (((null != path_0) -> ((null != r) ->
++       (P_is_allocable(fc_heap_status_0, 4096) ->
++       ((L_strlen_1_(m, r) <= 4095) /\ P_valid_string(Malloc_0, m, r)))))).
++}
++Prove: null = r.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'valid_file_name_or_null' in 'realpath'' in 'with_null_any' at initialization of 'r' ("realpath.c", line 33)
++:
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'resolved_name_null_or_allocated' in 'realpath'' in 'with_null_any' at initialization of 'r' ("realpath.c", line 33)
++:
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function with_null_nomem
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "realpath.c", lines 24-29) in 'with_null_nomem':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "realpath.c", lines 24-29) in 'with_null_nomem':
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'unreachable_nomem' ("realpath.c", line 28):
++FRAMAC_SHARE/libc/stdlib.h:1118: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\fresh{Old, Here}(\at(\result,wp:post),4096))
++Assume {
++  Type: is_sint32(fc_errno_0).
++  (* Heap *)
++  Type: (region(path_0.base) <= 0) /\ linked(Malloc_0) /\
++      is_sint32(fc_heap_status_0) /\ sconst(Mchar_0).
++  (* Pre-condition *)
++  Have: P_valid_read_string(Malloc_0, Mchar_0, path_0).
++  (* Pre-condition *)
++  Have: !P_is_allocable(fc_heap_status_0, 4096).
++  (* Call 'realpath' *)
++  Have: (((null = path_0) -> (fc_errno_0 = 22))) /\
++      (((null = path_0) -> (null = r))) /\
++      (((null != path_0) -> (null = r))) /\
++      (((null != path_0) ->
++       ((fc_errno_0 = 2) \/ (fc_errno_0 = 5) \/ (fc_errno_0 = 12) \/
++        (fc_errno_0 = 13) \/ (fc_errno_0 = 20) \/ (fc_errno_0 = 36) \/
++        (fc_errno_0 = 40)))).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'valid_file_name_or_null' in 'realpath'' in 'with_null_nomem' at initialization of 'r' ("realpath.c", line 26)
++:
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition 'resolved_name_null_or_allocated' in 'realpath'' in 'with_null_nomem' at initialization of 'r' ("realpath.c", line 26)
++:
++Prove: true.
++
++------------------------------------------------------------
++[wp] FRAMAC_SHARE/libc/stdlib.h:1156: Warning: 
++  Memory model hypotheses for function 'realpath':
++  /*@
++     behavior wp_typed:
++       requires \separated(file_name + (..), &__fc_errno);
++       requires \separated(resolved_name + (..), &__fc_errno);
++       requires \separated(resolved_name + (0 .. 4096 - 1), &__fc_errno);
++       ensures \separated(\result, &__fc_errno);
++     */
++  extern char *realpath(char const * restrict file_name,
++                        char * restrict resolved_name);
++[wp:pedantic-assigns] realpath.c:14: Warning: 
++  No 'assigns' specification for function 'with_buffer'.
++  Callers assumptions might be imprecise.
++[wp] realpath.c:14: Warning: 
++  Memory model hypotheses for function 'with_buffer':
++  /*@
++     behavior wp_typed:
++       requires \separated(buf + (..), &__fc_errno);
++       requires \separated(path + (..), &__fc_errno);
++     */
++  void with_buffer(char const *path, char *buf);
++[wp:pedantic-assigns] realpath.c:24: Warning: 
++  No 'assigns' specification for function 'with_null_nomem'.
++  Callers assumptions might be imprecise.
++[wp] realpath.c:24: Warning: 
++  Memory model hypotheses for function 'with_null_nomem':
++  /*@ behavior wp_typed:
++        requires \separated(path + (..), &__fc_errno); */
++  void with_null_nomem(char const *path);
++[wp:pedantic-assigns] realpath.c:32: Warning: 
++  No 'assigns' specification for function 'with_null_any'.
++  Callers assumptions might be imprecise.
++[wp] realpath.c:32: Warning: 
++  Memory model hypotheses for function 'with_null_any':
++  /*@ behavior wp_typed:
++        requires \separated(path + (..), &__fc_errno); */
++  void with_null_any(char const *path);
++[wp:pedantic-assigns] realpath.c:37: Warning: 
++  No 'assigns' specification for function 'main'.
++  Callers assumptions might be imprecise.
+diff --git a/tests/libc/oracle/realpath.1.res.oracle b/tests/libc/oracle/realpath.1.res.oracle
+new file mode 100644
+index 00000000..063d626a
+--- /dev/null
++++ b/tests/libc/oracle/realpath.1.res.oracle
+@@ -0,0 +1,30 @@
++[kernel] Parsing realpath.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function realpath <- main.
++  Called from realpath.c:39.
++[eva] using specification for function realpath
++[eva:libc:unsupported-spec] realpath.c:39: Warning: 
++  The specification of function 'realpath' is currently not supported by Eva.
++  Consider adding 'FRAMAC_SHARE/libc/stdlib.c' to the analyzed source files.
++[eva] realpath.c:39: Warning: ignoring unsupported allocates clause
++[eva:progress] realpath.c:39: 
++  function realpath: precondition 'valid_file_name_or_null' got status valid.
++[eva:progress] realpath.c:39: 
++  function realpath: precondition 'resolved_name_null_or_allocated' got status valid.
++[eva:progress] Done for function realpath
++[eva:progress] realpath.c:41: check 'ok_ptr' got status valid.
++[eva:alarm] realpath.c:43: Warning: check 'unreachable_main' got status invalid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  errno ∈ [--..--]
++  __fc_heap_status ∈ [--..--]
++  buf[0..4095] ∈ [--..--] or UNINITIALIZED
++  r ∈ {{ NULL ; &buf[0] }}
++  __retres ∈ {0}
+diff --git a/tests/libc/realpath.c b/tests/libc/realpath.c
+new file mode 100644
+index 00000000..cc557f65
+--- /dev/null
++++ b/tests/libc/realpath.c
+@@ -0,0 +1,45 @@
++/* run.config
++   PLUGIN: @EVA_PLUGINS@ wp
++   OPT: -wp -wp-par 1 -wp-prover none -wp-print -cpp-extra-args='-nostdinc -I@FRAMAC_SHARE@/libc'
++   OPT: -eva @EVA_CONFIG@ -cpp-extra-args='-nostdinc -I@FRAMAC_SHARE@/libc' -main main
++*/
++#include <errno.h>
++#include <limits.h>
++#include <stdlib.h>
++
++/*@
++  requires valid_read_string(path);
++  requires \valid(buf + (0 .. PATH_MAX - 1));
++*/
++void with_buffer(const char *path, char *buf) {
++  char *r = realpath(path, buf);
++  (void)r;
++  //@ check unreachable_buf: \false;
++}
++
++/*@
++  requires valid_read_string(path);
++  requires !is_allocable(PATH_MAX);
++*/
++void with_null_nomem(const char *path) {
++  errno = 0;
++  char *r = realpath(path, NULL);
++  (void)r;
++  //@ check unreachable_nomem: \false;
++}
++
++/*@ requires valid_read_string(path); */
++void with_null_any(const char *path) {
++  char *r = realpath(path, NULL);
++  //@ check always_null: r == \null;
++}
++
++int main(void) {
++  char buf[PATH_MAX];
++  char *r = realpath("/bin/ls", buf);
++  if (r != NULL) {
++    //@ check ok_ptr: r == &buf[0];
++  }
++  //@ check unreachable_main: \false;
++  return 0;
++}
+-- 
+2.47.3
+

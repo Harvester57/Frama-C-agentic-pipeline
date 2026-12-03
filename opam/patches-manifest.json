@@ -2,7 +2,7 @@
   "schema_version": 1,
   "frama_c_version": "34.0~beta",
   "metacsl_version": "0.12~beta",
-  "digest": "4d7ca78adb6755256b290711d488bceb03ca742779706b81fe4ea5653d0e56cb",
+  "digest": "32e5991975c052a0b5f6a0ca40a47c03d3c9f22a68cb5d0a438c853618284c67",
   "frama_c": [
     {
       "filename": "01-eacsl-gcc-option-arguments-reparsed.patch",
@@ -551,6 +551,56 @@
         "src/lib/floating_point/typed_float.ml"
       ],
       "sha256": "ba105fac26ea06897f245293b8abc97479ab3344f820f334abbffb6ce91eaeb6"
+    },
+    {
+      "filename": "91-kernel-fval-backward-cast-inf.patch",
+      "issue": "unfiled-91",
+      "mr": null,
+      "summary": "kernel: preserve +/-INFINITY in Float_interval.backward_cast (soundness)",
+      "files": [
+        "src/kernel/services/abstract_interp/float_interval.ml"
+      ],
+      "sha256": "942cd605ee078ebeaf7ce80ba58da0b3ae5c13f4660cb001084414b767d022d0"
+    },
+    {
+      "filename": "93-libc-realpath-overlapping-behaviors.patch",
+      "issue": "unfiled-93",
+      "mr": null,
+      "summary": "libc: fix realpath overlapping filesystem_error behavior and missing assigns (soundness)",
+      "files": [
+        "share/libc/stdlib.h"
+      ],
+      "sha256": "b29955491e8dfe16d6d70d850f36b8f515a1bda0aa3b81a2d622ca22a8f0d708"
+    },
+    {
+      "filename": "95-wp-dangling-in-predicate-soundness.patch",
+      "issue": "unfiled-95",
+      "mr": null,
+      "summary": "wp: compile predicate and inductive definitions with NoPolarity so unsupported predicates do not prove \\false (soundness)",
+      "files": [
+        "plugins/wp/src/LogicCompiler.ml"
+      ],
+      "sha256": "6003006fee71ee997ec0d6ba745f34ad112f9ffa15074e7112b8963165bdf700"
+    },
+    {
+      "filename": "96-libc-freopen-stream-assigns.patch",
+      "issue": "unfiled-96",
+      "mr": null,
+      "summary": "libc: fix freopen and fdopen &__fc_fopen assigns and freopen \\result == stream (soundness)",
+      "files": [
+        "share/libc/stdio.h"
+      ],
+      "sha256": "a3f2479ea0fdea9c48ef29bc085a8209d9ccfded050153c152b47009348fd6d7"
+    },
+    {
+      "filename": "97-libc-iconv-errno-missing-from.patch",
+      "issue": "unfiled-97",
+      "mr": null,
+      "summary": "libc: fix iconv.h missing \\from, missing \\result, and pointer/buffer assigns (soundness)",
+      "files": [
+        "share/libc/iconv.h"
+      ],
+      "sha256": "9a80af466910c4b5dc3d8502e014505db2c03cae8219a9fcd52eb5c25c117b3c"
     }
   ],
   "metacsl": [

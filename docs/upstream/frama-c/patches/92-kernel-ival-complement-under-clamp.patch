@@ -1,0 +1,393 @@
+From 7570d54a32a94a2d98c8b0bbfce64bfe64ea4a70 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Wed, 2 Dec 2026 23:29:40 +0000
+Subject: [PATCH] [kernel] clamp bounds in Int_interval and Int_set
+ complement_under
+
+Int_interval.complement_under and Int_set.complement_under (exposed via
+Int_val.complement_under and Ival.complement_int_under) did not clamp
+candidate complement bounds to [min..max].
+
+When the input interval or set contains bounds or elements outside
+[min..max], the returned under-approximation could include integers
+outside [min..max] (for example, Ival.complement_int_under ~size:8
+~signed:false on {-2} returned [-1..255], and on {-2000; -500} returned
+[-1999..-501]). Both functions could also return non-bottom results when
+min > max.
+
+- In Int_interval.complement_under, clamp candidate bounds to [min..max]
+  inside the local inject_range helper before checking b <= e.
+- In Int_set.complement_under, return `Bottom when min > max and clamp
+  set elements to [min - 1 .. max + 1] in the virtual accessor so all
+  candidate gaps stay within [min..max] and gap lengths reflect only
+  in-range elements.
+- Add regression test tests/misc/ival_complement_under.i covering both
+  set and interval paths, inverted bounds, and exhaustive small-domain
+  soundness and optimality checks.
+---
+ .../services/abstract_interp/int_interval.ml  |   8 +-
+ .../services/abstract_interp/int_set.ml       |  45 ++--
+ tests/misc/ival_complement_under.i            |   5 +
+ tests/misc/ival_complement_under.ml           | 238 ++++++++++++++++++
+ .../oracle/ival_complement_under.0.res.oracle |  18 ++
+ 5 files changed, 290 insertions(+), 24 deletions(-)
+ create mode 100644 tests/misc/ival_complement_under.i
+ create mode 100644 tests/misc/ival_complement_under.ml
+ create mode 100644 tests/misc/oracle/ival_complement_under.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/int_interval.ml b/src/kernel/services/abstract_interp/int_interval.ml
+index d9d685d4..edc3f171 100644
+--- a/src/kernel/services/abstract_interp/int_interval.ml
++++ b/src/kernel/services/abstract_interp/int_interval.ml
+@@ -385,9 +385,11 @@ let diff v _ = `Value v
+ let diff_if_one v _ = `Value v
+ 
+ let complement_under ~min ~max t =
+-  let inject_range min max =
+-    if Z.leq min max
+-    then `Value (inject_range (Some min) (Some max))
++  let inject_range b e =
++    let b = Z.max min b in
++    let e = Z.min max e in
++    if Z.leq b e
++    then `Value (inject_range (Some b) (Some e))
+     else `Bottom
+   in
+   match t.min, t.max with
+diff --git a/src/kernel/services/abstract_interp/int_set.ml b/src/kernel/services/abstract_interp/int_set.ml
+index b1533ac9..dd8223b8 100644
+--- a/src/kernel/services/abstract_interp/int_set.ml
++++ b/src/kernel/services/abstract_interp/int_set.ml
+@@ -592,27 +592,30 @@ let remove s v =
+   else `Value s
+ 
+ let complement_under ~min ~max set =
+-  let l = Array.length set in
+-  let get idx =
+-    if idx < 0 then Z.pred min
+-    else if idx >= l then Z.succ max
+-    else set.(idx)
+-  in
+-  let index = ref (-1) in
+-  let max_delta = ref Z.zero in
+-  for i = 0 to l do
+-    let delta = Z.pred (Z.sub (get i) (get (i-1))) in
+-    if Z.gt delta !max_delta then begin
+-      index := i;
+-      max_delta := delta
+-    end
+-  done;
+-  let b, e = Z.succ (get (!index-1)), Z.pred (get !index) in
+-  let card = Z.succ (Z.sub e b) in
+-  if Z.(leq card zero) then `Bottom
+-  else if Z.leq card (Z.of_int !small_cardinal)
+-  then `Set (Array.init (Z.to_int card) (fun i -> Z.add b (Z.of_int i)))
+-  else `Top (b, e, Z.one)
++  if Z.gt min max then `Bottom
++  else
++    let l = Array.length set in
++    let pred_min = Z.pred min and succ_max = Z.succ max in
++    let get idx =
++      if idx < 0 then pred_min
++      else if idx >= l then succ_max
++      else Z.min succ_max (Z.max pred_min set.(idx))
++    in
++    let index = ref (-1) in
++    let max_delta = ref Z.zero in
++    for i = 0 to l do
++      let delta = Z.pred (Z.sub (get i) (get (i-1))) in
++      if Z.gt delta !max_delta then begin
++        index := i;
++        max_delta := delta
++      end
++    done;
++    let b, e = Z.succ (get (!index-1)), Z.pred (get !index) in
++    let card = Z.succ (Z.sub e b) in
++    if Z.(leq card zero) then `Bottom
++    else if Z.leq card (Z.of_int !small_cardinal)
++    then `Set (Array.init (Z.to_int card) (fun i -> Z.add b (Z.of_int i)))
++    else `Top (b, e, Z.one)
+ 
+ (* ------------------------------ Arithmetics ------------------------------- *)
+ 
+diff --git a/tests/misc/ival_complement_under.i b/tests/misc/ival_complement_under.i
+new file mode 100644
+index 00000000..dd61fa1a
+--- /dev/null
++++ b/tests/misc/ival_complement_under.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Ival.complement_int_under, Int_interval.complement_under, Int_set.complement_under
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/ival_complement_under.ml b/tests/misc/ival_complement_under.ml
+new file mode 100644
+index 00000000..8d08e63f
+--- /dev/null
++++ b/tests/misc/ival_complement_under.ml
+@@ -0,0 +1,238 @@
++let pp_ival_or_bottom fmt = function
++  | `Bottom -> Format.pp_print_string fmt "Bottom"
++  | `Value v -> Ival.pretty fmt v
++
++let pp_itv_or_bottom fmt = function
++  | `Bottom -> Format.pp_print_string fmt "Bottom"
++  | `Value v -> Int_interval.pretty fmt v
++
++let pp_set_res fmt = function
++  | `Bottom -> Format.pp_print_string fmt "Bottom"
++  | `Set s -> Int_set.pretty fmt s
++  | `Top (b, e, m) ->
++    Format.fprintf fmt "Top([%a..%a],%a)" Z.pretty b Z.pretty e Z.pretty m
++
++let range lo hi =
++  Ival.inject_range (Option.map Z.of_int lo) (Option.map Z.of_int hi)
++
++let of_list xs =
++  List.fold_left
++    (fun acc x -> Ival.join acc (Ival.inject_singleton (Z.of_int x)))
++    Ival.bottom xs
++
++let test_ival label ~size ~signed v =
++  let res = Ival.complement_int_under ~size ~signed v in
++  Format.printf "%s (size=%d, signed=%b) %a -> %a@."
++    label size signed Ival.pretty v pp_ival_or_bottom res
++
++let longest_gap min max pred_in =
++  let best = ref 0 in
++  let cur = ref 0 in
++  for x = min to max do
++    if pred_in x then cur := 0
++    else begin
++      incr cur;
++      if !cur > !best then best := !cur
++    end
++  done;
++  !best
++
++let check_int_interval_exhaustive () =
++  let bounds = [
++    None; Some (-5); Some (-3); Some (-2); Some (-1);
++    Some 0; Some 1; Some 2; Some 4; Some 5; Some 6;
++  ] in
++  let itvs = ref [] in
++  List.iter (fun lo ->
++      List.iter (fun hi ->
++          let ok = match lo, hi with
++            | Some a, Some b -> a <= b
++            | _ -> true
++          in
++          if ok then begin
++            let min = Option.map Z.of_int lo in
++            let max = Option.map Z.of_int hi in
++            itvs := Int_interval.inject_range min max :: !itvs;
++            let even_ok = match lo, hi with
++              | Some a, Some b -> a mod 2 = 0 && b mod 2 = 0
++              | Some a, None | None, Some a -> a mod 2 = 0
++              | None, None -> true
++            in
++            if even_ok then begin
++              let itv = Int_interval.make ~min ~max ~rem:Z.zero ~modu:(Z.of_int 2) in
++              itvs := itv :: !itvs
++            end
++          end
++        ) bounds
++    ) bounds;
++  let range_ends = [ -3; -1; 0; 2; 4 ] in
++  let unsound = ref 0 in
++  let total = ref 0 in
++  List.iter (fun rmin ->
++      List.iter (fun rmax ->
++          let zmin = Z.of_int rmin and zmax = Z.of_int rmax in
++          List.iter (fun itv ->
++              incr total;
++              let res = Int_interval.complement_under ~min:zmin ~max:zmax itv in
++              let ok = match res with
++                | `Bottom -> true
++                | `Value r ->
++                  match Int_interval.min_and_max r with
++                  | Some b, Some e ->
++                    let bi = Z.to_int b and ei = Z.to_int e in
++                    if rmin > rmax || bi > ei || bi < rmin || ei > rmax then false
++                    else begin
++                      let good = ref true in
++                      for x = bi to ei do
++                        let xz = Z.of_int x in
++                        if Int_interval.mem xz r && Int_interval.mem xz itv then
++                          good := false
++                      done;
++                      !good
++                    end
++                  | _ -> false
++              in
++              if not ok then incr unsound
++            ) !itvs
++        ) range_ends
++    ) range_ends;
++  Format.printf "Int_interval exhaustive check: %d unsound out of %d@." !unsound !total
++
++let check_int_set_exhaustive () =
++  let elems = [| -4; -2; -1; 0; 1; 2; 3; 5 |] in
++  let n = Array.length elems in
++  let sets = ref [] in
++  for mask = 1 to (1 lsl n) - 1 do
++    let lst = ref [] in
++    for i = 0 to n - 1 do
++      if (mask lsr i) land 1 = 1 then
++        lst := Z.of_int elems.(i) :: !lst
++    done;
++    sets := Int_set.inject_list !lst :: !sets
++  done;
++  let range_ends = [ -2; 0; 2; 3 ] in
++  let unsound = ref 0 in
++  let suboptimal = ref 0 in
++  let total = ref 0 in
++  List.iter (fun rmin ->
++      List.iter (fun rmax ->
++          let zmin = Z.of_int rmin and zmax = Z.of_int rmax in
++          List.iter (fun s ->
++              incr total;
++              let expected_len =
++                if rmin > rmax then 0
++                else longest_gap rmin rmax (fun x -> Int_set.mem (Z.of_int x) s)
++              in
++              let res = Int_set.complement_under ~min:zmin ~max:zmax s in
++              let ok, card = match res with
++                | `Bottom -> true, 0
++                | `Set out ->
++                  let l = Int_set.to_list out in
++                  let good =
++                    l <> [] &&
++                    List.for_all (fun x ->
++                        Z.leq zmin x && Z.leq x zmax && not (Int_set.mem x s)
++                      ) l
++                  in
++                  good, List.length l
++                | `Top (b, e, m) ->
++                  let bi = Z.to_int b and ei = Z.to_int e in
++                  if rmin > rmax || bi > ei || bi < rmin || ei > rmax
++                     || not (Z.equal m Z.one)
++                  then false, 0
++                  else begin
++                    let good = ref true in
++                    for x = bi to ei do
++                      if Int_set.mem (Z.of_int x) s then good := false
++                    done;
++                    !good, (ei - bi + 1)
++                  end
++              in
++              if not ok then incr unsound;
++              if ok && card <> expected_len then incr suboptimal
++            ) !sets
++        ) range_ends
++    ) range_ends;
++  Format.printf "Int_set exhaustive check: %d unsound, %d suboptimal out of %d@."
++    !unsound !suboptimal !total
++
++let check_ival_exhaustive () =
++  let configs = [ (1, false); (1, true); (3, false); (3, true); (4, false); (4, true) ] in
++  let ivals = [
++    Ival.bottom;
++    Ival.top;
++    Ival.inject_singleton (Z.of_int (-20));
++    Ival.inject_singleton (Z.of_int (-2));
++    Ival.inject_singleton Z.zero;
++    Ival.inject_singleton (Z.of_int 5);
++    Ival.inject_singleton (Z.of_int 20);
++    of_list [ -50; -10 ];
++    of_list [ -50; 2 ];
++    of_list [ -50; 50 ];
++    of_list [ 10; 50 ];
++    range (Some (-30)) (Some (-10));
++    range (Some (-30)) (Some (-2));
++    range (Some (-30)) (Some 0);
++    range (Some (-30)) (Some 20);
++    range (Some (-2)) (Some 20);
++    range (Some 2) (Some 20);
++    range (Some 10) (Some 30);
++    range None (Some (-10));
++    range None (Some (-2));
++    range None (Some 0);
++    range None (Some 2);
++    range None (Some 20);
++    range (Some (-20)) None;
++    range (Some (-2)) None;
++    range (Some 0) None;
++    range (Some 2) None;
++    range (Some 20) None;
++  ] in
++  let unsound = ref 0 in
++  let total = ref 0 in
++  List.iter (fun (size, signed) ->
++      let max_z = Z.two_power_of_int (if signed then size - 1 else size) in
++      let min_z = if signed then Z.neg max_z else Z.zero in
++      let max_z = Z.pred max_z in
++      let domain = Ival.inject_range (Some min_z) (Some max_z) in
++      List.iter (fun v ->
++          incr total;
++          match Ival.complement_int_under ~size ~signed v with
++          | `Bottom -> ()
++          | `Value c ->
++            if not (Ival.is_included c domain) || Ival.intersects c v then
++              incr unsound
++        ) ivals
++    ) configs;
++  Format.printf "Ival exhaustive check: %d unsound out of %d@." !unsound !total
++
++let () =
++  test_ival "set_below" ~size:8 ~signed:false (Ival.inject_singleton (Z.of_int (-2)));
++  test_ival "set_above" ~size:8 ~signed:false (Ival.inject_singleton (Z.of_int 257));
++  test_ival "set_gap_below" ~size:8 ~signed:false (of_list [ -2000; -500 ]);
++  test_ival "set_mixed_below" ~size:8 ~signed:false (of_list [ -1000; 100 ]);
++  test_ival "set_covered_gap" ~size:1 ~signed:false (of_list [ -5; -1; 0; 1 ]);
++  test_ival "itv_below" ~size:8 ~signed:false (range (Some (-20)) (Some (-2)));
++  test_ival "itv_above" ~size:8 ~signed:false (range (Some 257) (Some 280));
++  test_ival "itv_half_below" ~size:8 ~signed:false (range None (Some (-2)));
++  test_ival "itv_half_above" ~size:8 ~signed:false (range (Some 257) None);
++  test_ival "signed_below" ~size:8 ~signed:true (range (Some (-200)) (Some (-130)));
++  test_ival "signed_above" ~size:8 ~signed:true (Ival.inject_singleton (Z.of_int 130));
++  let inv_bounded =
++    Int_interval.complement_under ~min:(Z.of_int 10) ~max:(Z.of_int 5)
++      (Int_interval.inject_range (Some Z.zero) (Some Z.zero))
++  in
++  let inv_half =
++    Int_interval.complement_under ~min:(Z.of_int 10) ~max:(Z.of_int 5)
++      (Int_interval.inject_range (Some (Z.of_int 20)) None)
++  in
++  let inv_set =
++    Int_set.complement_under ~min:(Z.of_int 10) ~max:(Z.of_int 5)
++      (Int_set.inject_list [ Z.zero; Z.of_int 20 ])
++  in
++  Format.printf "itv_inverted_bounded -> %a@." pp_itv_or_bottom inv_bounded;
++  Format.printf "itv_inverted_half -> %a@." pp_itv_or_bottom inv_half;
++  Format.printf "set_inverted -> %a@." pp_set_res inv_set;
++  check_int_interval_exhaustive ();
++  check_int_set_exhaustive ();
++  check_ival_exhaustive ()
+diff --git a/tests/misc/oracle/ival_complement_under.0.res.oracle b/tests/misc/oracle/ival_complement_under.0.res.oracle
+new file mode 100644
+index 00000000..88ad6c0c
+--- /dev/null
++++ b/tests/misc/oracle/ival_complement_under.0.res.oracle
+@@ -0,0 +1,18 @@
++set_below (size=8, signed=false) {-2} -> [0..255]
++set_above (size=8, signed=false) {257} -> [0..255]
++set_gap_below (size=8, signed=false) {-2000; -500} -> [0..255]
++set_mixed_below (size=8, signed=false) {-1000; 100} -> [101..255]
++set_covered_gap (size=1, signed=false) {-5; -1; 0; 1} -> Bottom
++itv_below (size=8, signed=false) [-20..-2] -> [0..255]
++itv_above (size=8, signed=false) [257..280] -> [0..255]
++itv_half_below (size=8, signed=false) [--..-2] -> [0..255]
++itv_half_above (size=8, signed=false) [257..--] -> [0..255]
++signed_below (size=8, signed=true) [-200..-130] -> [-128..127]
++signed_above (size=8, signed=true) {130} -> [-128..127]
++itv_inverted_bounded -> Bottom
++itv_inverted_half -> Bottom
++set_inverted -> Bottom
++Int_interval exhaustive check: 0 unsound out of 2550
++Int_set exhaustive check: 0 unsound, 0 suboptimal out of 4080
++Ival exhaustive check: 0 unsound out of 168
++[kernel] Parsing ival_complement_under.i (no preprocessing)
+-- 
+2.47.3

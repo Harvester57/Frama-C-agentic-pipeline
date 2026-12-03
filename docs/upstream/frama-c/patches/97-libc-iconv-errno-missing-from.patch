@@ -1,0 +1,404 @@
+From 4872692a55b8b1f9c19c6ee346417fd024ea0baa Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Wed, 2 Dec 2026 23:37:24 +0000
+Subject: [PATCH] [libc] iconv.h: fix missing \from and broken assigns clauses
+
+In share/libc/iconv.h, all three functions (iconv, iconv_close, iconv_open)
+declare bare assigns errno; without a \from clause, which aborts Eva with
+[eva:assigns:missing] User Error. In addition, iconv and iconv_close omit
+assigns \result \from ... ([eva:assigns:missing-result]), and iconv has two
+further assigns defects: *outbuf[0 .. *outbytesleft-1] and
+*inbuf[0 .. *inbytesleft-1] lack parentheses (so [] binds tighter than * and
+Eva only writes (*outbuf)[0]), and the four updated in-out parameters
+(*inbuf, *inbytesleft, *outbuf, *outbytesleft) are not assigned.
+
+Fix all three contracts:
+- iconv_open: combine \result and errno with \from indirect:tocode[0..],
+  indirect:fromcode[0..].
+- iconv_close: name the parameter cd and add
+  assigns \result, errno \from indirect:cd;.
+- iconv: parenthesize (*outbuf)[0 .. *outbytesleft-1] and
+  (*inbuf)[0 .. *inbytesleft-1], assign *inbuf, *inbytesleft, *outbuf,
+  *outbytesleft, \result, and errno with explicit \from dependencies, and
+  add complete/disjoint behaviors (convert, flush_shift, reset_shift)
+  matching POSIX with pointer/count bounds and output initialization
+  postconditions.
+
+New test: tests/libc/iconv_h.c.
+---
+ share/libc/iconv.h                     | 116 +++++++++++++++--
+ tests/libc/iconv_h.c                   |  54 ++++++++
+ tests/libc/oracle/iconv_h.0.res.oracle | 171 +++++++++++++++++++++++++
+ 3 files changed, 332 insertions(+), 9 deletions(-)
+ create mode 100644 tests/libc/iconv_h.c
+ create mode 100644 tests/libc/oracle/iconv_h.0.res.oracle
+
+diff --git a/share/libc/iconv.h b/share/libc/iconv.h
+index 729bdc38..778dc525 100644
+--- a/share/libc/iconv.h
++++ b/share/libc/iconv.h
+@@ -17,17 +17,115 @@ __BEGIN_DECLS
+ 
+ typedef void * iconv_t;
+ 
+-/*@ assigns *outbuf[0 .. *outbytesleft-1] \from *inbuf[0 .. *inbytesleft-1];
+-  assigns errno ; */
+-extern size_t  iconv(iconv_t cd, char **restrict inbuf, size_t *restrict inbytesleft,
+-            char **restrict outbuf, size_t *restrict outbytesleft);
++/*@
++  requires valid_or_null_inbuf_ptr: inbuf == \null || \valid_read(inbuf);
++  requires initialization:inbuf_ptr: inbuf == \null || \initialized(inbuf);
++  requires valid_or_null_outbuf_ptr: outbuf == \null || \valid_read(outbuf);
++  requires initialization:outbuf_ptr: outbuf == \null || \initialized(outbuf);
++  assigns (*outbuf)[0 .. *outbytesleft-1]
++    \from indirect:cd, (*inbuf)[0 .. *inbytesleft-1],
++          indirect:inbuf, indirect:*inbuf,
++          indirect:inbytesleft, indirect:*inbytesleft,
++          indirect:outbuf, indirect:*outbuf,
++          indirect:outbytesleft, indirect:*outbytesleft;
++  assigns *inbuf
++    \from *inbuf, indirect:cd, indirect:(*inbuf)[0 .. *inbytesleft-1],
++          indirect:inbuf, indirect:inbytesleft, indirect:*inbytesleft,
++          indirect:outbuf, indirect:outbytesleft, indirect:*outbytesleft;
++  assigns *outbuf
++    \from *outbuf, indirect:cd, indirect:(*inbuf)[0 .. *inbytesleft-1],
++          indirect:inbuf, indirect:inbytesleft, indirect:*inbytesleft,
++          indirect:outbuf, indirect:outbytesleft, indirect:*outbytesleft;
++  assigns *inbytesleft, *outbytesleft, \result, errno
++    \from indirect:cd, indirect:(*inbuf)[0 .. *inbytesleft-1],
++          indirect:inbuf, indirect:*inbuf,
++          indirect:inbytesleft, indirect:*inbytesleft,
++          indirect:outbuf, indirect:*outbuf,
++          indirect:outbytesleft, indirect:*outbytesleft;
+ 
+-/*@ assigns errno;
+-  ensures result_zero_or_neg: \result == 0 || \result == -1 ; */
+-extern int     iconv_close(iconv_t);
++  behavior convert:
++    assumes has_input: inbuf != \null && *inbuf != \null;
++    requires valid_inbuf_ptr: \valid(inbuf);
++    requires valid_inbytesleft: \valid(inbytesleft);
++    requires initialization:inbytesleft: \initialized(inbytesleft);
++    requires valid_outbuf_ptr: \valid(outbuf);
++    requires valid_outbytesleft: \valid(outbytesleft);
++    requires initialization:outbytesleft: \initialized(outbytesleft);
++    requires valid_inbuf: \valid_read((*inbuf) + (0 .. *inbytesleft-1));
++    requires valid_outbuf: \valid((*outbuf) + (0 .. *outbytesleft-1));
++    assigns (*outbuf)[0 .. *outbytesleft-1]
++      \from indirect:cd, (*inbuf)[0 .. *inbytesleft-1],
++            indirect:*inbuf, indirect:*inbytesleft,
++            indirect:*outbuf, indirect:*outbytesleft;
++    assigns *inbuf
++      \from *inbuf, indirect:cd, indirect:(*inbuf)[0 .. *inbytesleft-1],
++            indirect:*inbytesleft, indirect:*outbytesleft;
++    assigns *outbuf
++      \from *outbuf, indirect:cd, indirect:(*inbuf)[0 .. *inbytesleft-1],
++            indirect:*inbytesleft, indirect:*outbytesleft;
++    assigns *inbytesleft, *outbytesleft, \result, errno
++      \from indirect:cd, indirect:(*inbuf)[0 .. *inbytesleft-1],
++            indirect:*inbytesleft, indirect:*outbytesleft;
++    ensures inbytesleft_bound: *inbytesleft <= \old(*inbytesleft);
++    ensures outbytesleft_bound: *outbytesleft <= \old(*outbytesleft);
++    ensures inbuf_bound:
++      \subset(*inbuf, \old(*inbuf) + (0 .. \old(*inbytesleft)));
++    ensures outbuf_bound:
++      \subset(*outbuf, \old(*outbuf) + (0 .. \old(*outbytesleft)));
++    ensures inbuf_advanced:
++      *inbuf == \old(*inbuf) + (\old(*inbytesleft) - *inbytesleft);
++    ensures outbuf_advanced:
++      *outbuf == \old(*outbuf) + (\old(*outbytesleft) - *outbytesleft);
++    ensures initialization:output_written:
++      \initialized(\old(*outbuf) +
++                   (0 .. \old(*outbytesleft) - *outbytesleft - 1));
+ 
+-/*@ assigns \result \from tocode[..],fromcode[..];
+-  assigns errno; */
++  behavior flush_shift:
++    assumes no_input_with_output:
++      (inbuf == \null || *inbuf == \null) &&
++      outbuf != \null && *outbuf != \null;
++    requires valid_outbuf_ptr: \valid(outbuf);
++    requires valid_outbytesleft: \valid(outbytesleft);
++    requires initialization:outbytesleft: \initialized(outbytesleft);
++    requires valid_outbuf: \valid((*outbuf) + (0 .. *outbytesleft-1));
++    assigns (*outbuf)[0 .. *outbytesleft-1]
++      \from indirect:cd, indirect:*outbuf, indirect:*outbytesleft;
++    assigns *outbuf
++      \from *outbuf, indirect:cd, indirect:*outbytesleft;
++    assigns *outbytesleft, \result, errno
++      \from indirect:cd, indirect:*outbytesleft;
++    ensures outbytesleft_bound: *outbytesleft <= \old(*outbytesleft);
++    ensures outbuf_bound:
++      \subset(*outbuf, \old(*outbuf) + (0 .. \old(*outbytesleft)));
++    ensures outbuf_advanced:
++      *outbuf == \old(*outbuf) + (\old(*outbytesleft) - *outbytesleft);
++    ensures initialization:output_written:
++      \initialized(\old(*outbuf) +
++                   (0 .. \old(*outbytesleft) - *outbytesleft - 1));
++
++  behavior reset_shift:
++    assumes no_input_no_output:
++      (inbuf == \null || *inbuf == \null) &&
++      (outbuf == \null || *outbuf == \null);
++    assigns \result, errno \from indirect:cd;
++
++  complete behaviors;
++  disjoint behaviors;
++*/
++extern size_t iconv(iconv_t cd, char **restrict inbuf,
++                    size_t *restrict inbytesleft,
++                    char **restrict outbuf,
++                    size_t *restrict outbytesleft);
++
++/*@
++  assigns \result, errno \from indirect:cd;
++  ensures result_zero_or_neg: \result == 0 || \result == -1;
++*/
++extern int iconv_close(iconv_t cd);
++
++/*@
++  assigns \result, errno \from indirect:tocode[0..], indirect:fromcode[0..];
++*/
+ extern iconv_t iconv_open(const char *tocode, const char *fromcode);
+ 
+ __END_DECLS
+diff --git a/tests/libc/iconv_h.c b/tests/libc/iconv_h.c
+new file mode 100644
+index 00000000..67bfd331
+--- /dev/null
++++ b/tests/libc/iconv_h.c
+@@ -0,0 +1,54 @@
++#include <iconv.h>
++#include <stddef.h>
++
++int main(void) {
++  iconv_t cd = iconv_open("UTF-8", "ISO-8859-1");
++  if (cd == (iconv_t)-1)
++    return 1;
++
++  char src[4] = "abc";
++  char dst[8];
++  char *in = src;
++  char *out = dst;
++  size_t inleft = 3;
++  size_t outleft = sizeof(dst);
++
++  size_t r1 = iconv(cd, &in, &inleft, &out, &outleft);
++  //@ check inleft <= 3;
++  //@ check outleft <= sizeof(dst);
++  //@ check src + 0 <= in <= src + 3;
++  //@ check dst + 0 <= out <= dst + sizeof(dst);
++  size_t written = sizeof(dst) - outleft;
++  //@ check written <= sizeof(dst);
++  (void)written;
++
++  char dst2[8];
++  char *out2 = dst2;
++  size_t outleft2 = sizeof(dst2);
++  size_t r2 = iconv(cd, NULL, NULL, &out2, &outleft2);
++  //@ check outleft2 <= sizeof(dst2);
++  //@ check dst2 + 0 <= out2 <= dst2 + sizeof(dst2);
++
++  char *null_in = NULL;
++  char dst3[8];
++  char *out3 = dst3;
++  size_t outleft3 = sizeof(dst3);
++  size_t r3 = iconv(cd, &null_in, NULL, &out3, &outleft3);
++  //@ check outleft3 <= sizeof(dst3);
++
++  size_t r4 = iconv(cd, NULL, NULL, NULL, NULL);
++
++  char *in5 = src + 3;
++  size_t inleft5 = 0;
++  char dst5[4];
++  char *out5 = dst5;
++  size_t outleft5 = sizeof(dst5);
++  size_t r5 = iconv(cd, &in5, &inleft5, &out5, &outleft5);
++  //@ check inleft5 == 0;
++  //@ check in5 == src + 3;
++
++  int c = iconv_close(cd);
++  //@ check c == 0 || c == -1;
++  return (r1 == (size_t)-1 || r2 == (size_t)-1 || r3 == (size_t)-1
++          || r4 == (size_t)-1 || r5 == (size_t)-1 || c == -1) ? 1 : 0;
++}
+diff --git a/tests/libc/oracle/iconv_h.0.res.oracle b/tests/libc/oracle/iconv_h.0.res.oracle
+new file mode 100644
+index 00000000..5567354e
+--- /dev/null
++++ b/tests/libc/oracle/iconv_h.0.res.oracle
+@@ -0,0 +1,171 @@
++[kernel] Parsing iconv_h.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function iconv_open <- main.
++  Called from iconv_h.c:5.
++[eva] using specification for function iconv_open
++[eva:progress] Done for function iconv_open
++[eva:progress] 
++  computing for function iconv <- main.
++  Called from iconv_h.c:16.
++[eva] using specification for function iconv
++[eva:progress] iconv_h.c:16: 
++  function iconv: precondition 'valid_or_null_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv: precondition 'initialization,inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv: precondition 'valid_or_null_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv: precondition 'initialization,outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'valid_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'valid_inbytesleft' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'initialization,inbytesleft' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'valid_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'valid_outbytesleft' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'initialization,outbytesleft' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'valid_inbuf' got status valid.
++[eva:progress] iconv_h.c:16: 
++  function iconv, behavior convert: precondition 'valid_outbuf' got status valid.
++[eva:progress] Done for function iconv
++[eva:progress] iconv_h.c:17: check got status valid.
++[eva:progress] iconv_h.c:18: check got status valid.
++[eva:progress] iconv_h.c:19: check got status valid.
++[eva:progress] iconv_h.c:20: check got status valid.
++[eva:progress] iconv_h.c:22: check got status valid.
++[eva:progress] 
++  computing for function iconv <- main.
++  Called from iconv_h.c:28.
++[eva:progress] iconv_h.c:28: 
++  function iconv: precondition 'valid_or_null_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv: precondition 'initialization,inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv: precondition 'valid_or_null_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv: precondition 'initialization,outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv, behavior flush_shift: precondition 'valid_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv, behavior flush_shift: precondition 'valid_outbytesleft' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv, behavior flush_shift: precondition 'initialization,outbytesleft' got status valid.
++[eva:progress] iconv_h.c:28: 
++  function iconv, behavior flush_shift: precondition 'valid_outbuf' got status valid.
++[eva:progress] Done for function iconv
++[eva:progress] iconv_h.c:29: check got status valid.
++[eva:progress] iconv_h.c:30: check got status valid.
++[eva:progress] 
++  computing for function iconv <- main.
++  Called from iconv_h.c:36.
++[eva:progress] iconv_h.c:36: 
++  function iconv: precondition 'valid_or_null_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv: precondition 'initialization,inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv: precondition 'valid_or_null_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv: precondition 'initialization,outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv, behavior flush_shift: precondition 'valid_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv, behavior flush_shift: precondition 'valid_outbytesleft' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv, behavior flush_shift: precondition 'initialization,outbytesleft' got status valid.
++[eva:progress] iconv_h.c:36: 
++  function iconv, behavior flush_shift: precondition 'valid_outbuf' got status valid.
++[eva:progress] Done for function iconv
++[eva:progress] iconv_h.c:37: check got status valid.
++[eva:progress] 
++  computing for function iconv <- main.
++  Called from iconv_h.c:39.
++[eva:progress] iconv_h.c:39: 
++  function iconv: precondition 'valid_or_null_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:39: 
++  function iconv: precondition 'initialization,inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:39: 
++  function iconv: precondition 'valid_or_null_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:39: 
++  function iconv: precondition 'initialization,outbuf_ptr' got status valid.
++[eva:progress] Done for function iconv
++[eva:progress] 
++  computing for function iconv <- main.
++  Called from iconv_h.c:46.
++[eva:progress] iconv_h.c:46: 
++  function iconv: precondition 'valid_or_null_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv: precondition 'initialization,inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv: precondition 'valid_or_null_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv: precondition 'initialization,outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'valid_inbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'valid_inbytesleft' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'initialization,inbytesleft' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'valid_outbuf_ptr' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'valid_outbytesleft' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'initialization,outbytesleft' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'valid_inbuf' got status valid.
++[eva:progress] iconv_h.c:46: 
++  function iconv, behavior convert: precondition 'valid_outbuf' got status valid.
++[eva:progress] Done for function iconv
++[eva:progress] iconv_h.c:47: check got status valid.
++[eva:progress] iconv_h.c:48: check got status valid.
++[eva:progress] 
++  computing for function iconv_close <- main.
++  Called from iconv_h.c:50.
++[eva] using specification for function iconv_close
++[eva:progress] Done for function iconv_close
++[eva:progress] iconv_h.c:51: check got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  errno ∈ [--..--]
++  cd ∈ [--..--]
++  src[0] ∈ {97} or UNINITIALIZED
++     [1] ∈ {98} or UNINITIALIZED
++     [2] ∈ {99} or UNINITIALIZED
++     [3] ∈ {0} or UNINITIALIZED
++  dst[0..7] ∈ [--..--] or UNINITIALIZED
++  in ∈ {{ &src{[0], [1], [2], [3]} }} or UNINITIALIZED
++  out ∈ {{ &dst + [0..8] }} or UNINITIALIZED
++  inleft ∈ {0; 1; 2; 3} or UNINITIALIZED
++  outleft ∈ [0..8] or UNINITIALIZED
++  r1 ∈ [--..--] or UNINITIALIZED
++  written ∈ [0..8] or UNINITIALIZED
++  dst2[0..7] ∈ [--..--] or UNINITIALIZED
++  out2 ∈ {{ &dst2 + [0..8] }} or UNINITIALIZED
++  outleft2 ∈ [0..8] or UNINITIALIZED
++  r2 ∈ [--..--] or UNINITIALIZED
++  null_in ∈ {0} or UNINITIALIZED
++  dst3[0..7] ∈ [--..--] or UNINITIALIZED
++  out3 ∈ {{ &dst3 + [0..8] }} or UNINITIALIZED
++  outleft3 ∈ [0..8] or UNINITIALIZED
++  r3 ∈ [--..--] or UNINITIALIZED
++  r4 ∈ [--..--] or UNINITIALIZED
++  in5 ∈ {{ &src[3] }} or UNINITIALIZED
++  inleft5 ∈ {0} or UNINITIALIZED
++  dst5[0..3] ∈ [--..--] or UNINITIALIZED
++  out5 ∈ {{ &dst5{[0], [1], [2], [3], [4]} }} or UNINITIALIZED
++  outleft5 ∈ {0; 1; 2; 3; 4} or UNINITIALIZED
++  r5 ∈ [--..--] or UNINITIALIZED
++  c ∈ {-1; 0} or UNINITIALIZED
++  __retres ∈ {0; 1}
+-- 
+2.47.3
+

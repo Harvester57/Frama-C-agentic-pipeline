@@ -1,0 +1,1643 @@
+From 80d7ef2510c7b659179981e81f11cb395b344af8 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Wed, 2 Dec 2026 23:50:30 +0000
+Subject: [PATCH] [libc] aligned_alloc: fix __STDC_VERSION__ macro typos and
+ C11/C17 split
+
+In share/libc/stdlib.h, the aligned_alloc contract guarded its C11
+preconditions with #if __STDC_VERSION__ == 201112L, but misspelled the
+macro in four subsequent directives inside the ACSL comment as
+__STDC__VERSION (doubled underscore before VERSION, missing trailing __)
+and __STDC_VERSION (missing trailing __). Because undefined identifiers
+evaluate to 0 in #if directives, the C17-only clauses (including
+behavior no_allocation_invalid_align) remained active under default
+-std=c11, contradicting requires valid_alignment:
+is_valid_alignment(alignment) and making no_allocation_invalid_align
+vacuously doomed under WP.
+
+Move the #if __STDC_VERSION__ == 201112L / #else / #endif split outside
+the ACSL comment so C11 gets the two-behavior contract (allocation and
+no_allocation) with C11 preconditions and C17+ gets the three-behavior
+contract (allocation, no_allocation, and no_allocation_invalid_align),
+while keeping stdlib.h line numbers accurate (avoiding logic_preprocess
+#line drift when skipping an 8-line #if block inside an ACSL comment).
+
+New test: tests/libc/aligned_alloc.c (C11 and C17 under WP smoke tests
+and Eva). Updated affected downstream oracles (including the C11
+aligned_alloc contract in plugins/e-acsl/tests/memory/oracle/memalign
+and stdlib.h line-number shifts below aligned_alloc).
+---
+ .../tests/builtin/oracle/gen_strcat.0.c       |  2 +-
+ .../tests/builtin/oracle/gen_strcmp.0.c       |  4 +-
+ .../tests/builtin/oracle/gen_strcpy.0.c       |  2 +-
+ .../tests/builtin/oracle/gen_strlen.0.c       |  4 +-
+ .../tests/builtin/oracle/strcat.0.res.oracle  |  6 +-
+ .../tests/builtin/oracle/strcmp.0.res.oracle  | 12 +--
+ .../tests/builtin/oracle/strcpy.0.res.oracle  |  6 +-
+ .../tests/builtin/oracle/strlen.0.res.oracle  | 12 +--
+ .../oracle/gen_parallel_threads.0.c           |  2 +-
+ .../concurrency/oracle/gen_threads_debug.0.c  |  2 +-
+ .../oracle/parallel_threads.0.res.oracle      |  6 +-
+ .../oracle/threads_debug.0.res.oracle         |  6 +-
+ .../tests/format/oracle/fprintf.0.res.oracle  |  6 +-
+ .../tests/format/oracle/gen_fprintf.0.c       |  2 +-
+ .../e-acsl/tests/format/oracle/gen_printf.0.c |  4 +-
+ .../tests/format/oracle/printf.0.res.oracle   | 12 +--
+ .../tests/memory/oracle/gen_hidden_malloc.0.c | 34 ++++----
+ .../tests/memory/oracle/gen_memalign.0.c      | 85 ++++---------------
+ .../memory/oracle/hidden_malloc.0.res.oracle  | 44 +++++-----
+ .../tests/memory/oracle/memalign.0.res.oracle | 64 +++++++-------
+ .../tests/temporal/oracle/gen_t_fun_lib.0.c   | 34 ++++----
+ .../temporal/oracle/t_fun_lib.0.res.oracle    | 42 ++++-----
+ .../temporal/oracle/t_getenv.0.res.oracle     |  6 +-
+ .../builtins/oracle/linked_list.0.res.oracle  |  8 +-
+ .../builtins/oracle/linked_list.1.res.oracle  |  8 +-
+ .../builtins/oracle/linked_list.2.res.oracle  |  6 +-
+ .../terminates_call_options.0.res.oracle      |  2 +-
+ .../terminates_call_options.1.res.oracle      |  2 +-
+ .../terminates_call_options.0.res.oracle      |  2 +-
+ .../terminates_call_options.1.res.oracle      |  2 +-
+ share/libc/stdlib.h                           | 34 +++++---
+ tests/libc/aligned_alloc.c                    | 27 ++++++
+ tests/libc/oracle/aligned_alloc.0.res.oracle  | 26 ++++++
+ tests/libc/oracle/aligned_alloc.1.res.oracle  | 28 ++++++
+ tests/libc/oracle/aligned_alloc.2.res.oracle  | 41 +++++++++
+ tests/libc/oracle/aligned_alloc.3.res.oracle  | 31 +++++++
+ 36 files changed, 359 insertions(+), 255 deletions(-)
+ create mode 100644 tests/libc/aligned_alloc.c
+ create mode 100644 tests/libc/oracle/aligned_alloc.0.res.oracle
+ create mode 100644 tests/libc/oracle/aligned_alloc.1.res.oracle
+ create mode 100644 tests/libc/oracle/aligned_alloc.2.res.oracle
+ create mode 100644 tests/libc/oracle/aligned_alloc.3.res.oracle
+
+diff --git a/plugins/e-acsl/tests/builtin/oracle/gen_strcat.0.c b/plugins/e-acsl/tests/builtin/oracle/gen_strcat.0.c
+index f2b99d76..5108fbfa 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/gen_strcat.0.c
++++ b/plugins/e-acsl/tests/builtin/oracle/gen_strcat.0.c
+@@ -907,7 +907,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+diff --git a/plugins/e-acsl/tests/builtin/oracle/gen_strcmp.0.c b/plugins/e-acsl/tests/builtin/oracle/gen_strcmp.0.c
+index 95bf6381..ccf464d1 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/gen_strcmp.0.c
++++ b/plugins/e-acsl/tests/builtin/oracle/gen_strcmp.0.c
+@@ -360,7 +360,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+@@ -383,7 +383,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "abort";
+-    __gen_e_acsl_assert_data.line = 728;
++    __gen_e_acsl_assert_data.line = 740;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+diff --git a/plugins/e-acsl/tests/builtin/oracle/gen_strcpy.0.c b/plugins/e-acsl/tests/builtin/oracle/gen_strcpy.0.c
+index 6ce906e8..404d94c7 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/gen_strcpy.0.c
++++ b/plugins/e-acsl/tests/builtin/oracle/gen_strcpy.0.c
+@@ -797,7 +797,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+diff --git a/plugins/e-acsl/tests/builtin/oracle/gen_strlen.0.c b/plugins/e-acsl/tests/builtin/oracle/gen_strlen.0.c
+index ce3853cd..22eb44e2 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/gen_strlen.0.c
++++ b/plugins/e-acsl/tests/builtin/oracle/gen_strlen.0.c
+@@ -348,7 +348,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+@@ -371,7 +371,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "abort";
+-    __gen_e_acsl_assert_data.line = 728;
++    __gen_e_acsl_assert_data.line = 740;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+diff --git a/plugins/e-acsl/tests/builtin/oracle/strcat.0.res.oracle b/plugins/e-acsl/tests/builtin/oracle/strcat.0.res.oracle
+index 02311b30..7b29a729 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/strcat.0.res.oracle
++++ b/plugins/e-acsl/tests/builtin/oracle/strcat.0.res.oracle
+@@ -15,12 +15,12 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/sys/wait.h:71: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/builtin/oracle/strcmp.0.res.oracle b/plugins/e-acsl/tests/builtin/oracle/strcmp.0.res.oracle
+index 24d92944..b4c23aad 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/strcmp.0.res.oracle
++++ b/plugins/e-acsl/tests/builtin/oracle/strcmp.0.res.oracle
+@@ -17,21 +17,21 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/sys/wait.h:71: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:724: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:736: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:724: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:736: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:727: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:739: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/builtin/oracle/strcpy.0.res.oracle b/plugins/e-acsl/tests/builtin/oracle/strcpy.0.res.oracle
+index e8d6b989..4287455e 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/strcpy.0.res.oracle
++++ b/plugins/e-acsl/tests/builtin/oracle/strcpy.0.res.oracle
+@@ -15,12 +15,12 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/sys/wait.h:71: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/builtin/oracle/strlen.0.res.oracle b/plugins/e-acsl/tests/builtin/oracle/strlen.0.res.oracle
+index 0499844f..c5849afb 100644
+--- a/plugins/e-acsl/tests/builtin/oracle/strlen.0.res.oracle
++++ b/plugins/e-acsl/tests/builtin/oracle/strlen.0.res.oracle
+@@ -15,21 +15,21 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/sys/wait.h:71: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:724: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:736: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:724: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:736: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:727: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:739: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/concurrency/oracle/gen_parallel_threads.0.c b/plugins/e-acsl/tests/concurrency/oracle/gen_parallel_threads.0.c
+index f67b2cd4..92ecabd5 100644
+--- a/plugins/e-acsl/tests/concurrency/oracle/gen_parallel_threads.0.c
++++ b/plugins/e-acsl/tests/concurrency/oracle/gen_parallel_threads.0.c
+@@ -966,7 +966,7 @@ int __gen_e_acsl_usleep(useconds_t usec)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     __e_acsl_delete_block((void *)(& status));
+diff --git a/plugins/e-acsl/tests/concurrency/oracle/gen_threads_debug.0.c b/plugins/e-acsl/tests/concurrency/oracle/gen_threads_debug.0.c
+index 1e47d87a..9acbccd6 100644
+--- a/plugins/e-acsl/tests/concurrency/oracle/gen_threads_debug.0.c
++++ b/plugins/e-acsl/tests/concurrency/oracle/gen_threads_debug.0.c
+@@ -593,7 +593,7 @@ int __gen_e_acsl_usleep(useconds_t usec)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     __e_acsl_delete_block((void *)(& status));
+diff --git a/plugins/e-acsl/tests/concurrency/oracle/parallel_threads.0.res.oracle b/plugins/e-acsl/tests/concurrency/oracle/parallel_threads.0.res.oracle
+index 71162489..351cb79c 100644
+--- a/plugins/e-acsl/tests/concurrency/oracle/parallel_threads.0.res.oracle
++++ b/plugins/e-acsl/tests/concurrency/oracle/parallel_threads.0.res.oracle
+@@ -22,12 +22,12 @@
+   cannot create the pointer alignment guard of arg because void is an incomplete type
+ [e-acsl] FRAMAC_SHARE/libc/unistd.h:1295: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/concurrency/oracle/threads_debug.0.res.oracle b/plugins/e-acsl/tests/concurrency/oracle/threads_debug.0.res.oracle
+index 71162489..351cb79c 100644
+--- a/plugins/e-acsl/tests/concurrency/oracle/threads_debug.0.res.oracle
++++ b/plugins/e-acsl/tests/concurrency/oracle/threads_debug.0.res.oracle
+@@ -22,12 +22,12 @@
+   cannot create the pointer alignment guard of arg because void is an incomplete type
+ [e-acsl] FRAMAC_SHARE/libc/unistd.h:1295: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/format/oracle/fprintf.0.res.oracle b/plugins/e-acsl/tests/format/oracle/fprintf.0.res.oracle
+index 833e12e6..690b51a3 100644
+--- a/plugins/e-acsl/tests/format/oracle/fprintf.0.res.oracle
++++ b/plugins/e-acsl/tests/format/oracle/fprintf.0.res.oracle
+@@ -5,12 +5,12 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/sys/wait.h:71: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/format/oracle/gen_fprintf.0.c b/plugins/e-acsl/tests/format/oracle/gen_fprintf.0.c
+index edf9561b..40d2f460 100644
+--- a/plugins/e-acsl/tests/format/oracle/gen_fprintf.0.c
++++ b/plugins/e-acsl/tests/format/oracle/gen_fprintf.0.c
+@@ -641,7 +641,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+diff --git a/plugins/e-acsl/tests/format/oracle/gen_printf.0.c b/plugins/e-acsl/tests/format/oracle/gen_printf.0.c
+index 719df629..050790fd 100644
+--- a/plugins/e-acsl/tests/format/oracle/gen_printf.0.c
++++ b/plugins/e-acsl/tests/format/oracle/gen_printf.0.c
+@@ -1093,7 +1093,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "exit";
+-    __gen_e_acsl_assert_data.line = 742;
++    __gen_e_acsl_assert_data.line = 754;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+@@ -1116,7 +1116,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+     __gen_e_acsl_assert_data.pred_txt = "\\false";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "abort";
+-    __gen_e_acsl_assert_data.line = 728;
++    __gen_e_acsl_assert_data.line = 740;
+     __gen_e_acsl_assert_data.name = "never_terminates";
+     __e_acsl_assert(0,& __gen_e_acsl_assert_data);
+     return;
+diff --git a/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle b/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle
+index 833a333e..ad6bcb71 100644
+--- a/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle
++++ b/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle
+@@ -82,21 +82,21 @@
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/sys/wait.h:71: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:738: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:750: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:741: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:753: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:724: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:736: Warning: 
+   E-ACSL construct `terminates clause' is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:724: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:736: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:727: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:739: Warning: 
+   E-ACSL construct `abnormal termination case in behavior'
+   is not yet supported.
+   Ignoring annotation.
+diff --git a/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c b/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c
+index 7db4febc..e68df948 100644
+--- a/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c
++++ b/plugins/e-acsl/tests/memory/oracle/gen_hidden_malloc.0.c
+@@ -188,7 +188,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data.fct = "realpath";
+-      __gen_e_acsl_assert_data.line = 1130;
++      __gen_e_acsl_assert_data.line = 1142;
+       __gen_e_acsl_assert_data.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+@@ -209,7 +209,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_2.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_2.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_2.fct = "realpath";
+-      __gen_e_acsl_assert_data_2.line = 1127;
++      __gen_e_acsl_assert_data_2.line = 1139;
+       __gen_e_acsl_assert_data_2.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_2,& __gen_e_acsl_assert_data_2);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
+@@ -230,7 +230,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_3.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_3.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_3.fct = "realpath";
+-      __gen_e_acsl_assert_data_3.line = 1126;
++      __gen_e_acsl_assert_data_3.line = 1138;
+       __gen_e_acsl_assert_data_3.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_3,& __gen_e_acsl_assert_data_3);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+@@ -254,7 +254,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_8.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_8.fct = "realpath";
+-      __gen_e_acsl_assert_data_8.line = 1092;
++      __gen_e_acsl_assert_data_8.line = 1104;
+       __gen_e_acsl_assert_data_8.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_6,& __gen_e_acsl_assert_data_8);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
+@@ -282,7 +282,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_9.pred_txt = "\\aligned(resolved_name,1)";
+         __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_9.fct = "realpath";
+-        __gen_e_acsl_assert_data_9.line = 1092;
++        __gen_e_acsl_assert_data_9.line = 1104;
+         __gen_e_acsl_assert_data_9.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_7,& __gen_e_acsl_assert_data_9);
+         __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
+@@ -317,7 +317,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+     __gen_e_acsl_assert_data_7.pred_txt = "resolved_name == \\null || \\valid(resolved_name + (0 .. 4096 - 1))";
+     __gen_e_acsl_assert_data_7.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data_7.fct = "realpath";
+-    __gen_e_acsl_assert_data_7.line = 1092;
++    __gen_e_acsl_assert_data_7.line = 1104;
+     __gen_e_acsl_assert_data_7.name = "resolved_name_null_or_allocated";
+     __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_7);
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
+@@ -336,7 +336,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_10.pred_txt = "\\aligned(file_name,1)";
+       __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_10.fct = "realpath";
+-      __gen_e_acsl_assert_data_10.line = 1100;
++      __gen_e_acsl_assert_data_10.line = 1112;
+       __gen_e_acsl_assert_data_10.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_8,& __gen_e_acsl_assert_data_10);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
+@@ -368,7 +368,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_16.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_16.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_16.fct = "realpath";
+-        __gen_e_acsl_assert_data_16.line = 1102;
++        __gen_e_acsl_assert_data_16.line = 1114;
+         __gen_e_acsl_assert_data_16.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_13,
+                         & __gen_e_acsl_assert_data_16);
+@@ -385,7 +385,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_17.pred_txt = "__fc_errno == 22";
+       __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_17.fct = "realpath";
+-      __gen_e_acsl_assert_data_17.line = 1103;
++      __gen_e_acsl_assert_data_17.line = 1115;
+       __gen_e_acsl_assert_data_17.name = "null_file_name/errno_set";
+       __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_17);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
+@@ -394,7 +394,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_15.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_15.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_15.fct = "realpath";
+-      __gen_e_acsl_assert_data_15.line = 1102;
++      __gen_e_acsl_assert_data_15.line = 1114;
+       __gen_e_acsl_assert_data_15.name = "null_file_name/null_result";
+       __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_15);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_15);
+@@ -420,7 +420,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_20.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_20.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_20.fct = "realpath";
+-        __gen_e_acsl_assert_data_20.line = 1117;
++        __gen_e_acsl_assert_data_20.line = 1129;
+         __gen_e_acsl_assert_data_20.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_14,
+                         & __gen_e_acsl_assert_data_20);
+@@ -437,7 +437,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_21.pred_txt = "__fc_errno == 12";
+       __gen_e_acsl_assert_data_21.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_21.fct = "realpath";
+-      __gen_e_acsl_assert_data_21.line = 1118;
++      __gen_e_acsl_assert_data_21.line = 1130;
+       __gen_e_acsl_assert_data_21.name = "not_enough_memory/errno_set";
+       __e_acsl_assert(errno == 12,& __gen_e_acsl_assert_data_21);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_21);
+@@ -446,7 +446,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_19.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_19.fct = "realpath";
+-      __gen_e_acsl_assert_data_19.line = 1117;
++      __gen_e_acsl_assert_data_19.line = 1129;
+       __gen_e_acsl_assert_data_19.name = "not_enough_memory/null_result";
+       __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_19);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
+@@ -472,7 +472,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_24.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_24.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_24.fct = "realpath";
+-        __gen_e_acsl_assert_data_24.line = 1130;
++        __gen_e_acsl_assert_data_24.line = 1142;
+         __gen_e_acsl_assert_data_24.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_15,
+                         & __gen_e_acsl_assert_data_24);
+@@ -488,7 +488,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_23.pred_txt = "\\result == \\old(resolved_name)";
+       __gen_e_acsl_assert_data_23.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_23.fct = "realpath";
+-      __gen_e_acsl_assert_data_23.line = 1130;
++      __gen_e_acsl_assert_data_23.line = 1142;
+       __gen_e_acsl_assert_data_23.name = "resolved_name_buffer/resolved_result";
+       __e_acsl_assert(__retres == __gen_e_acsl_at,
+                       & __gen_e_acsl_assert_data_23);
+@@ -515,7 +515,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_26.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_26.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_26.fct = "realpath";
+-        __gen_e_acsl_assert_data_26.line = 1136;
++        __gen_e_acsl_assert_data_26.line = 1148;
+         __gen_e_acsl_assert_data_26.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_16,
+                         & __gen_e_acsl_assert_data_26);
+@@ -528,7 +528,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_25.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_25.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_25.fct = "realpath";
+-      __gen_e_acsl_assert_data_25.line = 1136;
++      __gen_e_acsl_assert_data_25.line = 1148;
+       __gen_e_acsl_assert_data_25.name = "filesystem_error/null_result";
+       __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_25);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_25);
+diff --git a/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c b/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c
+index 97cb7695..8930098d 100644
+--- a/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c
++++ b/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c
+@@ -22,7 +22,6 @@ int __gen_e_acsl_is_valid_alignment(unsigned long n);
+     
+     behavior allocation:
+       assumes can_allocate: is_allocable(size);
+-      assumes valid_alignment: is_valid_alignment(alignment);
+       ensures allocation: \fresh{Old, Here}(\result,\old(size));
+       ensures alignment: \aligned(\result,\old(alignment));
+       ensures errno_same: __fc_errno == \old(__fc_errno);
+@@ -32,23 +31,14 @@ int __gen_e_acsl_is_valid_alignment(unsigned long n);
+     
+     behavior no_allocation:
+       assumes cannot_allocate: !is_allocable(size);
+-      assumes valid_alignment: is_valid_alignment(alignment);
+       ensures null_result: \result == \null;
+       ensures errno_set: __fc_errno == 12;
+       assigns \result;
+       assigns \result \from \nothing;
+       allocates \nothing;
+     
+-    behavior no_allocation_invalid_align:
+-      assumes cannot_allocate: !is_valid_alignment(alignment);
+-      ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno == 22;
+-      assigns \result;
+-      assigns \result \from \nothing;
+-      allocates \nothing;
+-    
+-    complete behaviors no_allocation_invalid_align, no_allocation, allocation;
+-    disjoint behaviors no_allocation_invalid_align, no_allocation, allocation;
++    complete behaviors no_allocation, allocation;
++    disjoint behaviors no_allocation, allocation;
+  */
+ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size);
+ 
+@@ -647,7 +637,7 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_2.pred_txt = "\\aligned(memptr,8)";
+       __gen_e_acsl_assert_data_2.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_2.fct = "posix_memalign";
+-      __gen_e_acsl_assert_data_2.line = 1005;
++      __gen_e_acsl_assert_data_2.line = 1017;
+       __gen_e_acsl_assert_data_2.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data_2);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
+@@ -666,7 +656,7 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+     __gen_e_acsl_assert_data.pred_txt = "\\valid(memptr)";
+     __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data.fct = "posix_memalign";
+-    __gen_e_acsl_assert_data.line = 1005;
++    __gen_e_acsl_assert_data.line = 1017;
+     __gen_e_acsl_assert_data.name = "valid_memptr";
+     __e_acsl_assert(__gen_e_acsl_valid,& __gen_e_acsl_assert_data);
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+@@ -690,7 +680,7 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_3.pred_txt = "\\result == 22";
+       __gen_e_acsl_assert_data_3.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_3.fct = "posix_memalign";
+-      __gen_e_acsl_assert_data_3.line = 1013;
++      __gen_e_acsl_assert_data_3.line = 1025;
+       __gen_e_acsl_assert_data_3.name = "invalid_alignment/result_einval";
+       __e_acsl_assert(__retres == 22,& __gen_e_acsl_assert_data_3);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+@@ -707,7 +697,7 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_5.pred_txt = "\\result == 0";
+       __gen_e_acsl_assert_data_5.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_5.fct = "posix_memalign";
+-      __gen_e_acsl_assert_data_5.line = 1021;
++      __gen_e_acsl_assert_data_5.line = 1033;
+       __gen_e_acsl_assert_data_5.name = "allocation/result_zero";
+       __e_acsl_assert(__retres == 0,& __gen_e_acsl_assert_data_5);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_5);
+@@ -731,7 +721,7 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_6.pred_txt = "\\result < 0 || \\result > 0";
+       __gen_e_acsl_assert_data_6.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_6.fct = "posix_memalign";
+-      __gen_e_acsl_assert_data_6.line = 1027;
++      __gen_e_acsl_assert_data_6.line = 1039;
+       __gen_e_acsl_assert_data_6.name = "no_allocation/result_non_zero";
+       __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_6);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_6);
+@@ -754,7 +744,6 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+     
+     behavior allocation:
+       assumes can_allocate: is_allocable(size);
+-      assumes valid_alignment: is_valid_alignment(alignment);
+       ensures allocation: \fresh{Old, Here}(\result,\old(size));
+       ensures alignment: \aligned(\result,\old(alignment));
+       ensures errno_same: __fc_errno == \old(__fc_errno);
+@@ -764,23 +753,14 @@ int __gen_e_acsl_posix_memalign(void **memptr, size_t alignment, size_t size)
+     
+     behavior no_allocation:
+       assumes cannot_allocate: !is_allocable(size);
+-      assumes valid_alignment: is_valid_alignment(alignment);
+       ensures null_result: \result == \null;
+       ensures errno_set: __fc_errno == 12;
+       assigns \result;
+       assigns \result \from \nothing;
+       allocates \nothing;
+     
+-    behavior no_allocation_invalid_align:
+-      assumes cannot_allocate: !is_valid_alignment(alignment);
+-      ensures null_result: \result == \null;
+-      ensures errno_set: __fc_errno == 22;
+-      assigns \result;
+-      assigns \result \from \nothing;
+-      allocates \nothing;
+-    
+-    complete behaviors no_allocation_invalid_align, no_allocation, allocation;
+-    disjoint behaviors no_allocation_invalid_align, no_allocation, allocation;
++    complete behaviors no_allocation, allocation;
++    disjoint behaviors no_allocation, allocation;
+  */
+ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+ {
+@@ -792,7 +772,6 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+   __e_acsl_store_block((void *)(& __retres),8UL);
+   {
+     int __gen_e_acsl_is_valid_alignment_2;
+-    int __gen_e_acsl_is_valid_alignment_4;
+     __e_acsl_store_block((void *)(& size),8UL);
+     __e_acsl_store_block((void *)(& alignment),8UL);
+     __gen_e_acsl_at = errno;
+@@ -806,14 +785,14 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+       __gen_e_acsl_assert_data.pred_txt = "\\old(alignment) != 0";
+       __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data.line = 556;
++      __gen_e_acsl_assert_data.line = 549;
+       __gen_e_acsl_assert_data.name = "division by zero";
+       __e_acsl_assert(alignment != 0UL,& __gen_e_acsl_assert_data);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+     }
+     __gen_e_acsl_at_2 = alignment;
+     __gen_e_acsl_at_3 = alignment;
+-    __gen_e_acsl_contract = __e_acsl_contract_init(3UL);
++    __gen_e_acsl_contract = __e_acsl_contract_init(2UL);
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
+       {.values = (void *)0};
+     __gen_e_acsl_is_valid_alignment_2 = __gen_e_acsl_is_valid_alignment
+@@ -864,10 +843,6 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+     __gen_e_acsl_assert_data_3.name = "alignment_modulo";
+     __e_acsl_assert(size % alignment == 0UL,& __gen_e_acsl_assert_data_3);
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+-    __gen_e_acsl_is_valid_alignment_4 = __gen_e_acsl_is_valid_alignment
+-    (alignment);
+-    __e_acsl_contract_set_behavior_assumes(__gen_e_acsl_contract,2UL,
+-                                           ! __gen_e_acsl_is_valid_alignment_4);
+   }
+   __retres = aligned_alloc(alignment,size);
+   {
+@@ -897,7 +872,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_7.pred_txt = "__fc_errno == \\old(__fc_errno)";
+       __gen_e_acsl_assert_data_7.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_7.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_7.line = 557;
++      __gen_e_acsl_assert_data_7.line = 550;
+       __gen_e_acsl_assert_data_7.name = "allocation/errno_same";
+       __e_acsl_assert(errno == __gen_e_acsl_at,& __gen_e_acsl_assert_data_7);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
+@@ -906,7 +881,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_6.pred_txt = "\\aligned(\\result,\\old(alignment))";
+       __gen_e_acsl_assert_data_6.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_6.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_6.line = 556;
++      __gen_e_acsl_assert_data_6.line = 549;
+       __gen_e_acsl_assert_data_6.name = "allocation/alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data_6);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_6);
+@@ -927,7 +902,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_9.pred_txt = "__fc_errno == 12";
+       __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_9.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_9.line = 566;
++      __gen_e_acsl_assert_data_9.line = 556;
+       __gen_e_acsl_assert_data_9.name = "no_allocation/errno_set";
+       __e_acsl_assert(errno == 12,& __gen_e_acsl_assert_data_9);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
+@@ -936,41 +911,11 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_8.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_8.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_8.line = 565;
++      __gen_e_acsl_assert_data_8.line = 555;
+       __gen_e_acsl_assert_data_8.name = "no_allocation/null_result";
+       __e_acsl_assert(__retres == (void *)0,& __gen_e_acsl_assert_data_8);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
+     }
+-    __gen_e_acsl_assumes_value = __e_acsl_contract_get_behavior_assumes
+-    ((__e_acsl_contract_t const *)__gen_e_acsl_contract,2UL);
+-    if (__gen_e_acsl_assumes_value) {
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_10 =
+-        {.values = (void *)0};
+-      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_10,"\\result",
+-                                   __retres);
+-      __e_acsl_assert_data_t __gen_e_acsl_assert_data_11 =
+-        {.values = (void *)0};
+-      __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_11,
+-                                   "__fc_errno",0,errno);
+-      __gen_e_acsl_assert_data_11.blocking = 1;
+-      __gen_e_acsl_assert_data_11.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_11.pred_txt = "__fc_errno == 22";
+-      __gen_e_acsl_assert_data_11.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_11.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_11.line = 573;
+-      __gen_e_acsl_assert_data_11.name = "no_allocation_invalid_align/errno_set";
+-      __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_11);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_11);
+-      __gen_e_acsl_assert_data_10.blocking = 1;
+-      __gen_e_acsl_assert_data_10.kind = "Postcondition";
+-      __gen_e_acsl_assert_data_10.pred_txt = "\\result == \\null";
+-      __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
+-      __gen_e_acsl_assert_data_10.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_10.line = 572;
+-      __gen_e_acsl_assert_data_10.name = "no_allocation_invalid_align/null_result";
+-      __e_acsl_assert(__retres == (void *)0,& __gen_e_acsl_assert_data_10);
+-      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
+-    }
+     __e_acsl_contract_clean(__gen_e_acsl_contract);
+     __e_acsl_delete_block((void *)(& size));
+     __e_acsl_delete_block((void *)(& alignment));
+diff --git a/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle b/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle
+index bc92dfc0..98095f61 100644
+--- a/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle
++++ b/plugins/e-acsl/tests/memory/oracle/hidden_malloc.0.res.oracle
+@@ -2,11 +2,11 @@
+ [e-acsl] Warning: annotating undefined function `realpath':
+   the generated program may miss memory instrumentation
+   if there are memory-related annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `set union' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1090: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1102: Warning: 
+   no assigns clause generated for function valid_read_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+@@ -28,50 +28,50 @@
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   Some assumes clauses could not be translated.
+   Ignoring complete and disjoint behaviors annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1110: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1122: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1126: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
+   no assigns clause generated for function valid_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:279: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1150: Warning: 
+   E-ACSL construct
+   `logic functions or predicates with no definition nor reads clause'
+   is not yet supported.
+   Ignoring annotation.
+ [e-acsl] translation done in project "e-acsl".
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1112: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:assigns:missing-result] FRAMAC_SHARE/libc/stdlib.h:1140: Warning: 
++[eva:assigns:missing-result] FRAMAC_SHARE/libc/stdlib.h:1152: Warning: 
+   no 'assigns \result \from ...' clause specified for function realpath
+-[eva] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[eva] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   ignoring unsupported allocates clause
+-[inout] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[inout] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   failed to interpret assigns clause '*(\result + (0 .. 4096 - 1))'
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1102: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1114: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1103: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1115: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status invalid.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1117: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1129: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1118: Warning: 
+-  function __e_acsl_assert, behavior blocking: precondition got status invalid.
+ [eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1130: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status invalid.
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1142: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1136: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1148: Warning: 
+   assertion 'E_ACSL,pointer alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1110: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1122: Warning: 
+   function __gen_e_acsl_realpath, behavior allocate_resolved_name: postcondition 'allocation' got status unknown.
+diff --git a/plugins/e-acsl/tests/memory/oracle/memalign.0.res.oracle b/plugins/e-acsl/tests/memory/oracle/memalign.0.res.oracle
+index 129d6ee9..44d95c67 100644
+--- a/plugins/e-acsl/tests/memory/oracle/memalign.0.res.oracle
++++ b/plugins/e-acsl/tests/memory/oracle/memalign.0.res.oracle
+@@ -5,80 +5,74 @@
+ [e-acsl] Warning: annotating undefined function `posix_memalign':
+   the generated program may miss memory instrumentation
+   if there are memory-related annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1006: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1018: Warning: 
+   cannot create the pointer alignment guard of *\old(memptr) because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1020: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1032: Warning: 
+   cannot create the pointer alignment guard of *\old(memptr) because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:544: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:543: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:542: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:541: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:554: Warning: 
+-  cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:555: Warning: 
+-  cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:556: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:547: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:564: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:548: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:565: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:549: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:571: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:554: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:572: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:555: Warning: 
+   cannot create the pointer alignment guard of \result because void is an incomplete type
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:537: Warning: 
+-  E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1004: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:538: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/stdlib.h:1016: Warning: 
++  E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1028: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1024: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1036: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1004: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1016: Warning: 
+   Some assumes clauses could not be translated.
+   Ignoring complete and disjoint behaviors annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1004: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1016: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1004: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1016: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1020: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1032: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1004: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1016: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:549: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:545: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:559: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:552: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:537: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:538: Warning: 
+   Some assumes clauses could not be translated.
+   Ignoring complete and disjoint behaviors annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:537: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:538: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:555: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:548: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:537: Warning: 
+-  E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:537: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:538: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] translation done in project "e-acsl".
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1005: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1017: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva] FRAMAC_SHARE/libc/stdlib.h:1004: Warning: 
++[eva] FRAMAC_SHARE/libc/stdlib.h:1016: Warning: 
+   ignoring unsupported allocates clause
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1013: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1025: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status invalid.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1027: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1039: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status invalid.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1020: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1032: Warning: 
+   function __gen_e_acsl_posix_memalign, behavior allocation: postcondition 'allocation' got status unknown.
+ [eva:alarm] memalign.c:17: Warning: 
+   accessing uninitialized left-value. assert \initialized(memptr);
+diff --git a/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c b/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c
+index f7e83c55..5aab7193 100644
+--- a/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c
++++ b/plugins/e-acsl/tests/temporal/oracle/gen_t_fun_lib.0.c
+@@ -190,7 +190,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data.fct = "realpath";
+-      __gen_e_acsl_assert_data.line = 1130;
++      __gen_e_acsl_assert_data.line = 1142;
+       __gen_e_acsl_assert_data.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+@@ -211,7 +211,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_2.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_2.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_2.fct = "realpath";
+-      __gen_e_acsl_assert_data_2.line = 1127;
++      __gen_e_acsl_assert_data_2.line = 1139;
+       __gen_e_acsl_assert_data_2.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_2,& __gen_e_acsl_assert_data_2);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
+@@ -232,7 +232,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_3.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_3.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_3.fct = "realpath";
+-      __gen_e_acsl_assert_data_3.line = 1126;
++      __gen_e_acsl_assert_data_3.line = 1138;
+       __gen_e_acsl_assert_data_3.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_3,& __gen_e_acsl_assert_data_3);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+@@ -256,7 +256,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_8.pred_txt = "\\aligned(resolved_name,1)";
+       __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_8.fct = "realpath";
+-      __gen_e_acsl_assert_data_8.line = 1092;
++      __gen_e_acsl_assert_data_8.line = 1104;
+       __gen_e_acsl_assert_data_8.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_6,& __gen_e_acsl_assert_data_8);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
+@@ -284,7 +284,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_9.pred_txt = "\\aligned(resolved_name,1)";
+         __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_9.fct = "realpath";
+-        __gen_e_acsl_assert_data_9.line = 1092;
++        __gen_e_acsl_assert_data_9.line = 1104;
+         __gen_e_acsl_assert_data_9.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_7,& __gen_e_acsl_assert_data_9);
+         __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
+@@ -319,7 +319,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+     __gen_e_acsl_assert_data_7.pred_txt = "resolved_name == \\null || \\valid(resolved_name + (0 .. 4096 - 1))";
+     __gen_e_acsl_assert_data_7.file = "FRAMAC_SHARE/libc/stdlib.h";
+     __gen_e_acsl_assert_data_7.fct = "realpath";
+-    __gen_e_acsl_assert_data_7.line = 1092;
++    __gen_e_acsl_assert_data_7.line = 1104;
+     __gen_e_acsl_assert_data_7.name = "resolved_name_null_or_allocated";
+     __e_acsl_assert(__gen_e_acsl_or,& __gen_e_acsl_assert_data_7);
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
+@@ -338,7 +338,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_10.pred_txt = "\\aligned(file_name,1)";
+       __gen_e_acsl_assert_data_10.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_10.fct = "realpath";
+-      __gen_e_acsl_assert_data_10.line = 1100;
++      __gen_e_acsl_assert_data_10.line = 1112;
+       __gen_e_acsl_assert_data_10.name = "pointer alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned_8,& __gen_e_acsl_assert_data_10);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_10);
+@@ -376,7 +376,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_16.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_16.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_16.fct = "realpath";
+-        __gen_e_acsl_assert_data_16.line = 1102;
++        __gen_e_acsl_assert_data_16.line = 1114;
+         __gen_e_acsl_assert_data_16.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_13,
+                         & __gen_e_acsl_assert_data_16);
+@@ -393,7 +393,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_17.pred_txt = "__fc_errno == 22";
+       __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_17.fct = "realpath";
+-      __gen_e_acsl_assert_data_17.line = 1103;
++      __gen_e_acsl_assert_data_17.line = 1115;
+       __gen_e_acsl_assert_data_17.name = "null_file_name/errno_set";
+       __e_acsl_assert(errno == 22,& __gen_e_acsl_assert_data_17);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
+@@ -402,7 +402,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_15.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_15.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_15.fct = "realpath";
+-      __gen_e_acsl_assert_data_15.line = 1102;
++      __gen_e_acsl_assert_data_15.line = 1114;
+       __gen_e_acsl_assert_data_15.name = "null_file_name/null_result";
+       __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_15);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_15);
+@@ -428,7 +428,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_20.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_20.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_20.fct = "realpath";
+-        __gen_e_acsl_assert_data_20.line = 1117;
++        __gen_e_acsl_assert_data_20.line = 1129;
+         __gen_e_acsl_assert_data_20.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_14,
+                         & __gen_e_acsl_assert_data_20);
+@@ -445,7 +445,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_21.pred_txt = "__fc_errno == 12";
+       __gen_e_acsl_assert_data_21.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_21.fct = "realpath";
+-      __gen_e_acsl_assert_data_21.line = 1118;
++      __gen_e_acsl_assert_data_21.line = 1130;
+       __gen_e_acsl_assert_data_21.name = "not_enough_memory/errno_set";
+       __e_acsl_assert(errno == 12,& __gen_e_acsl_assert_data_21);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_21);
+@@ -454,7 +454,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_19.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_19.fct = "realpath";
+-      __gen_e_acsl_assert_data_19.line = 1117;
++      __gen_e_acsl_assert_data_19.line = 1129;
+       __gen_e_acsl_assert_data_19.name = "not_enough_memory/null_result";
+       __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_19);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
+@@ -480,7 +480,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_24.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_24.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_24.fct = "realpath";
+-        __gen_e_acsl_assert_data_24.line = 1130;
++        __gen_e_acsl_assert_data_24.line = 1142;
+         __gen_e_acsl_assert_data_24.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_15,
+                         & __gen_e_acsl_assert_data_24);
+@@ -496,7 +496,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_23.pred_txt = "\\result == \\old(resolved_name)";
+       __gen_e_acsl_assert_data_23.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_23.fct = "realpath";
+-      __gen_e_acsl_assert_data_23.line = 1130;
++      __gen_e_acsl_assert_data_23.line = 1142;
+       __gen_e_acsl_assert_data_23.name = "resolved_name_buffer/resolved_result";
+       __e_acsl_assert(__retres == __gen_e_acsl_at,
+                       & __gen_e_acsl_assert_data_23);
+@@ -523,7 +523,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+         __gen_e_acsl_assert_data_26.pred_txt = "\\aligned(\\result,1)";
+         __gen_e_acsl_assert_data_26.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_26.fct = "realpath";
+-        __gen_e_acsl_assert_data_26.line = 1136;
++        __gen_e_acsl_assert_data_26.line = 1148;
+         __gen_e_acsl_assert_data_26.name = "pointer alignment";
+         __e_acsl_assert(__gen_e_acsl_aligned_16,
+                         & __gen_e_acsl_assert_data_26);
+@@ -536,7 +536,7 @@ char *__gen_e_acsl_realpath(char const * restrict file_name,
+       __gen_e_acsl_assert_data_25.pred_txt = "\\result == \\null";
+       __gen_e_acsl_assert_data_25.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_25.fct = "realpath";
+-      __gen_e_acsl_assert_data_25.line = 1136;
++      __gen_e_acsl_assert_data_25.line = 1148;
+       __gen_e_acsl_assert_data_25.name = "filesystem_error/null_result";
+       __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_25);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_25);
+diff --git a/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle b/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle
+index 5212fea0..4c1dcc56 100644
+--- a/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle
++++ b/plugins/e-acsl/tests/temporal/oracle/t_fun_lib.0.res.oracle
+@@ -2,11 +2,11 @@
+ [e-acsl] Warning: annotating undefined function `realpath':
+   the generated program may miss memory instrumentation
+   if there are memory-related annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `set union' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1090: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1102: Warning: 
+   no assigns clause generated for function valid_read_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+@@ -28,26 +28,26 @@
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   Some assumes clauses could not be translated.
+   Ignoring complete and disjoint behaviors annotations.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1110: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1122: Warning: 
+   E-ACSL construct `\fresh' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1126: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
+   no assigns clause generated for function valid_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:279: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:1150: Warning: 
+   E-ACSL construct
+   `logic functions or predicates with no definition nor reads clause'
+   is not yet supported.
+@@ -57,25 +57,25 @@
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+ [eva:alarm] t_fun_lib.c:17: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1130: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1142: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1127: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1139: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1126: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1138: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1092: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1104: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1092: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1104: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:1112: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+-[eva:assigns:missing-result] FRAMAC_SHARE/libc/stdlib.h:1140: Warning: 
++[eva:assigns:missing-result] FRAMAC_SHARE/libc/stdlib.h:1152: Warning: 
+   no 'assigns \result \from ...' clause specified for function realpath
+-[eva] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[eva] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   ignoring unsupported allocates clause
+-[eva:ensures-false] FRAMAC_SHARE/libc/stdlib.h:1136: Warning: 
++[eva:ensures-false] FRAMAC_SHARE/libc/stdlib.h:1148: Warning: 
+   function realpath, behavior filesystem_error: this postcondition evaluates to
+   false in this context. If it is valid, either a precondition was not verified
+   for this call, or some assigns/from clauses are incomplete (or incorrect).
+-[inout] FRAMAC_SHARE/libc/stdlib.h:1088: Warning: 
++[inout] FRAMAC_SHARE/libc/stdlib.h:1100: Warning: 
+   failed to interpret assigns clause '*(\result + (0 .. 4096 - 1))'
+diff --git a/plugins/e-acsl/tests/temporal/oracle/t_getenv.0.res.oracle b/plugins/e-acsl/tests/temporal/oracle/t_getenv.0.res.oracle
+index b842ff5c..87bbeb38 100644
+--- a/plugins/e-acsl/tests/temporal/oracle/t_getenv.0.res.oracle
++++ b/plugins/e-acsl/tests/temporal/oracle/t_getenv.0.res.oracle
+@@ -1,18 +1,18 @@
+ [e-acsl] beginning translation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:756: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:768: Warning: 
+   no assigns clause generated for function valid_read_string because pointers as arguments is not yet supported
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+-[e-acsl] FRAMAC_SHARE/libc/stdlib.h:755: Warning: 
++[e-acsl] FRAMAC_SHARE/libc/stdlib.h:767: Warning: 
+   E-ACSL construct `assigns clause' is not yet supported. Ignoring annotation.
+ [e-acsl] FRAMAC_SHARE/libc/__fc_string_axiomatic.h:282: Warning: 
+   E-ACSL construct `logic functions or predicates performing read accesses'
+   is not yet supported.
+   Ignoring annotation.
+ [e-acsl] translation done in project "e-acsl".
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:760: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:772: Warning: 
+   function __gen_e_acsl_getenv: postcondition 'null_or_valid_result' got status unknown.
+ [eva:alarm] t_getenv.c:13: Warning: 
+   function __e_acsl_assert, behavior blocking: precondition got status unknown.
+diff --git a/plugins/eva/tests/builtins/oracle/linked_list.0.res.oracle b/plugins/eva/tests/builtins/oracle/linked_list.0.res.oracle
+index 7057fd8c..0ae6f5bd 100644
+--- a/plugins/eva/tests/builtins/oracle/linked_list.0.res.oracle
++++ b/plugins/eva/tests/builtins/oracle/linked_list.0.res.oracle
+@@ -43,11 +43,11 @@
+ [eva:progress] 
+   computing for function malloc <- main.
+   Called from linked_list.c:41.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:613: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:625: Warning: 
+   function malloc, behavior allocation: postcondition 'allocation' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:614: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:626: Warning: 
+   function malloc, behavior allocation: postcondition 'alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:615: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:627: Warning: 
+   function malloc, behavior allocation: postcondition 'errno_same' got status unknown.
+ [eva:progress] Recording results for malloc
+ [eva:progress] Done for function malloc
+@@ -481,7 +481,7 @@
+ [eva:progress] 
+   computing for function malloc <- main.
+   Called from linked_list.c:41.
+-[eva:progress] FRAMAC_SHARE/libc/stdlib.h:614: 
++[eva:progress] FRAMAC_SHARE/libc/stdlib.h:626: 
+   function malloc, behavior allocation: postcondition 'alignment' got status valid.
+ [eva:progress] Recording results for malloc
+ [eva:progress] Done for function malloc
+diff --git a/plugins/eva/tests/builtins/oracle/linked_list.1.res.oracle b/plugins/eva/tests/builtins/oracle/linked_list.1.res.oracle
+index 9a75b936..21965762 100644
+--- a/plugins/eva/tests/builtins/oracle/linked_list.1.res.oracle
++++ b/plugins/eva/tests/builtins/oracle/linked_list.1.res.oracle
+@@ -43,11 +43,11 @@
+ [eva:progress] 
+   computing for function malloc <- main.
+   Called from linked_list.c:41.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:613: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:625: Warning: 
+   function malloc, behavior allocation: postcondition 'allocation' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:614: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:626: Warning: 
+   function malloc, behavior allocation: postcondition 'alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:615: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:627: Warning: 
+   function malloc, behavior allocation: postcondition 'errno_same' got status unknown.
+ [eva:progress] Recording results for malloc
+ [eva:progress] Done for function malloc
+@@ -481,7 +481,7 @@
+ [eva:progress] 
+   computing for function malloc <- main.
+   Called from linked_list.c:41.
+-[eva:progress] FRAMAC_SHARE/libc/stdlib.h:614: 
++[eva:progress] FRAMAC_SHARE/libc/stdlib.h:626: 
+   function malloc, behavior allocation: postcondition 'alignment' got status valid.
+ [eva:progress] Recording results for malloc
+ [eva:progress] Done for function malloc
+diff --git a/plugins/eva/tests/builtins/oracle/linked_list.2.res.oracle b/plugins/eva/tests/builtins/oracle/linked_list.2.res.oracle
+index 698a0da1..3de191a1 100644
+--- a/plugins/eva/tests/builtins/oracle/linked_list.2.res.oracle
++++ b/plugins/eva/tests/builtins/oracle/linked_list.2.res.oracle
+@@ -43,11 +43,11 @@
+ [eva:progress] 
+   computing for function malloc <- main.
+   Called from linked_list.c:41.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:613: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:625: Warning: 
+   function malloc, behavior allocation: postcondition 'allocation' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:614: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:626: Warning: 
+   function malloc, behavior allocation: postcondition 'alignment' got status unknown.
+-[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:615: Warning: 
++[eva:alarm] FRAMAC_SHARE/libc/stdlib.h:627: Warning: 
+   function malloc, behavior allocation: postcondition 'errno_same' got status unknown.
+ [eva:progress] Recording results for malloc
+ [eva:progress] Done for function malloc
+diff --git a/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.0.res.oracle
+index e36c2e22..7c267916 100644
+--- a/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.0.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.0.res.oracle
+@@ -1,7 +1,7 @@
+ # frama-c -wp [...]
+ [kernel] Parsing terminates_call_options.c (with preprocessing)
+ [wp] Running WP plugin...
+-[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:928: Warning: 
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:940: Warning: 
+   Neither code nor explicit exits and terminates for function div, generating
+   default clauses. See -generated-spec-* options for more info.
+ [wp] Warning: Missing RTE guards
+diff --git a/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracle b/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracle
+index 4355eed0..ebe8db4f 100644
+--- a/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracle
+@@ -4,7 +4,7 @@
+ [kernel:annot:missing-spec] terminates_call_options.c:17: Warning: 
+   Neither code nor explicit exits and terminates for function declaration,
+   generating default clauses. See -generated-spec-* options for more info.
+-[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:928: Warning: 
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:940: Warning: 
+   Neither code nor explicit exits and terminates for function div, generating
+   default clauses. See -generated-spec-* options for more info.
+ [wp] Warning: Missing RTE guards
+diff --git a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle
+index 2d78f468..cde7a32a 100644
+--- a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle
+@@ -1,7 +1,7 @@
+ # frama-c -wp [...]
+ [kernel] Parsing terminates_call_options.c (with preprocessing)
+ [wp] Running WP plugin...
+-[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:928: Warning: 
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:940: Warning: 
+   Neither code nor explicit exits and terminates for function div, generating
+   default clauses. See -generated-spec-* options for more info.
+ [wp] Warning: Missing RTE guards
+diff --git a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle
+index 068d35bd..9d4e1cb3 100644
+--- a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle
+@@ -4,7 +4,7 @@
+ [kernel:annot:missing-spec] terminates_call_options.c:17: Warning: 
+   Neither code nor explicit exits and terminates for function declaration,
+   generating default clauses. See -generated-spec-* options for more info.
+-[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:928: Warning: 
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:940: Warning: 
+   Neither code nor explicit exits and terminates for function div, generating
+   default clauses. See -generated-spec-* options for more info.
+ [wp] Warning: Missing RTE guards
+diff --git a/share/libc/stdlib.h b/share/libc/stdlib.h
+index 84ad7dea..028b7cab 100644
+--- a/share/libc/stdlib.h
++++ b/share/libc/stdlib.h
+@@ -534,22 +534,37 @@ extern long int jrand48 (unsigned short xsubi[3]);
+       is_alignment(n) && n < __FC_IMPLEM_MAX_ALIGN;
+ */
+ 
+-/*@
+ #if __STDC_VERSION__ == 201112L
++/*@
+     requires valid_alignment: is_valid_alignment(alignment);
+     requires alignment_modulo: size % alignment == 0;
+-  #endif
+     allocates \result;
+     assigns __fc_heap_status \from size, __fc_heap_status;
+     assigns \result, errno \from indirect:size, indirect:__fc_heap_status;
+     behavior allocation:
+-      #if __STDC__VERSION == 201112L
+-      assumes valid_alignment: is_valid_alignment(alignment);
+-      #endif
+       assumes can_allocate: is_allocable(size);
+-      #if __STDC__VERSION != 201112L
++      assigns __fc_heap_status \from size, __fc_heap_status;
++      assigns \result \from indirect:size, indirect:__fc_heap_status;
++      ensures allocation: \fresh(\result,size);
++      ensures alignment: \aligned(\result, alignment);
++      ensures errno_same: errno == \old(errno);
++    behavior no_allocation:
++      assumes cannot_allocate: !is_allocable(size);
++      allocates \nothing;
++      assigns \result \from \nothing;
++      ensures null_result: \result==\null;
++      ensures errno_set: errno == ENOMEM;
++    complete behaviors;
++    disjoint behaviors;
++*/
++#else
++/*@
++    allocates \result;
++    assigns __fc_heap_status \from size, __fc_heap_status;
++    assigns \result, errno \from indirect:size, indirect:__fc_heap_status;
++    behavior allocation:
++      assumes can_allocate: is_allocable(size);
+       assumes valid_alignment: is_valid_alignment(alignment);
+-      #endif
+       assigns __fc_heap_status \from size, __fc_heap_status;
+       assigns \result \from indirect:size, indirect:__fc_heap_status;
+       ensures allocation: \fresh(\result,size);
+@@ -557,24 +572,21 @@ extern long int jrand48 (unsigned short xsubi[3]);
+       ensures errno_same: errno == \old(errno);
+     behavior no_allocation:
+       assumes cannot_allocate: !is_allocable(size);
+-      #if __STDC_VERSION != 201112L
+       assumes valid_alignment: is_valid_alignment(alignment);
+-      #endif
+       allocates \nothing;
+       assigns \result \from \nothing;
+       ensures null_result: \result==\null;
+       ensures errno_set: errno == ENOMEM;
+-    #if __STDC_VERSION != 201112L
+     behavior no_allocation_invalid_align:
+       assumes cannot_allocate: !is_valid_alignment(alignment);
+       allocates \nothing;
+       assigns \result \from \nothing;
+       ensures null_result: \result==\null;
+       ensures errno_set: errno == EINVAL;
+-    #endif
+     complete behaviors;
+     disjoint behaviors;
+ */
++#endif
+ extern void* aligned_alloc (size_t alignment, size_t size);
+ 
+ /* ISO C: 7.20.3.1 */
+diff --git a/tests/libc/aligned_alloc.c b/tests/libc/aligned_alloc.c
+new file mode 100644
+index 00000000..e0e024d0
+--- /dev/null
++++ b/tests/libc/aligned_alloc.c
+@@ -0,0 +1,27 @@
++/* run.config
++   PLUGIN: @EVA_PLUGINS@ wp
++   OPT: -std=c11 -wp -wp-par 1 -wp-prover qed -wp-smoke-tests -wp-fct aligned_alloc
++   OPT: -std=c17 -wp -wp-par 1 -wp-prover qed -wp-smoke-tests -wp-fct aligned_alloc
++   OPT: -std=c11 -eva @EVA_CONFIG@ -eva-use-spec aligned_alloc -main call_c11_and_c17
++   OPT: -std=c17 -eva @EVA_CONFIG@ -eva-use-spec aligned_alloc -main call_c11_and_c17
++*/
++#include <errno.h>
++#include <stdlib.h>
++
++volatile int nondet;
++
++void *aligned_alloc(size_t alignment, size_t size) {
++  return NULL;
++}
++
++void call_c11_and_c17(void) {
++  void *p1 = aligned_alloc(8, 16);
++  if (nondet) {
++    void *p2 = aligned_alloc(8, 12);
++  }
++  if (nondet) {
++    void *p3 = aligned_alloc(3, 16);
++    //@ check p3 == \null;
++    //@ check errno == EINVAL;
++  }
++}
+diff --git a/tests/libc/oracle/aligned_alloc.0.res.oracle b/tests/libc/oracle/aligned_alloc.0.res.oracle
+new file mode 100644
+index 00000000..75823059
+--- /dev/null
++++ b/tests/libc/oracle/aligned_alloc.0.res.oracle
+@@ -0,0 +1,26 @@
++[kernel] Parsing aligned_alloc.c (with preprocessing)
++[wp] Running WP plugin...
++[wp] Warning: Missing RTE guards
++[wp] FRAMAC_SHARE/libc/stdlib.h:541: Warning: 
++  Unsupported frees/allocates clause (skipped)
++[wp] FRAMAC_SHARE/libc/stdlib.h:549: Warning: \aligned not yet implemented
++[wp] FRAMAC_SHARE/libc/stdlib.h:548: Warning: 
++  Allocation not yet implemented
++  (allocation: \fresh{Old, Here}(\at(\result,wp:post),\at(size,wp:pre)))
++[wp] aligned_alloc.c:13: Warning: Unsupported frees/allocates clause (skipped)
++[wp] 13 goals scheduled
++[wp] [Unknown] typed_aligned_alloc_allocation_ensures_allocation (Qed) (Degenerated)
++[wp] [Unknown] typed_aligned_alloc_allocation_ensures_alignment (Qed) (Degenerated)
++[wp] [Unknown] typed_aligned_alloc_no_allocation_ensures_errno_set (Qed)
++[wp] [Cache] not used
++[wp] Proved goals:   12 / 15
++  Terminating:     1
++  Unreachable:     1
++  Qed:            10
++  Unknown:         3
++  Smoke Tests:     3 / 3
++[wp] aligned_alloc.c:13: Warning: 
++  Memory model hypotheses for function 'aligned_alloc':
++  /*@ behavior wp_typed:
++        ensures \separated(\result, &__fc_errno); */
++  void *aligned_alloc(size_t alignment, size_t size);
+diff --git a/tests/libc/oracle/aligned_alloc.1.res.oracle b/tests/libc/oracle/aligned_alloc.1.res.oracle
+new file mode 100644
+index 00000000..08b9e9e3
+--- /dev/null
++++ b/tests/libc/oracle/aligned_alloc.1.res.oracle
+@@ -0,0 +1,28 @@
++[kernel] Parsing aligned_alloc.c (with preprocessing)
++[wp] Running WP plugin...
++[wp] Warning: Missing RTE guards
++[wp] FRAMAC_SHARE/libc/stdlib.h:562: Warning: 
++  Unsupported frees/allocates clause (skipped)
++[wp] FRAMAC_SHARE/libc/stdlib.h:571: Warning: \aligned not yet implemented
++[wp] FRAMAC_SHARE/libc/stdlib.h:570: Warning: 
++  Allocation not yet implemented
++  (allocation: \fresh{Old, Here}(\at(\result,wp:post),\at(size,wp:pre)))
++[wp] aligned_alloc.c:13: Warning: Unsupported frees/allocates clause (skipped)
++[wp] 16 goals scheduled
++[wp] [Unknown] typed_aligned_alloc_complete_allocation_no_allocation_no (Qed)
++[wp] [Unknown] typed_aligned_alloc_allocation_ensures_allocation (Qed) (Degenerated)
++[wp] [Unknown] typed_aligned_alloc_allocation_ensures_alignment (Qed) (Degenerated)
++[wp] [Unknown] typed_aligned_alloc_no_allocation_ensures_errno_set (Qed)
++[wp] [Unknown] typed_aligned_alloc_no_allocation_invalid_align_ensures_errno_set (Qed)
++[wp] [Cache] not used
++[wp] Proved goals:   13 / 18
++  Terminating:     1
++  Unreachable:     1
++  Qed:            11
++  Unknown:         5
++  Smoke Tests:     3 / 3
++[wp] aligned_alloc.c:13: Warning: 
++  Memory model hypotheses for function 'aligned_alloc':
++  /*@ behavior wp_typed:
++        ensures \separated(\result, &__fc_errno); */
++  void *aligned_alloc(size_t alignment, size_t size);
+diff --git a/tests/libc/oracle/aligned_alloc.2.res.oracle b/tests/libc/oracle/aligned_alloc.2.res.oracle
+new file mode 100644
+index 00000000..00aa3073
+--- /dev/null
++++ b/tests/libc/oracle/aligned_alloc.2.res.oracle
+@@ -0,0 +1,41 @@
++[kernel] Parsing aligned_alloc.c (with preprocessing)
++[eva] Analyzing a complete application starting at call_c11_and_c17
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++[eva:progress] 
++  computing for function aligned_alloc <- call_c11_and_c17.
++  Called from aligned_alloc.c:18.
++[eva] using specification for function aligned_alloc
++[eva] aligned_alloc.c:18: Warning: ignoring unsupported allocates clause
++[eva:progress] aligned_alloc.c:18: 
++  function aligned_alloc: precondition 'valid_alignment' got status valid.
++[eva:progress] aligned_alloc.c:18: 
++  function aligned_alloc: precondition 'alignment_modulo' got status valid.
++[eva:progress] Done for function aligned_alloc
++[eva:progress] 
++  computing for function aligned_alloc <- call_c11_and_c17.
++  Called from aligned_alloc.c:20.
++[eva] aligned_alloc.c:20: Warning: ignoring unsupported allocates clause
++[eva:progress] aligned_alloc.c:20: 
++  function aligned_alloc: precondition 'valid_alignment' got status valid.
++[eva:alarm] aligned_alloc.c:20: Warning: 
++  function aligned_alloc: precondition 'alignment_modulo' got status invalid.
++[eva:progress] Done for function aligned_alloc
++[eva:progress] 
++  computing for function aligned_alloc <- call_c11_and_c17.
++  Called from aligned_alloc.c:23.
++[eva] aligned_alloc.c:23: Warning: ignoring unsupported allocates clause
++[eva:alarm] aligned_alloc.c:23: Warning: 
++  function aligned_alloc: precondition 'valid_alignment' got status invalid.
++[eva:progress] aligned_alloc.c:23: 
++  function aligned_alloc: no state left, precondition 'alignment_modulo' got status valid.
++[eva:progress] Done for function aligned_alloc
++[eva:progress] Recording results for call_c11_and_c17
++[eva:progress] Done for function call_c11_and_c17
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function call_c11_and_c17:
++  errno ∈ [--..--]
++  __fc_heap_status ∈ [--..--]
++  p1 ∈ [0..4294967288],0%8
+diff --git a/tests/libc/oracle/aligned_alloc.3.res.oracle b/tests/libc/oracle/aligned_alloc.3.res.oracle
+new file mode 100644
+index 00000000..8f824def
+--- /dev/null
++++ b/tests/libc/oracle/aligned_alloc.3.res.oracle
+@@ -0,0 +1,31 @@
++[kernel] Parsing aligned_alloc.c (with preprocessing)
++[eva] Analyzing a complete application starting at call_c11_and_c17
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++[eva:progress] 
++  computing for function aligned_alloc <- call_c11_and_c17.
++  Called from aligned_alloc.c:18.
++[eva] using specification for function aligned_alloc
++[eva] aligned_alloc.c:18: Warning: ignoring unsupported allocates clause
++[eva:progress] Done for function aligned_alloc
++[eva:progress] 
++  computing for function aligned_alloc <- call_c11_and_c17.
++  Called from aligned_alloc.c:20.
++[eva] aligned_alloc.c:20: Warning: ignoring unsupported allocates clause
++[eva:progress] Done for function aligned_alloc
++[eva:progress] 
++  computing for function aligned_alloc <- call_c11_and_c17.
++  Called from aligned_alloc.c:23.
++[eva] aligned_alloc.c:23: Warning: ignoring unsupported allocates clause
++[eva:progress] Done for function aligned_alloc
++[eva:progress] aligned_alloc.c:24: check got status valid.
++[eva:progress] aligned_alloc.c:25: check got status valid.
++[eva:progress] Recording results for call_c11_and_c17
++[eva:progress] Done for function call_c11_and_c17
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function call_c11_and_c17:
++  errno ∈ [--..--]
++  __fc_heap_status ∈ [--..--]
++  p1 ∈ [0..4294967288],0%8
+-- 
+2.47.3
+

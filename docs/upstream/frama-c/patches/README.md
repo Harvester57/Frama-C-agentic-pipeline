@@ -206,3 +206,48 @@ stacked on `89`), authored and committed with
   `overflow.0.res.oracle`, `hierarchical_convergence.0.res.oracle`). Passes full
   `./dev/test.sh -p plugins/eva/tests/value`, `./dev/check-files.sh -p HEAD~1` (`Lint 7 file(s)`),
   Z3 soundness checks (`688` queries), and 3-way stacking (`89+90`, `88+89+90`, `89+90+88`).
+
+**`91-*` to `97-*` (2026-12-03, not filed; 7 patches)** are each one clean `git format-patch`
+commit on upstream `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`, authored and committed
+with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes
+(all new files `100644`):
+
+- **`91` (`d3241259`):** preserves `+/-INFINITY` in `Float_interval.backward_cast`
+  (`src/kernel/services/abstract_interp/float_interval.ml`), adds
+  `plugins/eva/tests/float/backward_cast_inf.c` (2 oracles) and extends
+  `plugins/eva/tests/float/fval_test.{i,ml}` (`168 -> 0` witness failures). Proved sound via Z3
+  `QF_FPBV` (6 lemmas `unsat`), passes `./dev/test.sh -p plugins/eva/tests/float` (0 existing
+  oracle diffs) and `./dev/check-files.sh -p HEAD~1` (`Lint 5 file(s)`).
+- **`92`:** clamps candidate bounds to `[min..max]` and handles `min > max` in both
+  `Int_interval.complement_under` (`int_interval.ml`) and `Int_set.complement_under` (`int_set.ml`),
+  and adds `tests/misc/ival_complement_under.{i,ml}` (+ oracle; exhaustive unsound counts drop
+  `683/2550`, `3327/4080`, `73/168` to `0`). Passes `./dev/test.sh -p tests/misc` and
+  `plugins/eva/tests/value` with 0 existing oracle diffs.
+- **`93` (`4650929dba`):** fixes `realpath` in `share/libc/stdlib.h` (removes overlapping
+  `filesystem_error` behavior, fixes default `assigns \result`, adds `errno` to
+  `not_enough_memory`, adds `complete`/`disjoint` behaviors), adds `tests/libc/realpath.c` (WP +
+  Eva oracles), and updates 2 E-ACSL oracles (`hidden_malloc`, `t_fun_lib`). Passes full
+  `./dev/test.sh -p tests/libc` and `plugins/e-acsl/tests`.
+- **`94` (`80d7ef2510`):** fixes `__STDC__VERSION` / `__STDC_VERSION` typos in `aligned_alloc`
+  (`share/libc/stdlib.h`), moves `#if __STDC_VERSION__ == 201112L` outside `/*@ ... */` to avoid
+  `logic_preprocess.mll` `-7` line drift, adds `tests/libc/aligned_alloc.c` (4 C11/C17 WP+Eva
+  oracles), and updates `gen_memalign`/`memalign` plus `+12` line-number shifts across affected
+  oracles. Passes `tests/libc`, `plugins/eva/tests/builtins`, `plugins/wp/tests/wp_acsl`,
+  `plugins/e-acsl/tests`, and 6 other suites; `share/libc/stdlib.h` auto-merges cleanly with `93`
+  in both orders.
+- **`95` (`653c6ae8`):** switches `compile_lbpred` and both passes of `compile_lbinduction` in
+  `plugins/wp/src/LogicCompiler.ml` from `` `Positive `` to `` `NoPolarity `` and records `ERR`
+  signatures so unsupported predicates re-raise `Warning.error` cleanly at call sites instead of
+  emitting unsound `false`/`true` definitions; adds `plugins/wp/tests/wp_acsl/predicate_unsupported.i`
+  (+ oracle). Passes all 15 WP test suites (`./dev/test.sh -p plugins/wp/tests`, 0 existing oracle
+  diffs) and `./dev/check-files.sh -p HEAD~1` (`Lint 3 file(s)`).
+- **`96` (`2660217b`):** fixes `freopen` (`*stream` assigns, `\result == stream` postcondition) and
+  adjacent `fdopen` (`__fc_fopen[fd]` assigns) in `share/libc/stdio.h`, adds
+  `tests/libc/freopen_fdopen.c` (2 oracles), and updates 1 line in `stdio_h.0.res.oracle`. Passes
+  `tests/libc`, `tests/variadic`, `plugins/e-acsl/tests/libc`, `./dev/check-files.sh -p HEAD~1`
+  (`Lint 5 file(s)`), and stacks cleanly 3-way with `72` and `76`.
+- **`97` (`4872692a55`):** fixes `iconv`, `iconv_close`, and `iconv_open` in `share/libc/iconv.h`
+  (adds missing `\from` on `assigns errno`, missing `assigns \result \from ...`, missing parentheses
+  on `(*outbuf)[...]`/`(*inbuf)[...]`, and missing pointer/length updates), and adds
+  `tests/libc/iconv_h.c` (+ oracle). Passes full `./dev/test.sh -p tests/libc` (0 existing oracle
+  diffs), `./dev/check-files.sh -p HEAD~1` (`Lint 3 file(s)`), and WP `-wp-rte -wp-smoke-tests`.

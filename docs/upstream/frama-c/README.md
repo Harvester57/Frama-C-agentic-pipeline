@@ -20,6 +20,124 @@ The former `./pub-frama-c_work_items_2026-11-09.csv` snapshot (202 upstream item
 
 ---
 
+## Status update (2026-12-03)
+
+This section is newer than the ones below and wins where they differ.
+
+- **Drafted and validated from Soundness CI Prototypes 1 & 2, not filed: 91 to 97** (2026-12-03).
+  Every finding underwent clean-slate independent investigation, live read-only `pub/frama-c` API
+  deduplication (0 duplicates across all 7), reproduction on both stock `34.0~beta` and upstream
+  `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`, minimal single-commit patching on
+  `382121def1`, fail-before / pass-after regression testing, touched upstream ptest suites, and
+  `file_upstream.py check` (7/7 passed, 0 warnings). Filing remains paused pending `#2832` (zero
+  upstream network writes performed):
+  - **Package `91` (`91-kernel-fval-backward-cast-inf`, Eva soundness):** `Float_interval.backward_cast`
+    (`src/kernel/services/abstract_interp/float_interval.ml:1094-1102`) drops `+/-INFINITY` on
+    narrowing casts (`double -> single`), causing Eva under `-warn-special-float none` or `nan` to
+    prove false `d != +/-INFINITY` assertions valid and eliminate live NULL dereferences as dead
+    code. Fix preserves `Cst.neg_infinity`/`Cst.pos_infinity`, proved sound via Z3 `QF_FPBV` (6
+    lemmas `unsat`) and programmatic `fval_test.ml` (`168 -> 0` witness failures). Files:
+    [`./frama-c-kernel-fval-backward-cast-inf.md`](./frama-c-kernel-fval-backward-cast-inf.md),
+    [`./filing/91-kernel-fval-backward-cast-inf-issue.md`](./filing/91-kernel-fval-backward-cast-inf-issue.md),
+    [`./filing/91-kernel-fval-backward-cast-inf-mr.md`](./filing/91-kernel-fval-backward-cast-inf-mr.md),
+    [`./repro/91-kernel-fval-backward-cast-inf.sh`](./repro/91-kernel-fval-backward-cast-inf.sh) +
+    [`./repro/91-kernel-fval-backward-cast-inf.c`](./repro/91-kernel-fval-backward-cast-inf.c),
+    [`./patches/91-kernel-fval-backward-cast-inf.patch`](./patches/91-kernel-fval-backward-cast-inf.patch)
+    (commit `d3241259`; `./dev/test.sh -p plugins/eva/tests/float` + `./dev/check-files.sh -p HEAD~1`
+    pass). Local `opam/` queue candidate: **YES**.
+  - **Package `92` (`92-kernel-ival-complement-under-clamp`, Kernel API soundness):** both
+    `Int_interval.complement_under` (`int_interval.ml:387-402`) and `Int_set.complement_under`
+    (`int_set.ml:594-615`) return values outside `[min..max]` (and non-bottom when `min > max`),
+    violating `Ival.complement_int_under`'s contract. Exhaustive checks drop from `683/2550`
+    (`Int_interval`), `3327/4080` (`Int_set`), and `73/168` (`Ival`) unsound cases to `0`. Files:
+    [`./frama-c-kernel-ival-complement-under-clamp.md`](./frama-c-kernel-ival-complement-under-clamp.md),
+    [`./filing/92-kernel-ival-complement-under-clamp-issue.md`](./filing/92-kernel-ival-complement-under-clamp-issue.md),
+    [`./filing/92-kernel-ival-complement-under-clamp-mr.md`](./filing/92-kernel-ival-complement-under-clamp-mr.md),
+    [`./repro/92-kernel-ival-complement-under-clamp.sh`](./repro/92-kernel-ival-complement-under-clamp.sh) +
+    [`./repro/92-kernel-ival-complement-under-clamp.ml`](./repro/92-kernel-ival-complement-under-clamp.ml),
+    [`./patches/92-kernel-ival-complement-under-clamp.patch`](./patches/92-kernel-ival-complement-under-clamp.patch)
+    (`tests/misc` and `plugins/eva/tests/value` pass).
+  - **Package `93` (`93-libc-realpath-overlapping-behaviors`, Libc soundness):** `realpath`
+    (`share/libc/stdlib.h:1088-1141`) has an overlapping `filesystem_error` behavior (causing WP
+    Qed to prove `\false` and Eva to emit `[eva:ensures-false]` + `NON TERMINATING FUNCTION`),
+    omits `\result` from default `assigns`, and omits `errno` from `not_enough_memory`. Fix folds
+    filesystem errors into `\result`-guarded postconditions across complete disjoint behaviors,
+    passes `tests/libc` and `plugins/e-acsl/tests` (updating 2 pre-existing E-ACSL oracles), and
+    achieves `10/10` positive WP goals with `0/10` `\false` proofs. Files:
+    [`./frama-c-libc-realpath-overlapping-behaviors.md`](./frama-c-libc-realpath-overlapping-behaviors.md),
+    [`./filing/93-libc-realpath-overlapping-behaviors-issue.md`](./filing/93-libc-realpath-overlapping-behaviors-issue.md),
+    [`./filing/93-libc-realpath-overlapping-behaviors-mr.md`](./filing/93-libc-realpath-overlapping-behaviors-mr.md),
+    [`./repro/93-libc-realpath-overlapping-behaviors.sh`](./repro/93-libc-realpath-overlapping-behaviors.sh) +
+    [`./repro/93-libc-realpath-overlapping-behaviors.c`](./repro/93-libc-realpath-overlapping-behaviors.c),
+    [`./patches/93-libc-realpath-overlapping-behaviors.patch`](./patches/93-libc-realpath-overlapping-behaviors.patch)
+    (commit `4650929dba`). Local `opam/` queue candidate: **YES**.
+  - **Package `94` (`94-libc-aligned-alloc-stdc-version-typo`, Libc vacuity):** `aligned_alloc`
+    (`share/libc/stdlib.h:537-578`) misspells `__STDC_VERSION__` as `__STDC__VERSION` (lines 546,
+    550) and `__STDC_VERSION` (lines 560, 567), activating C17 `behavior no_allocation_invalid_align`
+    alongside C11 `requires is_valid_alignment(alignment)` so WP Qed flags a `Doomed` behavior and
+    vacuously proves postconditions under C11. Fix splits `#if __STDC_VERSION__ == 201112L` outside
+    `/*@ ... */` (avoiding `logic_preprocess.mll` `-7` line-number drift in `stdlib.h`), passing
+    `tests/libc`, `plugins/eva/tests/builtins`, `plugins/wp/tests/wp_acsl`, `plugins/e-acsl/tests`,
+    and 6 other suites. Files:
+    [`./frama-c-libc-aligned-alloc-stdc-version-typo.md`](./frama-c-libc-aligned-alloc-stdc-version-typo.md),
+    [`./filing/94-libc-aligned-alloc-stdc-version-typo-issue.md`](./filing/94-libc-aligned-alloc-stdc-version-typo-issue.md),
+    [`./filing/94-libc-aligned-alloc-stdc-version-typo-mr.md`](./filing/94-libc-aligned-alloc-stdc-version-typo-mr.md),
+    [`./repro/94-libc-aligned-alloc-stdc-version-typo.sh`](./repro/94-libc-aligned-alloc-stdc-version-typo.sh) +
+    [`./repro/94-libc-aligned-alloc-stdc-version-typo.c`](./repro/94-libc-aligned-alloc-stdc-version-typo.c),
+    [`./patches/94-libc-aligned-alloc-stdc-version-typo.patch`](./patches/94-libc-aligned-alloc-stdc-version-typo.patch)
+    (commit `80d7ef2510`; `stdlib.h` stacks cleanly with `93` in both orders).
+  - **Package `95` (`95-wp-dangling-in-predicate-soundness`, WP soundness):** `LogicCompiler.ml`
+    compiled `predicate` (`compile_lbpred`) and `inductive` (`compile_lbinduction`, both passes)
+    definitions with `` `Positive `` instead of `` `NoPolarity `` polarity, causing any
+    `Warning.Error` (`\dangling`, `\allocable`, `\freeable`, `\fresh`, `\aligned`,
+    `\valid_function`, and `MemEmpty` `\initialized`) to fold to `false`/`true` inside biconditional
+    definitions (collapsing `share/libc/string.h`'s `non_escaping(s, n)` to `n <= 0` and proving
+    `ensures \false;` Valid). Fix switches those three sites to `` `NoPolarity `` and records
+    `ERR` signatures so calls re-raise the warning soundly; all 15 WP test suites pass with 0
+    existing oracle diffs and `./dev/check-files.sh -p HEAD~1` passes. Files:
+    [`./frama-c-wp-dangling-in-predicate-soundness.md`](./frama-c-wp-dangling-in-predicate-soundness.md),
+    [`./filing/95-wp-dangling-in-predicate-soundness-issue.md`](./filing/95-wp-dangling-in-predicate-soundness-issue.md),
+    [`./filing/95-wp-dangling-in-predicate-soundness-mr.md`](./filing/95-wp-dangling-in-predicate-soundness-mr.md),
+    [`./repro/95-wp-dangling-in-predicate-soundness.sh`](./repro/95-wp-dangling-in-predicate-soundness.sh) +
+    [`./repro/95-wp-dangling-in-predicate-soundness.c`](./repro/95-wp-dangling-in-predicate-soundness.c),
+    [`./patches/95-wp-dangling-in-predicate-soundness.patch`](./patches/95-wp-dangling-in-predicate-soundness.patch)
+    (commit `653c6ae8`). Local `opam/` queue candidate: **YES**.
+  - **Package `96` (`96-libc-freopen-stream-assigns`, Libc Eva soundness & garbled mix):** `freopen`
+    (`share/libc/stdio.h:201-208`) assigns `*stream` from `&__fc_fopen` (producing
+    `[eva:garbled-mix:assigns]` into `FILE` and `getc`) and ensures `\result \in &__fc_fopen[..]`
+    instead of `\result == stream` (making `if (f == stdin)` dead code in Eva); adjacent `fdopen`
+    (`stdio.h:189-191`) shares the same `&__fc_fopen` garbled-mix assigns bug. Fix cleans both
+    contracts, passes `tests/libc`, `tests/variadic`, `plugins/e-acsl/tests/libc`, and
+    `./dev/check-files.sh -p HEAD~1`, and stacks cleanly 3-way with `72` and `76`. Files:
+    [`./frama-c-libc-freopen-stream-assigns.md`](./frama-c-libc-freopen-stream-assigns.md),
+    [`./filing/96-libc-freopen-stream-assigns-issue.md`](./filing/96-libc-freopen-stream-assigns-issue.md),
+    [`./filing/96-libc-freopen-stream-assigns-mr.md`](./filing/96-libc-freopen-stream-assigns-mr.md),
+    [`./repro/96-libc-freopen-stream-assigns.sh`](./repro/96-libc-freopen-stream-assigns.sh) +
+    [`./repro/96-libc-freopen-stream-assigns.c`](./repro/96-libc-freopen-stream-assigns.c),
+    [`./patches/96-libc-freopen-stream-assigns.patch`](./patches/96-libc-freopen-stream-assigns.patch)
+    (commit `2660217b`). Local `opam/` queue candidate: **YES**.
+  - **Package `97` (`97-libc-iconv-errno-missing-from`, Libc Eva error & soundness):** `share/libc/iconv.h`
+    (`iconv`, `iconv_close`, `iconv_open`) holds the only 3 `FromAny` clauses (`assigns errno;`) in
+    the entire Frama-C libc (aborting Eva with `[eva:assigns:missing]` User Error), omits
+    `assigns \result \from ...` on `iconv`/`iconv_close`, omits parentheses on
+    `*outbuf[...]`/`*inbuf[...]`, and omits `*inbuf`/`*inbytesleft`/`*outbuf`/`*outbytesleft` from
+    `assigns` (making normal post-conversion code unreachable in Eva). Fix clears all four defects,
+    reduces whole-libc `FromAny` count to `0`, passes full `tests/libc`, `./dev/check-files.sh -p HEAD~1`,
+    and WP `-wp-rte -wp-smoke-tests`. Files:
+    [`./frama-c-libc-iconv-errno-missing-from.md`](./frama-c-libc-iconv-errno-missing-from.md),
+    [`./filing/97-libc-iconv-errno-missing-from-issue.md`](./filing/97-libc-iconv-errno-missing-from-issue.md),
+    [`./filing/97-libc-iconv-errno-missing-from-mr.md`](./filing/97-libc-iconv-errno-missing-from-mr.md),
+    [`./repro/97-libc-iconv-errno-missing-from.sh`](./repro/97-libc-iconv-errno-missing-from.sh) +
+    [`./repro/97-libc-iconv-errno-missing-from.c`](./repro/97-libc-iconv-errno-missing-from.c),
+    [`./patches/97-libc-iconv-errno-missing-from.patch`](./patches/97-libc-iconv-errno-missing-from.patch)
+    (commit `4872692a55`). Local `opam/` queue candidate: **YES**.
+  - **Synced to local `opam/` patch queue (2026-12-03, on owner go-ahead):** packages `91`, `93`,
+    `95`, `96`, and `97` were synced via [`../../../tools/sync_opam_patches.py`](../../../tools/sync_opam_patches.py)
+    into `opam/packages/frama-c/frama-c.34.0~beta/` (57 Frama-C patches + 4 MetAcsl patches; all
+    57 apply cleanly with `patch -p1 --fuzz=0` onto stock `frama-c-34.0-beta-Selenium.tar.gz`).
+
+---
+
 ## Status update (2026-11-30)
 
 This section is newer than the ones below and wins where they differ.
@@ -741,8 +859,8 @@ All paths below are relative to this folder.
 - **Draft:** the long analysis.
 - **Repro:** `repro/<NN>-<slug>.sh` plus its `.c` files.
 - **Patch:** `patches/<NN>-<slug>.patch`. "Validated" means built, and the reproducer run before and
-  after on `master` `3dff90fc70` (01 to 27), `95408044f7` (28 to 40), `b80fcac74f` (41 to 44), or
-  `189053d4a2` (46, 50).
+  after on `master` `3dff90fc70` (01 to 27), `95408044f7` (28 to 40), `b80fcac74f` (41 to 44),
+  `189053d4a2` (46, 50 to 87), or `382121def1` (88 to 97).
 
 | # | Component | Bug | Draft | Issue | MR | Repro | Patch |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -830,8 +948,18 @@ All paths below are relative to this folder.
 | 85 | Kernel | `N17`: custom YAML machdep with `sizeof_int: 0` crashes `Z.shift_left` (`machdep.ml`) | [draft](./frama-c-kernel-machdep-zero-size-crash.md) | [issue](./filing/85-kernel-machdep-zero-size-crash-issue.md), **not filed** | [MR](./filing/85-kernel-machdep-zero-size-crash-mr.md), **not opened** | [sh](./repro/85-kernel-machdep-zero-size-crash.sh) | [validated](./patches/85-kernel-machdep-zero-size-crash.patch) on `189053d4a2` (`machdep.ml`) |
 | 86 | Kernel | `N18`: C narrow character constant with out-of-range escape (`'\777'`, `'\x1ff'`) accepted silently (`cparser.mly`) | [draft](./frama-c-kernel-narrow-char-escape-range.md) | [issue](./filing/86-kernel-narrow-char-escape-range-issue.md), **not filed** | [MR](./filing/86-kernel-narrow-char-escape-range-mr.md), **not opened** | [sh](./repro/86-kernel-narrow-char-escape-range.sh) | [validated](./patches/86-kernel-narrow-char-escape-range.patch) on `189053d4a2` (`cparser.mly`) |
 | 87 | Kernel | `N19`: unbalanced quote or C23 digit separator `1'000` in annotation aborts with internal error (`logic_preprocess.mll`) | [draft](./frama-c-kernel-logic-preprocess-unbalanced-quote.md) | [issue](./filing/87-kernel-logic-preprocess-unbalanced-quote-issue.md), **not filed** | [MR](./filing/87-kernel-logic-preprocess-unbalanced-quote-mr.md), **not opened** | [sh](./repro/87-kernel-logic-preprocess-unbalanced-quote.sh) | [validated](./patches/87-kernel-logic-preprocess-unbalanced-quote.patch) on `189053d4a2` (`logic_preprocess.mll`) |
+| 88 | Eva | `Cvalue_backward`: implement sound `backward_shiftlt` for left shifts | [draft](./frama-c-eva-backward-shiftlt.md) | [issue](./filing/88-eva-backward-shiftlt-issue.md), **not filed** | [MR](./filing/88-eva-backward-shiftlt-mr.md), **not opened** | [sh](./repro/88-eva-backward-shiftlt.sh) | [validated](./patches/88-eva-backward-shiftlt.patch) on `382121def1` (`cvalue_backward.ml`) |
+| 89 | Kernel | `Ival.backward_mult_int_left` passes `Z.one` instead of `Z.minus_one` when right straddles zero (**soundness**) | [draft](./frama-c-kernel-ival-backward-mult-neg-bound.md) | [issue](./filing/89-kernel-ival-backward-mult-neg-bound-issue.md), **not filed** | [MR](./filing/89-kernel-ival-backward-mult-neg-bound-mr.md), **not opened** | [sh](./repro/89-kernel-ival-backward-mult-neg-bound.sh) | [validated](./patches/89-kernel-ival-backward-mult-neg-bound.patch) on `382121def1` (`ival.ml`) |
+| 90 | Eva | `Cvalue_backward`: enable overflow-guarded `backward_mult` (depends on `#ISSUE-89`) | [draft](./frama-c-eva-backward-mult.md) | [issue](./filing/90-eva-backward-mult-issue.md), **not filed** | [MR](./filing/90-eva-backward-mult-mr.md), **not opened** | [sh](./repro/90-eva-backward-mult.sh) | [validated, on top of 89](./patches/90-eva-backward-mult.patch) on `382121def1` (`cvalue_backward.ml`) |
+| 91 | Kernel / Eva | `Float_interval.backward_cast` drops `+/-INFINITY` on `double -> single`, turning live NULL deref into dead code (**soundness**) | [draft](./frama-c-kernel-fval-backward-cast-inf.md) | [issue](./filing/91-kernel-fval-backward-cast-inf-issue.md), **not filed** | [MR](./filing/91-kernel-fval-backward-cast-inf-mr.md), **not opened** | [sh](./repro/91-kernel-fval-backward-cast-inf.sh) | [validated](./patches/91-kernel-fval-backward-cast-inf.patch) on `382121def1` (`float_interval.ml`) |
+| 92 | Kernel | `Int_interval.complement_under` and `Int_set.complement_under` return values outside `[min..max]` (**soundness**) | [draft](./frama-c-kernel-ival-complement-under-clamp.md) | [issue](./filing/92-kernel-ival-complement-under-clamp-issue.md), **not filed** | [MR](./filing/92-kernel-ival-complement-under-clamp-mr.md), **not opened** | [sh](./repro/92-kernel-ival-complement-under-clamp.sh) | [validated](./patches/92-kernel-ival-complement-under-clamp.patch) on `382121def1` (`int_interval.ml` + `int_set.ml`) |
+| 93 | Libc | `realpath`: overlapping `filesystem_error` proves `\false` in WP and marks callers non-terminating in Eva; missing `\result`/`errno` assigns (**soundness**) | [draft](./frama-c-libc-realpath-overlapping-behaviors.md) | [issue](./filing/93-libc-realpath-overlapping-behaviors-issue.md), **not filed** | [MR](./filing/93-libc-realpath-overlapping-behaviors-mr.md), **not opened** | [sh](./repro/93-libc-realpath-overlapping-behaviors.sh) | [validated](./patches/93-libc-realpath-overlapping-behaviors.patch) on `382121def1` (`share/libc/stdlib.h`) |
+| 94 | Libc | `aligned_alloc`: `__STDC__VERSION` / `__STDC_VERSION` typos activate C17 `no_allocation_invalid_align` under C11 (`Doomed` behavior in WP) | [draft](./frama-c-libc-aligned-alloc-stdc-version-typo.md) | [issue](./filing/94-libc-aligned-alloc-stdc-version-typo-issue.md), **not filed** | [MR](./filing/94-libc-aligned-alloc-stdc-version-typo-mr.md), **not opened** | [sh](./repro/94-libc-aligned-alloc-stdc-version-typo.sh) | [validated](./patches/94-libc-aligned-alloc-stdc-version-typo.patch) on `382121def1` (`share/libc/stdlib.h`) |
+| 95 | WP | `LogicCompiler.ml` compiles `predicate`/`inductive` definitions with `` `Positive `` polarity, collapsing unsupported `\dangling`/`\allocable`/etc. (e.g. `non_escaping`) to `false`/`true` and proving `\false` (**soundness**) | [draft](./frama-c-wp-dangling-in-predicate-soundness.md) | [issue](./filing/95-wp-dangling-in-predicate-soundness-issue.md), **not filed** | [MR](./filing/95-wp-dangling-in-predicate-soundness-mr.md), **not opened** | [sh](./repro/95-wp-dangling-in-predicate-soundness.sh) | [validated](./patches/95-wp-dangling-in-predicate-soundness.patch) on `382121def1` (`LogicCompiler.ml`) |
+| 96 | Libc | `freopen` and `fdopen`: `assigns ... \from &__fc_fopen` produces Eva garbled mix, and `freopen` ensures `\result \in &__fc_fopen[..]` making `f == stdin` dead code (**soundness**) | [draft](./frama-c-libc-freopen-stream-assigns.md) | [issue](./filing/96-libc-freopen-stream-assigns-issue.md), **not filed** | [MR](./filing/96-libc-freopen-stream-assigns-mr.md), **not opened** | [sh](./repro/96-libc-freopen-stream-assigns.sh) | [validated](./patches/96-libc-freopen-stream-assigns.patch) on `382121def1` (`share/libc/stdio.h`; stacks 3-way with 72, 76) |
+| 97 | Libc | `<iconv.h>`: missing `\from` on `assigns errno` (Eva User Error), missing `\result` assigns, `*outbuf[...]` precedence bug, and missing pointer/length assigns causing dead code (**soundness**) | [draft](./frama-c-libc-iconv-errno-missing-from.md) | [issue](./filing/97-libc-iconv-errno-missing-from-issue.md), **not filed** | [MR](./filing/97-libc-iconv-errno-missing-from-mr.md), **not opened** | [sh](./repro/97-libc-iconv-errno-missing-from.sh) | [validated](./patches/97-libc-iconv-errno-missing-from.patch) on `382121def1` (`share/libc/iconv.h`) |
 
-Not filed, by decision (see the catalog): Issues 2, 6, 7 and 11. 43 to 87 wait for the owner's
+Not filed, by decision (see the catalog): Issues 2, 6, 7 and 11. 43 to 97 wait for the owner's
 go-ahead; `H13` ([private draft](./frama-c-kernel-compilation-db-quoting.md)) awaits an explicit
 disclosure-channel decision and has no public filing text.
 

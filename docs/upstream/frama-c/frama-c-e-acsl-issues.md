@@ -41,7 +41,10 @@ patches together.
 > package 51 affecting `e-acsl-gcc`) are tracked in [`./README.md`](./README.md) and
 > [`./frama-c-hunt-2026-11-18-candidates.md`](./frama-c-hunt-2026-11-18-candidates.md). Packages
 > 88–90 (2026-11-30 Eva `backward_shiftlt`, Kernel `Ival.backward_mult_int_left` soundness fix, and
-> Eva overflow-guarded `backward_mult`) are also tracked in [`./README.md`](./README.md).
+> Eva overflow-guarded `backward_mult`) and packages 91–97 (2026-12-03 Soundness CI Prototypes 1 & 2
+> findings across Kernel `Float_interval`/`Int_interval`/`Int_set`, WP `LogicCompiler`, and
+> `share/libc` `realpath`/`aligned_alloc`/`freopen`/`fdopen`/`iconv.h`) are also tracked in
+> [`./README.md`](./README.md).
 
 ## Filing decision
 

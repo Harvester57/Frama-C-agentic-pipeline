@@ -1,0 +1,509 @@
+From 653c6ae8233d62fba90d44f05ec7092139d42092 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Wed, 2 Dec 2026 23:38:51 +0000
+Subject: [PATCH] [wp] compile predicate and inductive definitions without
+ polarity
+
+LogicCompiler.compile_lbpred and compile_lbinduction compiled predicate
+bodies and inductive cases with `Positive polarity, even though
+predicate and inductive definitions are used in both positive (goal) and
+negative (hypothesis) positions.
+
+Whenever an unsupported construct inside a predicate body or inductive
+case raised Warning.Error (such as \dangling on a non-pointer in
+share/libc/string.h's non_escaping, or \allocable, \freeable, \fresh,
+\aligned, \valid_function, or \initialized in models without
+initialization tracking), LogicSemantics.pred_protected caught the error
+and substituted p_false at positive polarity or p_true at negative
+polarity. The corrupted formula was then emitted as an equivalence
+(Predicate) or inductive rule (Inductive). For example, string.h's
+non_escaping(s, n) collapsed to n <= 0, and predicate is_alloc(p) =
+\allocable(p) collapsed to false, letting WP prove ensures \false as
+Valid whenever such a predicate was assumed.
+
+Compile predicate bodies and inductive cases with `NoPolarity so
+Warning.Error propagates out of the definition instead of being
+approximated with a one-sided truth value. Cache compilation errors in
+LogicCompiler.Signature (as ERR of string * string) inside compile_logic
+so:
+- no partial or broken symbol definition is emitted;
+- sibling definitions in the same axiomatic block still compile cleanly
+  without spurious warnings;
+- every call site (call_fun / call_pred) re-raises Warning.error and is
+  handled soundly according to the call site's own polarity (ignored as
+  p_true in hypotheses, degenerated to p_false in goals).
+
+Add regression test plugins/wp/tests/wp_acsl/predicate_unsupported.i
+with its default oracle.
+---
+ plugins/wp/src/LogicCompiler.ml               |  45 +--
+ .../oracle/predicate_unsupported.0.res.oracle | 261 ++++++++++++++++++
+ .../wp/tests/wp_acsl/predicate_unsupported.i  |  81 ++++++
+ 3 files changed, 368 insertions(+), 19 deletions(-)
+ create mode 100644 plugins/wp/tests/wp_acsl/oracle/predicate_unsupported.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_acsl/predicate_unsupported.i
+
+diff --git a/plugins/wp/src/LogicCompiler.ml b/plugins/wp/src/LogicCompiler.ml
+index ca00c650..f8cd5678 100644
+--- a/plugins/wp/src/LogicCompiler.ml
++++ b/plugins/wp/src/LogicCompiler.ml
+@@ -42,6 +42,7 @@ struct
+   type signature =
+     | CST of Z.t
+     | SIG of sig_param list
++    | ERR of string * string
+   and sig_param =
+     | Sig_value of logic_var (* to be replaced by the value *)
+     | Sig_chunk of chunk * c_label (* to be replaced by the chunk variable *)
+@@ -490,10 +491,10 @@ struct
+     | Pforall(qs,q) -> strip_forall (xs @ qs) q
+     | _ -> xs , p
+ 
+-  let compile_lemma cluster name ~kind types labels lemma =
++  let compile_lemma ?(polarity=`Positive) cluster name ~kind types labels lemma =
+     let qs,prop = strip_forall [] lemma in
+     let _,xs,tgs,domain,prop,_ =
+-      let cc_pred = pred `Positive in
++      let cc_pred = pred polarity in
+       compile_step None name types qs labels cc_pred in_pred prop in
+     let weak = Wp_parameters.WeakIntModel.get () in
+     let lemma = if weak then prop else F.p_hyps domain prop in
+@@ -647,7 +648,7 @@ struct
+   let compile_lbpred cluster l p =
+     let lfun = Lang.acsl l in
+     let name = l.l_var_info.lv_name in
+-    let cc_pred = pred `Positive in
++    let cc_pred = pred `NoPolarity in
+     let _,xs,_,_,r,s = compile_rec name l cc_pred in_pred p in
+     let ldef = {
+       d_lfun = lfun ;
+@@ -682,7 +683,7 @@ struct
+     let support = List.fold_left
+         (fun support (case,labels,types,lemma) ->
+            let _,_,_,_,_,s =
+-             let cc_pred = pred `Positive in
++             let cc_pred = pred `NoPolarity in
+              compile_step l.l_type case types [] labels cc_pred in_pred lemma in
+            let labels_used = LogicUsage.get_induction_labels l case in
+            List.fold_left (heap_case labels_used) support s)
+@@ -717,7 +718,8 @@ struct
+     (* Re-compile final cases *)
+     let cases = List.map
+         (fun (case,labels,types,lemma) ->
+-           compile_lemma cluster ~kind:Admit case types labels lemma)
++           compile_lemma
++             ~polarity:`NoPolarity cluster ~kind:Admit case types labels lemma)
+         cases in
+     Definitions.update_symbol { ldef with d_definition = Inductive cases } ;
+     type_for_signature l ldef sigp (* sufficient *) ; SIG sigm
+@@ -725,20 +727,23 @@ struct
+   let compile_logic cluster section l =
+     let s_rec = List.map (fun x -> Sig_value x) l.l_profile in
+     Signature.update l (SIG s_rec) ;
+-    match l.l_body with
+-    | LBnone ->
+-      let vars = match section with
+-        | Toplevel _ -> []
+-        | Axiomatic a -> Varinfo.Set.elements a.ax_reads
+-      in if l.l_labels <> [] && vars = [] then
+-        Wp_parameters.warning ~once:true ~current:false
+-          "No definition for '%s' interpreted as reads nothing"
+-          l.l_var_info.lv_name ;
+-      compile_lbnone cluster l vars
+-    | LBterm t -> compile_lbterm cluster l t
+-    | LBpred p -> compile_lbpred cluster l p
+-    | LBreads ts -> compile_lbreads cluster l ts
+-    | LBinductive cases -> compile_lbinduction cluster l cases
++    try
++      match l.l_body with
++      | LBnone ->
++        let vars = match section with
++          | Toplevel _ -> []
++          | Axiomatic a -> Varinfo.Set.elements a.ax_reads
++        in if l.l_labels <> [] && vars = [] then
++          Wp_parameters.warning ~once:true ~current:false
++            "No definition for '%s' interpreted as reads nothing"
++            l.l_var_info.lv_name ;
++        compile_lbnone cluster l vars
++      | LBterm t -> compile_lbterm cluster l t
++      | LBpred p -> compile_lbpred cluster l p
++      | LBreads ts -> compile_lbreads cluster l ts
++      | LBinductive cases -> compile_lbinduction cluster l cases
++    with Warning.Error(source, reason) ->
++      ERR(source, reason)
+ 
+   (* -------------------------------------------------------------------------- *)
+   (* --- Retrieving Signature                                               --- *)
+@@ -903,6 +908,7 @@ struct
+       (parameters:F.term list) : F.term =
+     match signature phi with
+     | CST c -> e_zint c
++    | ERR(source, reason) -> Warning.error ~source "%s" reason
+     | SIG sparam ->
+       let es = call_params env phi labels sparam parameters in
+       F.e_fun ~result (Lang.acsl phi) es
+@@ -913,6 +919,7 @@ struct
+       (parameters:F.term list) : F.pred =
+     match signature phi with
+     | CST _ -> assert false
++    | ERR(source, reason) -> Warning.error ~source "%s" reason
+     | SIG sparam ->
+       let es = call_params env phi labels sparam parameters in
+       F.p_call (Lang.acsl phi) es
+diff --git a/plugins/wp/tests/wp_acsl/oracle/predicate_unsupported.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/predicate_unsupported.0.res.oracle
+new file mode 100644
+index 00000000..7f668e35
+--- /dev/null
++++ b/plugins/wp/tests/wp_acsl/oracle/predicate_unsupported.0.res.oracle
+@@ -0,0 +1,261 @@
++# frama-c -wp [...]
++[kernel] Parsing predicate_unsupported.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal f_alloc_ens_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_alloc_ens_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal f_alloc_req_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_alloc_req_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal f_dangling_req_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_dangling_req_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal f_good_in_ax_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_good_in_ax_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal f_ind_ens_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_ind_ens_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal f_ind_req_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_ind_req_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal f_not_alloc_ens_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_not_alloc_ens_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal f_ok_dangling_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal f_ok_dangling_terminates (Cfg) (Trivial)
++[wp] predicate_unsupported.i:30: Warning: Unsupported dangling non pointer
++[wp] predicate_unsupported.i:37: Warning: 
++  Allocation not yet implemented
++  (\allocable{L}(p))
++[wp] predicate_unsupported.i:45: Warning: 
++  Allocation not yet implemented
++  (\allocable{L}(p))
++[wp] predicate_unsupported.i:51: Warning: 
++  Allocation not yet implemented
++  (\allocable{L}(p))
++[wp] predicate_unsupported.i:57: Warning: 
++  Allocation not yet implemented
++  (\allocable{L}(p))
++[wp] predicate_unsupported.i:62: Warning: 
++  Allocation not yet implemented
++  (\allocable{L}(p))
++------------------------------------------------------------
++  Function f_alloc_ens
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 47, characters 6-29) in 'f_alloc_ens':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 45, characters 11-22) in 'f_alloc_ens':
++predicate_unsupported.i:45: warning from wp:
++ - Warning: Target turned to False, looking for context inconsistency
++   Reason: Allocation not yet implemented
++(\allocable{L}(p))
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 47, characters 6-29) in 'f_alloc_ens':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_alloc_ens':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_alloc_req
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 41, characters 6-29) in 'f_alloc_req':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 39, characters 11-17) in 'f_alloc_req':
++predicate_unsupported.i:37: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\allocable{L}(p))
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 41, characters 6-29) in 'f_alloc_req':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_alloc_req':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_dangling_req
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 34, characters 6-39) in 'f_dangling_req':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 32, characters 11-17) in 'f_dangling_req':
++predicate_unsupported.i:30: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Unsupported dangling non pointer
++Assume { Type: is_sint32(n). (* Pre-condition *) Have: 0 < n. }
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 34, characters 6-39) in 'f_dangling_req':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_dangling_req':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_good_in_ax
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 73, characters 6-28) in 'f_good_in_ax':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 71, characters 11-16) in 'f_good_in_ax':
++Assume { Type: is_sint32(x). (* Pre-condition *) Have: P_good_in_ax(x). }
++Prove: 0 < x.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 73, characters 6-28) in 'f_good_in_ax':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_good_in_ax':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_ind_ens
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 59, characters 6-27) in 'f_ind_ens':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 57, characters 11-23) in 'f_ind_ens':
++predicate_unsupported.i:57: warning from wp:
++ - Warning: Target turned to False, looking for context inconsistency
++   Reason: Allocation not yet implemented
++(\allocable{L}(p))
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 59, characters 6-27) in 'f_ind_ens':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_ind_ens':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_ind_req
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 66, characters 6-27) in 'f_ind_req':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 64, characters 11-17) in 'f_ind_req':
++predicate_unsupported.i:62: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\allocable{L}(p))
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 66, characters 6-27) in 'f_ind_req':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_ind_req':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_not_alloc_ens
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 53, characters 6-33) in 'f_not_alloc_ens':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 51, characters 11-24) in 'f_not_alloc_ens':
++predicate_unsupported.i:51: warning from wp:
++ - Warning: Ignored Hypothesis
++   Reason: Allocation not yet implemented
++(\allocable{L}(p))
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 53, characters 6-33) in 'f_not_alloc_ens':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_not_alloc_ens':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function f_ok_dangling
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 81, characters 6-31) in 'f_ok_dangling':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("predicate_unsupported.i", line 79, characters 11-29) in 'f_ok_dangling':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "predicate_unsupported.i", line 81, characters 6-31) in 'f_ok_dangling':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'f_ok_dangling':
++Prove: true.
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_acsl/predicate_unsupported.i b/plugins/wp/tests/wp_acsl/predicate_unsupported.i
+new file mode 100644
+index 00000000..fbf7850a
+--- /dev/null
++++ b/plugins/wp/tests/wp_acsl/predicate_unsupported.i
+@@ -0,0 +1,81 @@
++/* run.config
++   OPT:
++*/
++/* run.config_qualif
++   DONTRUN:
++*/
++
++/*@
++  predicate non_escaping_like{L}(void *s, integer n) =
++    \forall integer i; 0 <= i < n ==> !\dangling((char *)s + i);
++
++  predicate is_alloc(void *p) = \allocable(p);
++
++  predicate not_alloc(void *p) = !\allocable(p);
++
++  inductive ind_alloc(void *p) {
++    case c_alloc: \forall void *p; \allocable(p) ==> ind_alloc(p);
++  }
++
++  axiomatic AxMixed {
++    predicate bad_in_ax(void *p) = \allocable(p);
++    predicate good_in_ax(integer x) = x > 0;
++  }
++
++  predicate ok_not_dangling{L}(int **p) = !\dangling{L}(p);
++*/
++
++/*@
++  requires n > 0;
++  requires non_escaping_like(s, n);
++  assigns \nothing;
++  ensures \false;
++*/
++void f_dangling_req(void *s, int n) {}
++
++/*@
++  requires is_alloc(p);
++  assigns \nothing;
++  ensures \false;
++*/
++void f_alloc_req(void *p) {}
++
++/*@
++  assigns \nothing;
++  ensures is_alloc(p);
++*/
++void f_alloc_ens(void *p) {}
++
++/*@
++  assigns \nothing;
++  ensures !not_alloc(p);
++*/
++void f_not_alloc_ens(void *p) {}
++
++/*@
++  assigns \nothing;
++  ensures ind_alloc(p);
++*/
++void f_ind_ens(void *p) {}
++
++/*@
++  requires ind_alloc(p);
++  assigns \nothing;
++  ensures \false;
++*/
++void f_ind_req(void *p) {}
++
++/*@
++  requires good_in_ax(x);
++  assigns \nothing;
++  ensures x > 0;
++*/
++void f_good_in_ax(int x) {}
++
++/*@
++  requires \valid(p);
++  requires ok_not_dangling(p);
++  assigns \nothing;
++  ensures ok_not_dangling(p);
++*/
++void f_ok_dangling(int **p) {}
+-- 
+2.47.3
+

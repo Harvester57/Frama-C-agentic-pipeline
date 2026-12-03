@@ -252,6 +252,11 @@ patches: [
   "74-libc-reentrant-result-pointer-assigns.patch"
   "75-libc-syslog-string-axiomatic.patch"
   "80-kernel-hex-float-double-rounding.patch"
+  "91-kernel-fval-backward-cast-inf.patch"
+  "93-libc-realpath-overlapping-behaviors.patch"
+  "95-wp-dangling-in-predicate-soundness.patch"
+  "96-libc-freopen-stream-assigns.patch"
+  "97-libc-iconv-errno-missing-from.patch"
 ]
 extra-files: [
   ["01-eacsl-gcc-option-arguments-reparsed.patch" "sha256=1873c270edf29907e6419d3622a9565a759de55327ee5db91429a87f6d30a345"]
@@ -306,5 +311,10 @@ extra-files: [
   ["74-libc-reentrant-result-pointer-assigns.patch" "sha256=7a80fef7a3a52cbcdbd5a9b3bf17e49cd7024a611ae7c1cc0c9a41d2bdbc0714"]
   ["75-libc-syslog-string-axiomatic.patch" "sha256=86fede9b380b979e680891c37a8c92be987b5b04e60c2c501c3a68e42b9e9905"]
   ["80-kernel-hex-float-double-rounding.patch" "sha256=ba105fac26ea06897f245293b8abc97479ab3344f820f334abbffb6ce91eaeb6"]
+  ["91-kernel-fval-backward-cast-inf.patch" "sha256=942cd605ee078ebeaf7ce80ba58da0b3ae5c13f4660cb001084414b767d022d0"]
+  ["93-libc-realpath-overlapping-behaviors.patch" "sha256=b29955491e8dfe16d6d70d850f36b8f515a1bda0aa3b81a2d622ca22a8f0d708"]
+  ["95-wp-dangling-in-predicate-soundness.patch" "sha256=6003006fee71ee997ec0d6ba745f34ad112f9ffa15074e7112b8963165bdf700"]
+  ["96-libc-freopen-stream-assigns.patch" "sha256=a3f2479ea0fdea9c48ef29bc085a8209d9ccfded050153c152b47009348fd6d7"]
+  ["97-libc-iconv-errno-missing-from.patch" "sha256=9a80af466910c4b5dc3d8502e014505db2c03cae8219a9fcd52eb5c25c117b3c"]
 ]
 # END pipeline-patches

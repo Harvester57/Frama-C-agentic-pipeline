@@ -1,0 +1,461 @@
+From d32412599ca492222ce13f5464c63cbde319ff37 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Wed, 2 Dec 2026 23:35:22 +0000
+Subject: [PATCH] [kernel] preserve infinities in Float_interval.backward_cast
+
+When casting from a more precise floating-point format to a less precise
+one (e.g. Double to Single), Float_interval.backward_cast computed:
+
+  let b = F.prev_float dst b |> round |> F.next_float src in
+  let e = F.next_float dst e |> round |> F.prev_float src in
+
+Because F.prev_float dst (-inf) = -inf and F.next_float src (-inf) =
+-MAX_FINITE(src) (and symmetrically for +inf), this unsoundly dropped
+-inf from the lower bound and +inf from the upper bound. Under
+-warn-special-float none or -warn-special-float nan, Eva could falsely
+prove assertions such as d != -INFINITY or d != INFINITY and treat
+reachable branches (including null pointer dereferences) as dead code.
+
+Keep Cst.neg_infinity src when b is -inf and Cst.pos_infinity src when
+e is +inf, while leaving finite bounds and opposite-sign infinities
+(e.g. b = +inf for (float)d == +inf, which must still retain finite
+doubles overflowing to +inf) unchanged.
+---
+ plugins/eva/tests/float/backward_cast_inf.c   | 105 ++++++++++++++++++
+ plugins/eva/tests/float/fval_test.ml          |  66 +++++++++++
+ .../oracle/backward_cast_inf.0.res.oracle     |  93 ++++++++++++++++
+ .../oracle/backward_cast_inf.1.res.oracle     | 105 ++++++++++++++++++
+ .../abstract_interp/float_interval.ml         |  12 +-
+ 5 files changed, 379 insertions(+), 2 deletions(-)
+ create mode 100644 plugins/eva/tests/float/backward_cast_inf.c
+ create mode 100644 plugins/eva/tests/float/oracle/backward_cast_inf.0.res.oracle
+ create mode 100644 plugins/eva/tests/float/oracle/backward_cast_inf.1.res.oracle
+
+diff --git a/plugins/eva/tests/float/backward_cast_inf.c b/plugins/eva/tests/float/backward_cast_inf.c
+new file mode 100644
+index 00000000..fe356fe5
+--- /dev/null
++++ b/plugins/eva/tests/float/backward_cast_inf.c
+@@ -0,0 +1,105 @@
++/* run.config*
++   OPT: -eva @EVA_OPTIONS@ -warn-special-float none
++   OPT: -eva @EVA_OPTIONS@ -warn-special-float nan
++*/
++
++#include <float.h>
++#include <math.h>
++
++volatile int nondet;
++volatile double any_double;
++volatile long double any_long_double;
++
++/* Regression tests for Float_interval.backward_cast preserving -inf and +inf
++   when casting from a more precise floating-point format to a less precise
++   one (e.g. double -> float). */
++
++void test_neg_inf_le(void) {
++  double d = nondet ? -INFINITY : 0.0;
++  if ((float)d <= -1.0f) {
++    Frama_C_show_each_neg_inf_le(d);
++    /*@ check unknown: d != -INFINITY; */
++    if (d == -INFINITY) {
++      Frama_C_show_each_neg_inf_reached(d);
++      int *p = 0;
++      *p = 1;
++    }
++  }
++}
++
++void test_pos_inf_ge(void) {
++  double d = nondet ? INFINITY : 0.0;
++  if ((float)d >= 1.0f) {
++    Frama_C_show_each_pos_inf_ge(d);
++    /*@ check unknown: d != INFINITY; */
++    if (d == INFINITY) {
++      Frama_C_show_each_pos_inf_reached(d);
++      int *p = 0;
++      *p = 1;
++    }
++  }
++}
++
++void test_eq_inf(void) {
++  /* Both true infinities and finite doubles that overflow to float infinity
++     must be kept by backward_cast. */
++  double d1 = any_double;
++  if ((float)d1 == -INFINITY) {
++    Frama_C_show_each_eq_neg_inf(d1);
++    /*@ check unknown: d1 != -INFINITY; */
++    /*@ check unknown: d1 != -1e100; */
++    /*@ check true: d1 < -FLT_MAX; */
++  }
++
++  double d2 = any_double;
++  if ((float)d2 == INFINITY) {
++    Frama_C_show_each_eq_pos_inf(d2);
++    /*@ check unknown: d2 != INFINITY; */
++    /*@ check unknown: d2 != 1e100; */
++    /*@ check true: d2 > FLT_MAX; */
++  }
++
++  /* Singletons -INFINITY and +INFINITY must remain reachable. */
++  double ninf = -INFINITY;
++  if ((float)ninf == -INFINITY) {
++    Frama_C_show_each_singleton_neg_inf(ninf);
++  }
++  double pinf = INFINITY;
++  if ((float)pinf == INFINITY) {
++    Frama_C_show_each_singleton_pos_inf(pinf);
++  }
++}
++
++void test_finite_bounds_exclude_inf(void) {
++  /* Finite single-precision bounds must still exclude infinities. */
++  double d1 = any_double;
++  if ((float)d1 >= -0x1.fffffep+127f) {
++    Frama_C_show_each_ge_neg_flt_max(d1);
++    /*@ check true: d1 != -INFINITY; */
++  }
++
++  double d2 = any_double;
++  if ((float)d2 <= 0x1.fffffep+127f) {
++    Frama_C_show_each_le_pos_flt_max(d2);
++    /*@ check true: d2 != INFINITY; */
++  }
++}
++
++void test_long_double_cast(void) {
++  long double ld1 = any_long_double;
++  if ((float)ld1 <= -1.0f) {
++    /*@ check unknown: ld1 != -INFINITY; */
++  }
++  long double ld2 = any_long_double;
++  if ((double)ld2 >= 1.0) {
++    /*@ check unknown: ld2 != INFINITY; */
++  }
++}
++
++void main(void) {
++  test_neg_inf_le();
++  test_pos_inf_ge();
++  test_eq_inf();
++  test_finite_bounds_exclude_inf();
++  test_long_double_cast();
++}
+diff --git a/plugins/eva/tests/float/fval_test.ml b/plugins/eva/tests/float/fval_test.ml
+index 2221f302..319b14e5 100644
+--- a/plugins/eva/tests/float/fval_test.ml
++++ b/plugins/eva/tests/float/fval_test.ml
+@@ -272,10 +272,76 @@ let test_forward_comp () =
+   test_comp ~ne (>=) Rge ">=";
+   test_comp ~ne:true (<>) Rneq "<>"
+ 
++
++let test_backward_cast () =
++  let flt_max = Int32.float_of_bits 0x7f7fffffl in
++  let flt_true_min = Int32.float_of_bits 0x00000001l in
++  let flt_ovf = ldexp (2.0 -. ldexp 1.0 (-24)) 127 in
++  let single_pts =
++    [ -.infinity; -.flt_max; -120.; -1.5; -1.; -.flt_true_min; -0.;
++      0.; flt_true_min; 1.; 1.5; 120.; flt_max; infinity ]
++  in
++  let double_pts =
++    let base =
++      [ -.infinity; -.max_float; -1e100; -.flt_ovf; -.flt_max;
++        -120.; -1.5; -1.; -.flt_true_min; -. (flt_true_min /. 2.);
++        -.min_float; -0.; 0.; min_float; flt_true_min /. 2.;
++        flt_true_min; 1.; 1.5; 120.; flt_max; flt_ovf; 1e100;
++        max_float; infinity ]
++    in
++    List.concat_map
++      (fun x -> [Fc_float.prev_float Double x; x; Fc_float.next_float Double x])
++      base
++  in
++  let check_pair ~src ~dst dst_pts src_pts concrete_cast =
++    let check_itv (b, e) =
++      let check_nan ~nan_flag =
++        let dst_itv =
++          let itv = inject_range b e in
++          if nan_flag then join nan itv else itv
++        in
++        let res = backward_cast ~src ~dst dst_itv in
++        let check_val v =
++          let cv = concrete_cast v in
++          if is_included (inject cv) dst_itv then
++            let ok = match res with
++              | `Bottom -> false
++              | `Value r -> is_included (inject v) r
++            in
++            report (not ok)
++              "BWD_CAST %a <- %a: dst=%a v=%F (cast=%F) -> %a"
++              pretty_kind src pretty_kind dst
++              pretty dst_itv v cv
++              (Lattice_bounds.Bottom.pretty pretty) res
++        in
++        List.iter check_val ((0. /. 0.) :: src_pts)
++      in
++      check_nan ~nan_flag:false;
++      check_nan ~nan_flag:true
++    in
++    List.iter check_itv (product dst_pts);
++    let res_nan = backward_cast ~src ~dst nan in
++    let ok_nan = match res_nan with
++      | `Bottom -> false
++      | `Value r -> is_included nan r
++    in
++    report (not ok_nan)
++      "BWD_CAST %a <- %a: dst=NaN -> %a"
++      pretty_kind src pretty_kind dst
++      (Lattice_bounds.Bottom.pretty pretty) res_nan
++  in
++  check_pair ~src:Double ~dst:Single single_pts double_pts (round Single);
++  check_pair ~src:Single ~dst:Double double_pts single_pts (fun x -> x);
++  check_pair ~src:Single ~dst:Single single_pts single_pts (round Single);
++  check_pair ~src:Double ~dst:Double double_pts double_pts (fun x -> x);
++  check_pair ~src:Long_Double ~dst:Single single_pts double_pts (round Single);
++  check_pair ~src:Long_Double ~dst:Double double_pts double_pts (fun x -> x)
++
+ let main _ =
+   test_forward_unop ();
+   test_forward_binop ();
+   test_forward_comp ();
++  test_backward_cast ();
+ ;;
+ 
+ let () = Boot.Main.extend main
+diff --git a/plugins/eva/tests/float/oracle/backward_cast_inf.0.res.oracle b/plugins/eva/tests/float/oracle/backward_cast_inf.0.res.oracle
+new file mode 100644
+index 00000000..2ccbdceb
+--- /dev/null
++++ b/plugins/eva/tests/float/oracle/backward_cast_inf.0.res.oracle
+@@ -0,0 +1,93 @@
++[kernel] Parsing backward_cast_inf.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++  any_double ∈ [--..--]
++  any_long_double ∈ [--..--]
++[eva:progress] 
++  computing for function test_neg_inf_le <- main.
++  Called from backward_cast_inf.c:100.
++[eva:show] backward_cast_inf.c:20: 
++  Frama_C_show_each_neg_inf_le: [-inf .. -0.999999940395]
++[eva:alarm] backward_cast_inf.c:21: Warning: check 'unknown' got status unknown.
++[eva:show] backward_cast_inf.c:23: Frama_C_show_each_neg_inf_reached: {-inf}
++[eva:alarm] backward_cast_inf.c:25: Warning: 
++  out of bounds write. assert \valid(p);
++[eva] backward_cast_inf.c:25: Warning: 
++  all target addresses were invalid. This path is assumed to be dead.
++[eva:progress] Recording results for test_neg_inf_le
++[eva:progress] Done for function test_neg_inf_le
++[eva:progress] 
++  computing for function test_pos_inf_ge <- main.
++  Called from backward_cast_inf.c:101.
++[eva:show] backward_cast_inf.c:33: 
++  Frama_C_show_each_pos_inf_ge: [0.999999940395 .. inf]
++[eva:alarm] backward_cast_inf.c:34: Warning: check 'unknown' got status unknown.
++[eva:show] backward_cast_inf.c:36: Frama_C_show_each_pos_inf_reached: {inf}
++[eva:alarm] backward_cast_inf.c:38: Warning: 
++  out of bounds write. assert \valid(p);
++[eva] backward_cast_inf.c:38: Warning: 
++  all target addresses were invalid. This path is assumed to be dead.
++[eva:progress] Recording results for test_pos_inf_ge
++[eva:progress] Done for function test_pos_inf_ge
++[eva:progress] 
++  computing for function test_eq_inf <- main.
++  Called from backward_cast_inf.c:102.
++[eva:show] backward_cast_inf.c:48: 
++  Frama_C_show_each_eq_neg_inf: [-inf .. -3.40282346639e+38]
++[eva:alarm] backward_cast_inf.c:49: Warning: check 'unknown' got status unknown.
++[eva:alarm] backward_cast_inf.c:50: Warning: check 'unknown' got status unknown.
++[eva:progress] backward_cast_inf.c:51: check 'true' got status valid.
++[eva:show] backward_cast_inf.c:56: 
++  Frama_C_show_each_eq_pos_inf: [3.40282346639e+38 .. inf]
++[eva:alarm] backward_cast_inf.c:57: Warning: check 'unknown' got status unknown.
++[eva:alarm] backward_cast_inf.c:58: Warning: check 'unknown' got status unknown.
++[eva:progress] backward_cast_inf.c:59: check 'true' got status valid.
++[eva:show] backward_cast_inf.c:65: Frama_C_show_each_singleton_neg_inf: {-inf}
++[eva:show] backward_cast_inf.c:69: Frama_C_show_each_singleton_pos_inf: {inf}
++[eva:progress] Recording results for test_eq_inf
++[eva:progress] Done for function test_eq_inf
++[eva:progress] 
++  computing for function test_finite_bounds_exclude_inf <- main.
++  Called from backward_cast_inf.c:103.
++[eva:show] backward_cast_inf.c:77: 
++  Frama_C_show_each_ge_neg_flt_max: [-1.79769313486e+308 .. inf] ∪ {NaN}
++[eva:progress] backward_cast_inf.c:78: check 'true' got status valid.
++[eva:show] backward_cast_inf.c:83: 
++  Frama_C_show_each_le_pos_flt_max: [-inf .. 1.79769313486e+308] ∪ {NaN}
++[eva:progress] backward_cast_inf.c:84: check 'true' got status valid.
++[eva:progress] Recording results for test_finite_bounds_exclude_inf
++[eva:progress] Done for function test_finite_bounds_exclude_inf
++[eva:progress] 
++  computing for function test_long_double_cast <- main.
++  Called from backward_cast_inf.c:104.
++[eva:alarm] backward_cast_inf.c:91: Warning: check 'unknown' got status unknown.
++[eva:alarm] backward_cast_inf.c:95: Warning: check 'unknown' got status unknown.
++[eva:progress] Recording results for test_long_double_cast
++[eva:progress] Done for function test_long_double_cast
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] backward_cast_inf.c:25: 
++  assertion 'Eva,mem_access' got final status invalid.
++[eva] backward_cast_inf.c:38: 
++  assertion 'Eva,mem_access' got final status invalid.
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_eq_inf:
++  d1 ∈ [-inf .. inf] ∪ {NaN}
++  d2 ∈ [-inf .. inf] ∪ {NaN}
++  ninf ∈ {-inf}
++  pinf ∈ {inf}
++[eva:final-states] Values at end of function test_finite_bounds_exclude_inf:
++  d1 ∈ [-inf .. inf] ∪ {NaN}
++  d2 ∈ [-inf .. inf] ∪ {NaN}
++[eva:final-states] Values at end of function test_long_double_cast:
++  ld1 ∈ [-inf .. inf] ∪ {NaN}
++  ld2 ∈ [-inf .. inf] ∪ {NaN}
++[eva:final-states] Values at end of function test_neg_inf_le:
++  d ∈ [-1.79769313486e+308 .. 0.]
++[eva:final-states] Values at end of function test_pos_inf_ge:
++  d ∈ [0. .. 1.79769313486e+308]
++[eva:final-states] Values at end of function main:
++  
+diff --git a/plugins/eva/tests/float/oracle/backward_cast_inf.1.res.oracle b/plugins/eva/tests/float/oracle/backward_cast_inf.1.res.oracle
+new file mode 100644
+index 00000000..0bca14eb
+--- /dev/null
++++ b/plugins/eva/tests/float/oracle/backward_cast_inf.1.res.oracle
+@@ -0,0 +1,105 @@
++[kernel] Parsing backward_cast_inf.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++  any_double ∈ [--..--]
++  any_long_double ∈ [--..--]
++[eva:progress] 
++  computing for function test_neg_inf_le <- main.
++  Called from backward_cast_inf.c:100.
++[eva:show] backward_cast_inf.c:20: 
++  Frama_C_show_each_neg_inf_le: [-inf .. -0.999999940395]
++[eva:alarm] backward_cast_inf.c:21: Warning: check 'unknown' got status unknown.
++[eva:show] backward_cast_inf.c:23: Frama_C_show_each_neg_inf_reached: {-inf}
++[eva:alarm] backward_cast_inf.c:25: Warning: 
++  out of bounds write. assert \valid(p);
++[eva] backward_cast_inf.c:25: Warning: 
++  all target addresses were invalid. This path is assumed to be dead.
++[eva:progress] Recording results for test_neg_inf_le
++[eva:progress] Done for function test_neg_inf_le
++[eva:progress] 
++  computing for function test_pos_inf_ge <- main.
++  Called from backward_cast_inf.c:101.
++[eva:show] backward_cast_inf.c:33: 
++  Frama_C_show_each_pos_inf_ge: [0.999999940395 .. inf]
++[eva:alarm] backward_cast_inf.c:34: Warning: check 'unknown' got status unknown.
++[eva:show] backward_cast_inf.c:36: Frama_C_show_each_pos_inf_reached: {inf}
++[eva:alarm] backward_cast_inf.c:38: Warning: 
++  out of bounds write. assert \valid(p);
++[eva] backward_cast_inf.c:38: Warning: 
++  all target addresses were invalid. This path is assumed to be dead.
++[eva:progress] Recording results for test_pos_inf_ge
++[eva:progress] Done for function test_pos_inf_ge
++[eva:progress] 
++  computing for function test_eq_inf <- main.
++  Called from backward_cast_inf.c:102.
++[eva:alarm] backward_cast_inf.c:46: Warning: 
++  NaN double value. assert ¬\is_NaN(any_double);
++[eva:show] backward_cast_inf.c:48: 
++  Frama_C_show_each_eq_neg_inf: [-inf .. -3.40282346639e+38]
++[eva:alarm] backward_cast_inf.c:49: Warning: check 'unknown' got status unknown.
++[eva:alarm] backward_cast_inf.c:50: Warning: check 'unknown' got status unknown.
++[eva:progress] backward_cast_inf.c:51: check 'true' got status valid.
++[eva:alarm] backward_cast_inf.c:54: Warning: 
++  NaN double value. assert ¬\is_NaN(any_double);
++[eva:show] backward_cast_inf.c:56: 
++  Frama_C_show_each_eq_pos_inf: [3.40282346639e+38 .. inf]
++[eva:alarm] backward_cast_inf.c:57: Warning: check 'unknown' got status unknown.
++[eva:alarm] backward_cast_inf.c:58: Warning: check 'unknown' got status unknown.
++[eva:progress] backward_cast_inf.c:59: check 'true' got status valid.
++[eva:show] backward_cast_inf.c:65: Frama_C_show_each_singleton_neg_inf: {-inf}
++[eva:show] backward_cast_inf.c:69: Frama_C_show_each_singleton_pos_inf: {inf}
++[eva:progress] Recording results for test_eq_inf
++[eva:progress] Done for function test_eq_inf
++[eva:progress] 
++  computing for function test_finite_bounds_exclude_inf <- main.
++  Called from backward_cast_inf.c:103.
++[eva:alarm] backward_cast_inf.c:75: Warning: 
++  NaN double value. assert ¬\is_NaN(any_double);
++[eva:show] backward_cast_inf.c:77: 
++  Frama_C_show_each_ge_neg_flt_max: [-1.79769313486e+308 .. inf]
++[eva:progress] backward_cast_inf.c:78: check 'true' got status valid.
++[eva:alarm] backward_cast_inf.c:81: Warning: 
++  NaN double value. assert ¬\is_NaN(any_double);
++[eva:show] backward_cast_inf.c:83: 
++  Frama_C_show_each_le_pos_flt_max: [-inf .. 1.79769313486e+308]
++[eva:progress] backward_cast_inf.c:84: check 'true' got status valid.
++[eva:progress] Recording results for test_finite_bounds_exclude_inf
++[eva:progress] Done for function test_finite_bounds_exclude_inf
++[eva:progress] 
++  computing for function test_long_double_cast <- main.
++  Called from backward_cast_inf.c:104.
++[eva:alarm] backward_cast_inf.c:89: Warning: 
++  NaN long double value. assert ¬\is_NaN(any_long_double);
++[eva:alarm] backward_cast_inf.c:91: Warning: check 'unknown' got status unknown.
++[eva:alarm] backward_cast_inf.c:93: Warning: 
++  NaN long double value. assert ¬\is_NaN(any_long_double);
++[eva:alarm] backward_cast_inf.c:95: Warning: check 'unknown' got status unknown.
++[eva:progress] Recording results for test_long_double_cast
++[eva:progress] Done for function test_long_double_cast
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] backward_cast_inf.c:25: 
++  assertion 'Eva,mem_access' got final status invalid.
++[eva] backward_cast_inf.c:38: 
++  assertion 'Eva,mem_access' got final status invalid.
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_eq_inf:
++  d1 ∈ [-inf .. inf]
++  d2 ∈ [-inf .. inf]
++  ninf ∈ {-inf}
++  pinf ∈ {inf}
++[eva:final-states] Values at end of function test_finite_bounds_exclude_inf:
++  d1 ∈ [-inf .. inf]
++  d2 ∈ [-inf .. inf]
++[eva:final-states] Values at end of function test_long_double_cast:
++  ld1 ∈ [-inf .. inf]
++  ld2 ∈ [-inf .. inf]
++[eva:final-states] Values at end of function test_neg_inf_le:
++  d ∈ [-1.79769313486e+308 .. 0.]
++[eva:final-states] Values at end of function test_pos_inf_ge:
++  d ∈ [0. .. 1.79769313486e+308]
++[eva:final-states] Values at end of function main:
++  
+diff --git a/src/kernel/services/abstract_interp/float_interval.ml b/src/kernel/services/abstract_interp/float_interval.ml
+index 25b2cb5c..2e9f57b4 100644
+--- a/src/kernel/services/abstract_interp/float_interval.ml
++++ b/src/kernel/services/abstract_interp/float_interval.ml
+@@ -1097,8 +1097,16 @@ module Make (F: Float_sig.S) = struct
+            [itv] when converted into [dst] precision.
+            We could probably compute more precise bounds here. *)
+         let round = F.round_to_precision Near src in
+-        let b = F.prev_float dst b |> round |> F.next_float src in
+-        let e = F.next_float dst e |> round |> F.prev_float src in
++        let b =
++          if Cmp.is_neg_infinity b
++          then Cst.neg_infinity src
++          else F.prev_float dst b |> round |> F.next_float src
++        in
++        let e =
++          if Cmp.is_pos_infinity e
++          then Cst.pos_infinity src
++          else F.next_float dst e |> round |> F.prev_float src
++        in
+         `Value (FRange.inject ~nan b e)
+       else
+         `Value itv
+-- 
+2.47.3
+

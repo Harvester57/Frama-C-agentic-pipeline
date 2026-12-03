@@ -363,6 +363,36 @@ FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
         None,
         "kernel: single-round hexadecimal floating-point literals with exact Z arithmetic (soundness)",
     ),
+    PatchSpec(
+        "91-kernel-fval-backward-cast-inf.patch",
+        "unfiled-91",
+        None,
+        "kernel: preserve +/-INFINITY in Float_interval.backward_cast (soundness)",
+    ),
+    PatchSpec(
+        "93-libc-realpath-overlapping-behaviors.patch",
+        "unfiled-93",
+        None,
+        "libc: fix realpath overlapping filesystem_error behavior and missing assigns (soundness)",
+    ),
+    PatchSpec(
+        "95-wp-dangling-in-predicate-soundness.patch",
+        "unfiled-95",
+        None,
+        "wp: compile predicate and inductive definitions with NoPolarity so unsupported predicates do not prove \\false (soundness)",
+    ),
+    PatchSpec(
+        "96-libc-freopen-stream-assigns.patch",
+        "unfiled-96",
+        None,
+        "libc: fix freopen and fdopen &__fc_fopen assigns and freopen \\result == stream (soundness)",
+    ),
+    PatchSpec(
+        "97-libc-iconv-errno-missing-from.patch",
+        "unfiled-97",
+        None,
+        "libc: fix iconv.h missing \\from, missing \\result, and pointer/buffer assigns (soundness)",
+    ),
 )
 
 # Curated Tier 1 MetAcsl patches applied in order onto 0.12~beta.
