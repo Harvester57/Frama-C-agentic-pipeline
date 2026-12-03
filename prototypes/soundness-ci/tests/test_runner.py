@@ -173,6 +173,148 @@ def test_checked_in_allowlist_is_valid() -> None:
     assert "ival_backward_mult_int_left" in ops
     assert "fval_backward_cast" in ops
     assert "ival_complement_int_under" in ops
+    assert "ival_c_rem" in ops
+    crash_ops = runner.load_allowlist_crashes(allowlist_path)
+    assert "fval_backward_add" in crash_ops
+    assert "fval_backward_sub" in crash_ops
+    # Crash-only allowlist must not blanket-allowlist SMT soundness bugs in backward_add/sub.
+    assert "fval_backward_add" not in ops
+    assert "fval_backward_sub" not in ops
+
+
+@pytest.mark.unit
+def test_crash_record_handling_and_crash_only_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    jsonl = tmp_path / "crash_probe.jsonl"
+    fv = {
+        "kind": "fval",
+        "prec": "double",
+        "min_hex": "0x3ff0000000000000",
+        "max_hex": "0x4000000000000000",
+        "nan": False,
+    }
+    rows = [
+        {
+            "schema_version": 1,
+            "id": "fval_backward_add_000001",
+            "domain": "fval_bwd",
+            "op": "fval_backward_add",
+            "params": {"prec": "double"},
+            "inputs": {"left": fv, "right": fv, "result": fv},
+            "output": {"kind": "crash", "message": "AbortFatal: Invalid bounds for float interval: -nan .. inf"},
+            "pretty": "fval_backward_add[double](...) -> CRASH(AbortFatal: Invalid bounds for float interval: -nan .. inf)",
+        },
+        {
+            "schema_version": 1,
+            "id": "fval_backward_add_000002",
+            "domain": "fval_bwd",
+            "op": "fval_backward_add",
+            "params": {"prec": "double"},
+            "inputs": {"left": fv, "right": fv, "result": fv},
+            "output": {"kind": "pair", "left": fv, "right": fv},
+            "pretty": "fval_backward_add[double](...) -> ([1..2], [1..2])",
+        },
+    ]
+    jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    # 1. Crash-only allowlist allows the CRASH record when the SMT record is sound.
+    def fake_verify_sound_smt(items, **_kwargs):
+        out: list[tuple[CheckResult, EncodedQuery]] = []
+        for rec, q in items:
+            if q.precheck_failure is not None:
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="unsound",
+                    pretty=rec.pretty,
+                    elapsed_ms=0.0,
+                    logic=q.logic,
+                    detail=q.precheck_failure,
+                )
+            else:
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="sound",
+                    pretty=rec.pretty,
+                    elapsed_ms=0.5,
+                    logic=q.logic,
+                )
+            out.append((res, q))
+        return out
+
+    monkeypatch.setattr(runner, "verify_queries", fake_verify_sound_smt)
+    allow = tmp_path / "allow.json"
+    allow.write_text(
+        json.dumps({"allowlisted_ops": [], "allowlisted_crash_ops": ["fval_backward_add"]}), encoding="utf-8"
+    )
+
+    out_ok = tmp_path / "crash_allowlisted"
+    rc_ok = runner.main(
+        ["--mode", "local", "--input-jsonl", str(jsonl), "--allowlist", str(allow), "--out", str(out_ok)]
+    )
+    assert rc_ok == 0
+    rep_ok = json.loads((out_ok / "report.json").read_text(encoding="utf-8"))
+    assert rep_ok["totals"]["unsound"] == 0
+    assert rep_ok["totals"]["unsound_allowlisted"] == 1
+    assert "CRASH" in (out_ok / "summary.md").read_text(encoding="utf-8")
+
+    # Without allowlist, crash fails with rc=1 and does not emit an empty SMT-LIB2 reproducer block.
+    out_strict = tmp_path / "crash_strict"
+    rc_strict = runner.main(["--mode", "local", "--input-jsonl", str(jsonl), "--out", str(out_strict)])
+    assert rc_strict == 1
+    assert "Standalone SMT-LIB2 Reproducers" not in (out_strict / "summary.md").read_text(encoding="utf-8")
+
+    # 2. Crash-only allowlist MUST NOT swallow a real SMT soundness bug for the same op.
+    def fake_verify_smt_bug(items, **_kwargs):
+        out: list[tuple[CheckResult, EncodedQuery]] = []
+        for rec, q in items:
+            if q.precheck_failure is not None:
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="unsound",
+                    pretty=rec.pretty,
+                    elapsed_ms=0.0,
+                    logic=q.logic,
+                    detail=q.precheck_failure,
+                )
+            else:
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="unsound",
+                    pretty=rec.pretty,
+                    elapsed_ms=1.0,
+                    logic=q.logic,
+                    witness="((x 1.0) (y 2.0))",
+                    cross_check="cvc5:unsound",
+                )
+            out.append((res, q))
+        return out
+
+    monkeypatch.setattr(runner, "verify_queries", fake_verify_smt_bug)
+    out_mixed = tmp_path / "crash_and_smt_bug"
+    rc_mixed = runner.main(
+        ["--mode", "local", "--input-jsonl", str(jsonl), "--allowlist", str(allow), "--out", str(out_mixed)]
+    )
+    assert rc_mixed == 1
+    rep_mixed = json.loads((out_mixed / "report.json").read_text(encoding="utf-8"))
+    assert rep_mixed["totals"]["unsound"] == 1
+    assert rep_mixed["totals"]["unsound_allowlisted"] == 1
+    assert (out_mixed / "counterexamples" / "fval_backward_add_000002.smt2").exists()
+    assert not (out_mixed / "counterexamples" / "fval_backward_add_000001.smt2").exists()
+
+
+@pytest.mark.unit
+def test_workflow_preserves_summary_on_nonzero_exit() -> None:
+    wf = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "soundness-ci.yml"
+    text = wf.read_text(encoding="utf-8")
+    assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.runner" in text
+    assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.libc_audit" in text
 
 
 @pytest.mark.unit

@@ -436,6 +436,18 @@ FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
         None,
         "libc: fix iconv.h missing \\from, missing \\result, and pointer/buffer assigns (soundness)",
     ),
+    PatchSpec(
+        "98-kernel-ival-c-rem-max-zero.patch",
+        "unfiled-98",
+        None,
+        "kernel: fix Int_interval.c_rem returning Bottom when min2 < 0 and max2 = 0 (soundness)",
+    ),
+    PatchSpec(
+        "99-kernel-fval-backward-add-inf-crash.patch",
+        "unfiled-99",
+        None,
+        "kernel: narrow other to finite values in Float_interval.backward_add_one to avoid -nan .. inf crash",
+    ),
 )
 
 # Curated Tier 1 MetAcsl patches applied in order onto 0.12~beta.

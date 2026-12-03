@@ -26,7 +26,7 @@ python tools/upstream_audit/file_upstream.py check            # validate all iss
 python tools/upstream_audit/file_upstream.py check NN         # validate one package
 ```
 
-`file_upstream.py show`, `issue`, and `mr` also run this check automatically and refuse to post any non-compliant draft or any `Tracker: pub/meta` text onto `pub/frama-c`. All issue drafts in this folder (01 through 97) pass `file_upstream.py check`.
+`file_upstream.py show`, `issue`, and `mr` also run this check automatically and refuse to post any non-compliant draft or any `Tracker: pub/meta` text onto `pub/frama-c`. All issue drafts in this folder (01 through 99) pass `file_upstream.py check`.
 
 ---
 
@@ -89,15 +89,18 @@ and deliberately has no file in this folder pending an owner disclosure-channel 
 `34.0~beta`) are **not filed** (filing remains paused pending `#2832`): all three MR texts hold
 `#<issue>` and leave the CONTRIBUTING/CLA checkboxes unticked.
 
-91 to 97 (7 packages from Soundness CI Prototypes 1 & 2, drafted and validated on 2026-12-03
+91 to 99 (9 packages from Soundness CI Prototypes 1 & 2, drafted and validated on 2026-12-03
 against `master` `382121def1` and `34.0~beta`: 91 for `Float_interval.backward_cast` dropping
 `+/-INFINITY`, 92 for unclamped `Int_interval.complement_under` and `Int_set.complement_under`,
 93 for `realpath` overlapping behaviors and missing assigns, 94 for `aligned_alloc`
 `__STDC_VERSION__` typos, 95 for WP `LogicCompiler.ml` `` `Positive `` polarity soundness bug on
 unsupported predicates/inductives, 96 for `freopen` and `fdopen` `&__fc_fopen` assigns and
-`freopen` `\result == stream`, and 97 for `<iconv.h>` missing `\from`, missing `\result`, and
-precedence/pointer-update assigns) are **not filed** (filing remains paused pending `#2832`): all
-seven MR texts hold `#<issue>` and leave the CONTRIBUTING/CLA checkboxes unticked.
+`freopen` `\result == stream`, 97 for `<iconv.h>` missing `\from`, missing `\result`, and
+precedence/pointer-update assigns, 98 for `Int_interval.c_rem` returning bottom on `[min2..0]`
+divisors and silently passing false E-ACSL quantified assertions, and 99 for
+`Float_interval.backward_add_one` aborting with `Invalid bounds for float interval: -nan .. inf`
+in Kernel/Eva) are **not filed** (filing remains paused pending `#2832`): all nine MR texts hold
+`#<issue>` and leave the CONTRIBUTING/CLA checkboxes unticked.
 
 Every other text of this folder is filed (01 to 27 on 2026-11-15, 28 to 42 on 2026-11-18), and
 their placeholders now hold the real numbers. For a new package, write `#<issue>` for its own issue and

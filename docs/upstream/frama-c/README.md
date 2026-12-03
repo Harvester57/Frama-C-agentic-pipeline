@@ -24,12 +24,12 @@ The former `./pub-frama-c_work_items_2026-11-09.csv` snapshot (202 upstream item
 
 This section is newer than the ones below and wins where they differ.
 
-- **Drafted and validated from Soundness CI Prototypes 1 & 2, not filed: 91 to 97** (2026-12-03).
+- **Drafted and validated from Soundness CI Prototypes 1 & 2, not filed: 91 to 99** (2026-12-03).
   Every finding underwent clean-slate independent investigation, live read-only `pub/frama-c` API
-  deduplication (0 duplicates across all 7), reproduction on both stock `34.0~beta` and upstream
+  deduplication (0 duplicates across all 9), reproduction on both stock `34.0~beta` and upstream
   `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`, minimal single-commit patching on
   `382121def1`, fail-before / pass-after regression testing, touched upstream ptest suites, and
-  `file_upstream.py check` (7/7 passed, 0 warnings). Filing remains paused pending `#2832` (zero
+  `file_upstream.py check` (9/9 passed, 0 warnings). Filing remains paused pending `#2832` (zero
   upstream network writes performed):
   - **Package `91` (`91-kernel-fval-backward-cast-inf`, Eva soundness):** `Float_interval.backward_cast`
     (`src/kernel/services/abstract_interp/float_interval.ml:1094-1102`) drops `+/-INFINITY` on
@@ -131,12 +131,47 @@ This section is newer than the ones below and wins where they differ.
     [`./repro/97-libc-iconv-errno-missing-from.c`](./repro/97-libc-iconv-errno-missing-from.c),
     [`./patches/97-libc-iconv-errno-missing-from.patch`](./patches/97-libc-iconv-errno-missing-from.patch)
     (commit `4872692a55`). Local `opam/` queue candidate: **YES**.
+  - **Package `98` (`98-kernel-ival-c-rem-max-zero`, Kernel / E-ACSL soundness):**
+    `Int_interval.c_rem` (`src/kernel/services/abstract_interp/int_interval.ml:641`) tests
+    `Z.is_zero max2` instead of `Z.is_zero min2 && Z.is_zero max2`, returning `` `Bottom `` for any
+    bounded interval divisor `[min2..0]` with `min2 < 0`. Reproduces end-to-end in E-ACSL on clean
+    division-by-zero-free quantifiers (`-1000000 <= y < 0 && (x % y) * 3000000 < 0`), where E-ACSL
+    maps bottom to 32-bit `int` and silently exits `0` on a mathematically false assertion while
+    `-e-acsl-gmp-only` aborts (`134`). Fix replaces the check with `Z.is_zero min2 && Z.is_zero max2`
+    (exhaustive unsound counts drop `749/11449` and `42/484` to `0`; passes `tests/misc`,
+    `plugins/e-acsl/tests`, and `plugins/eva/tests/value/modulo.i`; stacks cleanly with `92`).
+    Files: [`./frama-c-kernel-ival-c-rem-max-zero.md`](./frama-c-kernel-ival-c-rem-max-zero.md),
+    [`./filing/98-kernel-ival-c-rem-max-zero-issue.md`](./filing/98-kernel-ival-c-rem-max-zero-issue.md),
+    [`./filing/98-kernel-ival-c-rem-max-zero-mr.md`](./filing/98-kernel-ival-c-rem-max-zero-mr.md),
+    [`./repro/98-kernel-ival-c-rem-max-zero.sh`](./repro/98-kernel-ival-c-rem-max-zero.sh) +
+    [`./repro/98-kernel-ival-c-rem-max-zero.c`](./repro/98-kernel-ival-c-rem-max-zero.c),
+    [`./patches/98-kernel-ival-c-rem-max-zero.patch`](./patches/98-kernel-ival-c-rem-max-zero.patch)
+    (commit `8edbef5154`). Local `opam/` queue candidate: **YES**.
+  - **Package `99` (`99-kernel-fval-backward-add-inf-crash`, Kernel / Eva internal error crash):**
+    `Float_interval.Make.backward_add_one` (`src/kernel/services/abstract_interp/float_interval.ml:795-806`,
+    called by `Fval.backward_add` and `Fval.backward_sub`) aborts with
+    `Kernel.fatal "Invalid bounds for float interval: -nan .. inf"` when `result` is finite with
+    lower bound `-DBL_MAX`/`-FLT_MAX` and `other` is `{-inf}` or `{-inf; NaN}` (or `right` is
+    `{+inf}`/`{+inf; NaN}` in `backward_sub`), because `prev_float_ieee` yields `-inf`,
+    `(-inf) - (-inf) = -nan`, and total-order `Cmp.le (-nan) (+inf)` is true. Reachable directly
+    from Eva on C code under `-warn-special-float none` or `nan` (exit `4`). Fix narrows `other`
+    with `backward_is_finite ~positive:true prec other` inside `reduced_for_finite_values`, proved
+    sound via Z3 `QF_FPBV` (3 lemmas `unsat` across `Float16`/`Float32`/`Float64`) and exhaustive
+    checks (`36 -> 0` crashes each for `Double` and `Single`; passes `tests/misc` and
+    `plugins/eva/tests/float`; stacks cleanly with `91`). Files:
+    [`./frama-c-kernel-fval-backward-add-inf-crash.md`](./frama-c-kernel-fval-backward-add-inf-crash.md),
+    [`./filing/99-kernel-fval-backward-add-inf-crash-issue.md`](./filing/99-kernel-fval-backward-add-inf-crash-issue.md),
+    [`./filing/99-kernel-fval-backward-add-inf-crash-mr.md`](./filing/99-kernel-fval-backward-add-inf-crash-mr.md),
+    [`./repro/99-kernel-fval-backward-add-inf-crash.sh`](./repro/99-kernel-fval-backward-add-inf-crash.sh) +
+    [`./repro/99-kernel-fval-backward-add-inf-crash.ml`](./repro/99-kernel-fval-backward-add-inf-crash.ml),
+    [`./patches/99-kernel-fval-backward-add-inf-crash.patch`](./patches/99-kernel-fval-backward-add-inf-crash.patch)
+    (commit `93bf7f33`). Local `opam/` queue candidate: **YES**.
   - **Synced to local `opam/` patch queue (2026-12-03, on owner go-ahead):** packages `67`, `76`,
-    `88`, `89`, `90`, `91`, `92`, `93`, `94`, `95`, `96`, and `97` were synced via
+    `88`, `89`, `90`, `91`, `92`, `93`, `94`, `95`, `96`, `97`, `98`, and `99` were synced via
     [`../../../tools/sync_opam_patches.py`](../../../tools/sync_opam_patches.py) into
-    `opam/packages/frama-c/frama-c.34.0~beta/` (64 Frama-C patches + 4 MetAcsl patches; all 64
+    `opam/packages/frama-c/frama-c.34.0~beta/` (66 Frama-C patches + 4 MetAcsl patches; all 66
     apply cleanly with `patch -p1 --fuzz=0` onto stock `frama-c-34.0-beta-Selenium.tar.gz`, build
-    cleanly with `dune`, and pass all 12 standalone reproducers).
+    cleanly with `dune`, and pass all 14 standalone reproducers).
 
 ---
 
@@ -960,8 +995,10 @@ All paths below are relative to this folder.
 | 95 | WP | `LogicCompiler.ml` compiles `predicate`/`inductive` definitions with `` `Positive `` polarity, collapsing unsupported `\dangling`/`\allocable`/etc. (e.g. `non_escaping`) to `false`/`true` and proving `\false` (**soundness**) | [draft](./frama-c-wp-dangling-in-predicate-soundness.md) | [issue](./filing/95-wp-dangling-in-predicate-soundness-issue.md), **not filed** | [MR](./filing/95-wp-dangling-in-predicate-soundness-mr.md), **not opened** | [sh](./repro/95-wp-dangling-in-predicate-soundness.sh) | [validated](./patches/95-wp-dangling-in-predicate-soundness.patch) on `382121def1` (`LogicCompiler.ml`) |
 | 96 | Libc | `freopen` and `fdopen`: `assigns ... \from &__fc_fopen` produces Eva garbled mix, and `freopen` ensures `\result \in &__fc_fopen[..]` making `f == stdin` dead code (**soundness**) | [draft](./frama-c-libc-freopen-stream-assigns.md) | [issue](./filing/96-libc-freopen-stream-assigns-issue.md), **not filed** | [MR](./filing/96-libc-freopen-stream-assigns-mr.md), **not opened** | [sh](./repro/96-libc-freopen-stream-assigns.sh) | [validated](./patches/96-libc-freopen-stream-assigns.patch) on `382121def1` (`share/libc/stdio.h`; stacks 3-way with 72, 76) |
 | 97 | Libc | `<iconv.h>`: missing `\from` on `assigns errno` (Eva User Error), missing `\result` assigns, `*outbuf[...]` precedence bug, and missing pointer/length assigns causing dead code (**soundness**) | [draft](./frama-c-libc-iconv-errno-missing-from.md) | [issue](./filing/97-libc-iconv-errno-missing-from-issue.md), **not filed** | [MR](./filing/97-libc-iconv-errno-missing-from-mr.md), **not opened** | [sh](./repro/97-libc-iconv-errno-missing-from.sh) | [validated](./patches/97-libc-iconv-errno-missing-from.patch) on `382121def1` (`share/libc/iconv.h`) |
+| 98 | Kernel / E-ACSL | `Int_interval.c_rem` checks `Z.is_zero max2` instead of both bounds, returning `Bottom` for `[min2..0]` divisors and causing E-ACSL to silently pass false quantified assertions (**soundness**) | [draft](./frama-c-kernel-ival-c-rem-max-zero.md) | [issue](./filing/98-kernel-ival-c-rem-max-zero-issue.md), **not filed** | [MR](./filing/98-kernel-ival-c-rem-max-zero-mr.md), **not opened** | [sh](./repro/98-kernel-ival-c-rem-max-zero.sh) | [validated](./patches/98-kernel-ival-c-rem-max-zero.patch) on `382121def1` (`int_interval.ml`; stacks with 92) |
+| 99 | Kernel / Eva | `Float_interval.backward_add_one` crashes with `Kernel.fatal "Invalid bounds for float interval: -nan .. inf"` on `-DBL_MAX`/`-FLT_MAX` result and `{-inf}`/`{+inf}` operand (reachable from Eva) | [draft](./frama-c-kernel-fval-backward-add-inf-crash.md) | [issue](./filing/99-kernel-fval-backward-add-inf-crash-issue.md), **not filed** | [MR](./filing/99-kernel-fval-backward-add-inf-crash-mr.md), **not opened** | [sh](./repro/99-kernel-fval-backward-add-inf-crash.sh) | [validated](./patches/99-kernel-fval-backward-add-inf-crash.patch) on `382121def1` (`float_interval.ml`; stacks with 91) |
 
-Not filed, by decision (see the catalog): Issues 2, 6, 7 and 11. 43 to 97 wait for the owner's
+Not filed, by decision (see the catalog): Issues 2, 6, 7 and 11. 43 to 99 wait for the owner's
 go-ahead; `H13` ([private draft](./frama-c-kernel-compilation-db-quoting.md)) awaits an explicit
 disclosure-channel decision and has no public filing text.
 

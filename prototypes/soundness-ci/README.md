@@ -109,12 +109,14 @@ PYTHONPATH=/soundness-ci/src python3 -m soundness_ci.runner \
 
 Measured with `--profile quick --seed 42 --workers 4 --timeout-ms 2000` (`z3` primary, `cvc5` cross-check and fallback):
 
-- **Wall time:** `84.92s` (probe `0.34s`, SMT verification `84.58s`)
-- **Totals:** `8,548` checked — `8,513` sound (`1,372` trivial), `28` unsound (all `28` independently confirmed `cvc5:unsound`), `0` unknown, `7` timeout (2 `double` `fval_div` + 5 `double` `fval_sqrt`), `0` error.
-- **Confirmed kernel bugs surfaced on first run (all 3 tracked in [`./allowlist.json`](./allowlist.json)):**
-  1. `ival_backward_mult_int_left` (`21` cases): re-confirms known upstream bug `89` (`src/kernel/services/abstract_interp/ival.ml` passing `Z.one` instead of `Z.minus_one` when `right` straddles `0`).
+- **Wall time:** `86.48s` (probe `0.40s`, SMT verification `86.08s`)
+- **Totals:** `8,851` checked — `8,798` sound (`1,459` trivial), `45` allowlisted unsound/crash (`39` SMT counterexamples independently confirmed `cvc5:unsound` + `6` captured kernel `AbortFatal` crashes), `0` unexpected unsound, `0` unknown, `8` timeout (`3` `fval_div` + `5` `fval_sqrt`), `0` error.
+- **Confirmed kernel bugs surfaced in `--profile quick` (all tracked in [`./allowlist.json`](./allowlist.json)):**
+  1. `ival_backward_mult_int_left` (`20` cases): re-confirms known upstream bug `89` (`src/kernel/services/abstract_interp/ival.ml` passing `Z.one` instead of `Z.minus_one` when `right` straddles `0`).
   2. `fval_backward_cast` (`4` cases, **newly discovered**): `Float_interval.backward_cast ~src:Double ~dst:Single` (`float_interval.ml:1100-1101`) applies `F.next_float Double (-inf) -> -DBL_MAX` and `F.prev_float Double (+inf) -> +DBL_MAX`, dropping `±inf`. Reproduces end-to-end in `frama-c -eva -warn-special-float none`, where Eva proves `assert d != -INFINITY;` `Valid` and eliminates a reachable NULL-pointer dereference as dead code.
   3. `ival_complement_int_under` (`3` cases, **newly discovered**): `Int_interval.complement_under` (`int_interval.ml:398-402`) computes `inject_range (Z.succ e) max` without clamping `Z.succ e` to `>= min` (or `Z.pred b` to `<= max`), returning out-of-type values such as `[-1..255]` for `u8` on `{-2}`.
+  4. `ival_c_rem` (`12` cases, **newly discovered by CI fuzzing**): `Int_interval.c_rem` (`int_interval.ml:641`) checks `if Z.is_zero max2 then Bottom` instead of checking both bounds are zero, returning `Bottom` for any bounded `Int_interval` divisor with `min2 < 0` and `max2 = 0` (such as `[-10..0]`). Reproduces end-to-end in E-ACSL (`e-acsl-gcc`), causing silent 32-bit overflow miscompilation of valid quantifiers (`-1000000 <= y < 0`).
+  5. `fval_backward_add` / `fval_backward_sub` (`2` + `4` crash cases, **newly discovered by CI fuzzing**, crash-only allowlist): `Float_interval.backward_add_one` (`float_interval.ml:798-805`) computes `(-inf) - (-inf) = -nan` when `result` has lower bound `-DBL_MAX`/`-FLT_MAX` and `other` is `{-inf}` (or `{-inf;NaN}`); `Cmp.le (-nan) (+inf)` is true under `float_compare_total`, triggering `Kernel.fatal "Invalid bounds for float interval: -nan .. inf"`. Only `CRASH` verdicts are allowlisted; any non-crash SMT soundness counterexample still fails CI.
 
 ---
 

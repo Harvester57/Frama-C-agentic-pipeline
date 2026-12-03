@@ -1,0 +1,270 @@
+From 8edbef5154383a81f40043d1043ed71803317a1d Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Thu, 3 Dec 2026 00:31:01 +0000
+Subject: [PATCH] [kernel] fix Int_interval.c_rem returning Bottom when max
+ divisor is zero
+
+Int_interval.c_rem checked only `Z.is_zero max2` instead of checking that
+both bounds of the divisor interval are zero (`Z.is_zero min2 && Z.is_zero max2`).
+Whenever the divisor is a bounded Int_interval with min2 < 0 and max2 = 0
+(such as [-10..0] or [-1000000..0]), Int_interval.c_rem and Ival.c_rem
+unsoundly returned Bottom, discarding all negative divisors.
+
+In E-ACSL, this caused a soundness bug on division-by-zero-free quantifiers
+such as `-1000000 <= y < 0`: E-ACSL extends the loop bound interval to
+[-1000000..0], receives Ival.bottom from Ival.c_rem, maps Bottom to 32-bit
+int, and emits wrapping 32-bit arithmetic that silently passes false
+assertions.
+
+- Check both bounds (`Z.is_zero min2 && Z.is_zero max2`) before returning
+  `Bottom in Int_interval.c_rem.
+- Add regression test tests/misc/ival_c_rem.i covering Ival.c_rem and
+  Int_interval.c_rem on non-positive, zero, and unbounded intervals as well
+  as exhaustive small-domain soundness checks.
+---
+ .../services/abstract_interp/int_interval.ml  |   2 +-
+ tests/misc/ival_c_rem.i                       |   5 +
+ tests/misc/ival_c_rem.ml                      | 181 ++++++++++++++++++
+ tests/misc/oracle/ival_c_rem.0.res.oracle     |  17 ++
+ 4 files changed, 204 insertions(+), 1 deletion(-)
+ create mode 100644 tests/misc/ival_c_rem.i
+ create mode 100644 tests/misc/ival_c_rem.ml
+ create mode 100644 tests/misc/oracle/ival_c_rem.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/int_interval.ml b/src/kernel/services/abstract_interp/int_interval.ml
+index d9d685d4..93b291cd 100644
+--- a/src/kernel/services/abstract_interp/int_interval.ml
++++ b/src/kernel/services/abstract_interp/int_interval.ml
+@@ -638,7 +638,7 @@ let c_rem t1 t2 =
+   match t2.min, t2.max with
+   | None, _ | _, None -> `Value top
+   | Some min2, Some max2 ->
+-    if Z.is_zero max2
++    if Z.is_zero min2 && Z.is_zero max2
+     then `Bottom (* completely undefined. *)
+     else
+       (* Result is of the sign of x. Also, compute |x| to bound the result *)
+diff --git a/tests/misc/ival_c_rem.i b/tests/misc/ival_c_rem.i
+new file mode 100644
+index 00000000..8028f379
+--- /dev/null
++++ b/tests/misc/ival_c_rem.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Int_interval.c_rem and Ival.c_rem when max divisor is zero
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/ival_c_rem.ml b/tests/misc/ival_c_rem.ml
+new file mode 100644
+index 00000000..d6800dd1
+--- /dev/null
++++ b/tests/misc/ival_c_rem.ml
+@@ -0,0 +1,181 @@
++let pp_itv_or_bottom fmt = function
++  | `Bottom -> Format.pp_print_string fmt "Bottom"
++  | `Value v -> Int_interval.pretty fmt v
++
++let range lo hi =
++  Ival.inject_range (Option.map Z.of_int lo) (Option.map Z.of_int hi)
++
++let itv lo hi =
++  Int_interval.inject_range (Option.map Z.of_int lo) (Option.map Z.of_int hi)
++
++let of_list xs =
++  List.fold_left
++    (fun acc x -> Ival.join acc (Ival.inject_singleton (Z.of_int x)))
++    Ival.bottom xs
++
++let test_ival label v1 v2 =
++  let res = Ival.c_rem v1 v2 in
++  Format.printf "%s: %a %% %a -> %a@."
++    label Ival.pretty v1 Ival.pretty v2 Ival.pretty res
++
++let test_itv label t1 t2 =
++  let res = Int_interval.c_rem t1 t2 in
++  Format.printf "%s: %a %% %a -> %a@."
++    label Int_interval.pretty t1 Int_interval.pretty t2 pp_itv_or_bottom res
++
++let check_int_interval_exhaustive () =
++  let bounds = [
++    None; Some (-10); Some (-4); Some (-2); Some (-1);
++    Some 0; Some 1; Some 2; Some 4; Some 10;
++  ] in
++  let itvs = ref [] in
++  List.iter (fun lo ->
++      List.iter (fun hi ->
++          let ok = match lo, hi with
++            | Some a, Some b -> a <= b
++            | _ -> true
++          in
++          if ok then begin
++            let min = Option.map Z.of_int lo in
++            let max = Option.map Z.of_int hi in
++            itvs := Int_interval.inject_range min max :: !itvs;
++            let even_ok = match lo, hi with
++              | Some a, Some b -> a mod 2 = 0 && b mod 2 = 0
++              | Some a, None | None, Some a -> a mod 2 = 0
++              | None, None -> true
++            in
++            if even_ok then begin
++              let t = Int_interval.make ~min ~max ~rem:Z.zero ~modu:(Z.of_int 2) in
++              itvs := t :: !itvs
++            end
++          end
++        ) bounds
++    ) bounds;
++  let samples = List.init 25 (fun i -> Z.of_int (i - 12)) in
++  let sample_elems t = List.filter (fun z -> Int_interval.mem z t) samples in
++  let itvs_with_elems = List.map (fun t -> t, sample_elems t) !itvs in
++  let unsound = ref 0 in
++  let total = ref 0 in
++  List.iter (fun (t1, xs) ->
++      List.iter (fun (t2, ys) ->
++          incr total;
++          let nz_ys = List.filter (fun y -> not (Z.is_zero y)) ys in
++          let res = Int_interval.c_rem t1 t2 in
++          let ok = match Int_interval.min_and_max t2, res with
++            | (Some mn, Some mx), `Bottom -> Z.is_zero mn && Z.is_zero mx
++            | _, `Bottom -> false
++            | (Some mn, Some mx), `Value _ when Z.is_zero mn && Z.is_zero mx ->
++              false
++            | _, `Value r ->
++              List.for_all (fun x ->
++                  List.for_all (fun y ->
++                      Int_interval.mem (Z.rem x y) r
++                    ) nz_ys
++                ) xs
++          in
++          if not ok then incr unsound
++        ) itvs_with_elems
++    ) itvs_with_elems;
++  Format.printf "Int_interval exhaustive check: %d unsound out of %d@."
++    !unsound !total
++
++let check_ival_exhaustive () =
++  let ivals = [
++    Ival.bottom;
++    Ival.top;
++    Ival.inject_singleton (Z.of_int (-10));
++    Ival.inject_singleton (Z.of_int (-1));
++    Ival.inject_singleton Z.zero;
++    Ival.inject_singleton Z.one;
++    Ival.inject_singleton (Z.of_int 10);
++    of_list [ -10; 0 ];
++    of_list [ -2; -1; 0 ];
++    of_list [ 0; 5 ];
++    range (Some (-1000000)) (Some 0);
++    range (Some (-20)) (Some (-10));
++    range (Some (-10)) (Some 0);
++    range (Some (-10)) (Some (-1));
++    range (Some (-10)) (Some 10);
++    range (Some 0) (Some 10);
++    range (Some 1) (Some 10);
++    range (Some 10) (Some 20);
++    range None (Some 0);
++    range None (Some (-1));
++    range (Some 0) None;
++    range (Some 1) None;
++  ] in
++  let samples =
++    Z.of_int (-1000000) :: Z.of_int (-999999) ::
++    List.init 41 (fun i -> Z.of_int (i - 20))
++  in
++  let sample_elems v =
++    List.filter (fun z -> Ival.is_included (Ival.inject_singleton z) v) samples
++  in
++  let ivals_with_elems = List.map (fun v -> v, sample_elems v) ivals in
++  let unsound = ref 0 in
++  let total = ref 0 in
++  List.iter (fun (v1, xs) ->
++      List.iter (fun (v2, ys) ->
++          incr total;
++          let nz_ys = List.filter (fun y -> not (Z.is_zero y)) ys in
++          let res = Ival.c_rem v1 v2 in
++          let ok =
++            if Ival.is_bottom v1 || Ival.is_bottom v2 || Ival.is_zero v2
++            then Ival.is_bottom res
++            else
++              List.for_all (fun x ->
++                  List.for_all (fun y ->
++                      Ival.is_included (Ival.inject_singleton (Z.rem x y)) res
++                    ) nz_ys
++                ) xs
++          in
++          if not ok then incr unsound
++        ) ivals_with_elems
++    ) ivals_with_elems;
++  Format.printf "Ival exhaustive check: %d unsound out of %d@." !unsound !total
++
++let () =
++  test_ival "ival_eacsl_case"
++    (Ival.inject_singleton (Z.of_int 1000000000))
++    (range (Some (-1000000)) (Some 0));
++  test_ival "ival_pos_by_nonpos"
++    (Ival.inject_singleton (Z.of_int 100))
++    (range (Some (-10)) (Some 0));
++  test_ival "ival_neg_by_nonpos"
++    (range (Some (-100)) (Some (-50)))
++    (range (Some (-10)) (Some 0));
++  test_ival "ival_small_by_nonpos"
++    (range (Some (-5)) (Some 5))
++    (range (Some (-10)) (Some 0));
++  test_ival "ival_zero_by_nonpos"
++    (Ival.inject_singleton Z.zero)
++    (range (Some (-10)) (Some 0));
++  test_ival "ival_pos_by_nonneg"
++    (Ival.inject_singleton (Z.of_int 100))
++    (range (Some 0) (Some 10));
++  test_ival "ival_pos_by_straddle"
++    (Ival.inject_singleton (Z.of_int 100))
++    (range (Some (-10)) (Some 10));
++  test_ival "ival_pos_by_zero"
++    (Ival.inject_singleton (Z.of_int 100))
++    (Ival.inject_singleton Z.zero);
++  test_itv "itv_zero_divisor"
++    (itv (Some 100) (Some 100))
++    (itv (Some 0) (Some 0));
++  test_itv "itv_minus_one_to_zero"
++    (itv (Some 100) (Some 100))
++    (itv (Some (-1)) (Some 0));
++  test_itv "itv_top_by_nonpos"
++    (itv None None)
++    (itv (Some (-10)) (Some 0));
++  test_itv "itv_neg_inf_by_nonpos"
++    (itv None (Some (-1)))
++    (itv (Some (-10)) (Some 0));
++  test_itv "itv_pos_inf_by_nonpos"
++    (itv (Some 1) None)
++    (itv (Some (-10)) (Some 0));
++  test_itv "itv_pos_by_neg_inf_zero"
++    (itv (Some 5) (Some 10))
++    (itv None (Some 0));
++  check_int_interval_exhaustive ();
++  check_ival_exhaustive ()
+diff --git a/tests/misc/oracle/ival_c_rem.0.res.oracle b/tests/misc/oracle/ival_c_rem.0.res.oracle
+new file mode 100644
+index 00000000..8d24c1e8
+--- /dev/null
++++ b/tests/misc/oracle/ival_c_rem.0.res.oracle
+@@ -0,0 +1,17 @@
++ival_eacsl_case: {1000000000} % [-1000000..0] -> [0..999999]
++ival_pos_by_nonpos: {100} % [-10..0] -> [0..9]
++ival_neg_by_nonpos: [-100..-50] % [-10..0] -> [-9..0]
++ival_small_by_nonpos: [-5..5] % [-10..0] -> [-5..5]
++ival_zero_by_nonpos: {0} % [-10..0] -> {0}
++ival_pos_by_nonneg: {100} % [0..10] -> [0..9]
++ival_pos_by_straddle: {100} % [-10..10] -> [0..9]
++ival_pos_by_zero: {100} % {0} -> BottomMod
++itv_zero_divisor: [100..100] % [0..0] -> Bottom
++itv_minus_one_to_zero: [100..100] % [-1..0] -> [0..0]
++itv_top_by_nonpos: [--..--] % [-10..0] -> [-9..9]
++itv_neg_inf_by_nonpos: [--..-1] % [-10..0] -> [-9..0]
++itv_pos_inf_by_nonpos: [1..--] % [-10..0] -> [0..9]
++itv_pos_by_neg_inf_zero: [5..10] % [--..0] -> [--..--]
++Int_interval exhaustive check: 0 unsound out of 11449
++Ival exhaustive check: 0 unsound out of 484
++[kernel] Parsing ival_c_rem.i (no preprocessing)
+-- 
+2.47.3
+

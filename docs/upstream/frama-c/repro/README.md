@@ -86,7 +86,7 @@ docker run --rm -v "$PWD:/w" -w /w --entrypoint sh framac-analysis:fc34 NN-<slug
   (exits 1 with 2 failing soundness cases before fix; exits 0 after). 90 runs `frama-c -eva` on
   `90-eva-backward-mult.c` (exits 1 with `0 valid, 4 unknown` before fix; exits 0 with
   `4 valid, 0 unknown` after installing `89 + 90`).
-  91 to 97 (7 reproducers from Soundness CI Prototypes 1 & 2, validated on `master` `382121def1`
+  91 to 99 (9 reproducers from Soundness CI Prototypes 1 & 2, validated on `master` `382121def1`
   and `34.0~beta` `framac-analysis:latest` on 2026-12-03) are POSIX `sh` scripts with LF endings.
   Each exits 1 (`RESULT: bug present`) on both stock `382121def1` and stock `34.0~beta`, and flips
   to exit 0 (`RESULT: fixed`) after applying and installing its patch on `382121def1`: 91 runs
@@ -97,7 +97,12 @@ docker run --rm -v "$PWD:/w" -w /w --entrypoint sh framac-analysis:fc34 NN-<slug
   Eva under C11 and C17 on `94-libc-aligned-alloc-stdc-version-typo.c`; 95 runs `frama-c -wp` on
   `95-wp-dangling-in-predicate-soundness.c` (4 unsound postconditions); 96 runs `frama-c -eva` on
   `96-libc-freopen-stream-assigns.c` (`freopen` + `fdopen`); 97 runs `frama-c -eva` on
-  `97-libc-iconv-errno-missing-from.c` (`iconv_open`, `iconv`, `iconv_close`).
+  `97-libc-iconv-errno-missing-from.c` (`iconv_open`, `iconv`, `iconv_close`); 98 builds and runs
+  `98-kernel-ival-c-rem-max-zero.c` with default `e-acsl-gcc` vs `-e-acsl-gmp-only` (default exits
+  0 on a false quantified assertion before fix; aborts with exit 134 after); 99 compiles and loads
+  `99-kernel-fval-backward-add-inf-crash.ml` via `ocamlfind ocamlopt` + `frama-c -load-module`
+  (10 `Fval.backward_add`/`backward_sub` cases across `Single`/`Double` that all hit `Kernel.fatal`
+  before fix and pass after).
 - Patched images `framac-master-audit:3dff90f-p28` to `-p31` held `master` with one patch each
   (the "after" runs of 28 to 31). In the master image, install a rebuilt tree with
   `dune install --release --prefix /home/opam/.opam/5.5` (plain `dune install` fails with

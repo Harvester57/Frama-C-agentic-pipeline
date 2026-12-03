@@ -60,7 +60,15 @@ class PairValue:
     kind: Literal["pair"] = "pair"
 
 
-AbstractValue = BottomValue | IntSetValue | IntIntervalValue | FvalValue | TruthValue | NoReductionValue | PairValue
+@dataclass(frozen=True)
+class CrashValue:
+    message: str
+    kind: Literal["crash"] = "crash"
+
+
+AbstractValue = (
+    BottomValue | IntSetValue | IntIntervalValue | FvalValue | TruthValue | NoReductionValue | PairValue | CrashValue
+)
 
 
 @dataclass(frozen=True)
@@ -255,6 +263,8 @@ def parse_abstract_value(raw: dict[str, Any]) -> AbstractValue:
             left=parse_abstract_value(raw["left"]),
             right=parse_abstract_value(raw["right"]),
         )
+    if kind == "crash":
+        return CrashValue(message=str(raw.get("message", "unknown crash")))
     raise ValueError(f"Unknown abstract value kind: {kind!r}")
 
 

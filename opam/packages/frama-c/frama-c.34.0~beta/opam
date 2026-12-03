@@ -264,6 +264,8 @@ patches: [
   "95-wp-dangling-in-predicate-soundness.patch"
   "96-libc-freopen-stream-assigns.patch"
   "97-libc-iconv-errno-missing-from.patch"
+  "98-kernel-ival-c-rem-max-zero.patch"
+  "99-kernel-fval-backward-add-inf-crash.patch"
 ]
 extra-files: [
   ["01-eacsl-gcc-option-arguments-reparsed.patch" "sha256=1873c270edf29907e6419d3622a9565a759de55327ee5db91429a87f6d30a345"]
@@ -330,5 +332,7 @@ extra-files: [
   ["95-wp-dangling-in-predicate-soundness.patch" "sha256=6003006fee71ee997ec0d6ba745f34ad112f9ffa15074e7112b8963165bdf700"]
   ["96-libc-freopen-stream-assigns.patch" "sha256=a3f2479ea0fdea9c48ef29bc085a8209d9ccfded050153c152b47009348fd6d7"]
   ["97-libc-iconv-errno-missing-from.patch" "sha256=9a80af466910c4b5dc3d8502e014505db2c03cae8219a9fcd52eb5c25c117b3c"]
+  ["98-kernel-ival-c-rem-max-zero.patch" "sha256=adfb719407c726ad512ba7db59378cfe50a45cd948ad7076c02d04f6c4dbb360"]
+  ["99-kernel-fval-backward-add-inf-crash.patch" "sha256=c8acd58d957dbbd56c557a12bceb5d17a22256ef9098130d404ef0a0d0510872"]
 ]
 # END pipeline-patches

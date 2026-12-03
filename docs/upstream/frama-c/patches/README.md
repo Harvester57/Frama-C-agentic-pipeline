@@ -207,7 +207,7 @@ stacked on `89`), authored and committed with
   `./dev/test.sh -p plugins/eva/tests/value`, `./dev/check-files.sh -p HEAD~1` (`Lint 7 file(s)`),
   Z3 soundness checks (`688` queries), and 3-way stacking (`89+90`, `88+89+90`, `89+90+88`).
 
-**`91-*` to `97-*` (2026-12-03, not filed; 7 patches)** are each one clean `git format-patch`
+**`91-*` to `99-*` (2026-12-03, not filed; 9 patches)** are each one clean `git format-patch`
 commit on upstream `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`, authored and committed
 with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes
 (all new files `100644`):
@@ -251,3 +251,17 @@ with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero f
   on `(*outbuf)[...]`/`(*inbuf)[...]`, and missing pointer/length updates), and adds
   `tests/libc/iconv_h.c` (+ oracle). Passes full `./dev/test.sh -p tests/libc` (0 existing oracle
   diffs), `./dev/check-files.sh -p HEAD~1` (`Lint 3 file(s)`), and WP `-wp-rte -wp-smoke-tests`.
+- **`98` (`8edbef5154`):** fixes `Int_interval.c_rem` (`src/kernel/services/abstract_interp/int_interval.ml:641`)
+  to check `Z.is_zero min2 && Z.is_zero max2` instead of `Z.is_zero max2` before returning
+  `` `Bottom ``, and adds `tests/misc/ival_c_rem.{i,ml}` (+ oracle; exhaustive unsound counts drop
+  `749/11449` and `42/484` to `0`). Passes `./dev/test.sh -p tests/misc`,
+  `plugins/e-acsl/tests`, and `plugins/eva/tests/value/modulo.i` with 0 existing oracle diffs, and
+  stacks cleanly with `92` in both orders.
+- **`99` (`93bf7f33`):** narrows `other` via `backward_is_finite ~positive:true prec other` inside
+  `reduced_for_finite_values` in `Float_interval.Make.backward_add_one`
+  (`src/kernel/services/abstract_interp/float_interval.ml`), preventing `(-inf) - (-inf) = -nan`
+  from reaching `FRange.inject`, and adds `tests/misc/fval_backward_add_inf.{i,ml}` (+ oracle;
+  `36 -> 0` crashes each across 5,329 `Double` and 5,329 `Single` add/sub pairs). Proved sound via
+  Z3 5.4.1 `QF_FPBV` (3 lemmas `unsat` across `Float16`/`Float32`/`Float64`), passes
+  `./dev/test.sh -p tests/misc` and `plugins/eva/tests/float` with 0 existing oracle diffs, and
+  stacks cleanly on top of `91`.

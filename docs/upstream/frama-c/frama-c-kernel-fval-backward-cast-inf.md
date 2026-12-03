@@ -75,8 +75,12 @@ for `FRange.Itv (b, e, nan)`:
     NaN iff the source operand is NaN).
 
 Other callers of `F.prev_float` / `F.next_float` in `float_interval.ml` (`top_finite`,
-`backward_lt`, `backward_gt`, `backward_add_one`, `positive_fmod`, `atan2`, `subdivide`) were
-inspected and handle infinities appropriately.
+`backward_lt`, `backward_gt`, `positive_fmod`, `atan2`, `subdivide`) were inspected and handle
+infinities appropriately. `backward_add_one` does not drop infinities like `backward_cast`, but has
+a separate `Kernel.fatal` crash when `result` has lower bound `-DBL_MAX`/`-FLT_MAX` and `other` is
+`{-inf}` or `{-inf; NaN}` (because `prev_float_ieee` yields `-inf` and `(-inf) - (-inf) = -nan`
+satisfies total-order `Cmp.le (-nan) (+inf)`); that crash is tracked separately in package `99`
+([`./frama-c-kernel-fval-backward-add-inf-crash.md`](./frama-c-kernel-fval-backward-add-inf-crash.md)).
 
 ## Soundness verification
 

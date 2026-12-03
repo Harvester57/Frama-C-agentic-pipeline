@@ -1,0 +1,21 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/99-kernel-fval-backward-add-inf-crash.patch
+# Upstream ref: unfiled-99
+# Summary: kernel: narrow other to finite values in Float_interval.backward_add_one to avoid -nan .. inf crash
+
+diff --git a/src/kernel/services/abstract_interp/float_interval.ml b/src/kernel/services/abstract_interp/float_interval.ml
+index 25b2cb5c..956afd9e 100644
+--- a/src/kernel/services/abstract_interp/float_interval.ml
++++ b/src/kernel/services/abstract_interp/float_interval.ml
+@@ -793,9 +793,9 @@ module Make (F: Float_sig.S) = struct
+       in
+       (* Values that can lead to finite values in the result. *)
+       let reduced_for_finite_values =
+-        match result, other with
+-        | FRange.NaN, _ | _, FRange.NaN  -> `Bottom
+-        | FRange.Itv (bres, eres, _), FRange.Itv (bother, eother, _) ->
++        match result, backward_is_finite ~positive:true prec other with
++        | FRange.NaN, _ | _, (`Bottom | `Value FRange.NaN) -> `Bottom
++        | FRange.Itv (bres, eres, _), `Value (FRange.Itv (bother, eother, _)) ->
+           let bres = Cmp.prev_float_ieee prec bres in
+           let eres = Cmp.next_float_ieee prec eres in
+           let round = if F.is_exact prec then Up else Near in

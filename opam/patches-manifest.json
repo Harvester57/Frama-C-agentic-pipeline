@@ -2,7 +2,7 @@
   "schema_version": 1,
   "frama_c_version": "34.0~beta",
   "metacsl_version": "0.12~beta",
-  "digest": "6f66317f6b1e78b0e38ba186c418ce2535989c3e76aab7768a48291d0ee29e0b",
+  "digest": "466ff257abb062f2be75e3c10f01f18142c3b196469a835d52ea6a5bd312162b",
   "frama_c": [
     {
       "filename": "01-eacsl-gcc-option-arguments-reparsed.patch",
@@ -673,6 +673,26 @@
         "share/libc/iconv.h"
       ],
       "sha256": "9a80af466910c4b5dc3d8502e014505db2c03cae8219a9fcd52eb5c25c117b3c"
+    },
+    {
+      "filename": "98-kernel-ival-c-rem-max-zero.patch",
+      "issue": "unfiled-98",
+      "mr": null,
+      "summary": "kernel: fix Int_interval.c_rem returning Bottom when min2 < 0 and max2 = 0 (soundness)",
+      "files": [
+        "src/kernel/services/abstract_interp/int_interval.ml"
+      ],
+      "sha256": "adfb719407c726ad512ba7db59378cfe50a45cd948ad7076c02d04f6c4dbb360"
+    },
+    {
+      "filename": "99-kernel-fval-backward-add-inf-crash.patch",
+      "issue": "unfiled-99",
+      "mr": null,
+      "summary": "kernel: narrow other to finite values in Float_interval.backward_add_one to avoid -nan .. inf crash",
+      "files": [
+        "src/kernel/services/abstract_interp/float_interval.ml"
+      ],
+      "sha256": "c8acd58d957dbbd56c557a12bceb5d17a22256ef9098130d404ef0a0d0510872"
     }
   ],
   "metacsl": [

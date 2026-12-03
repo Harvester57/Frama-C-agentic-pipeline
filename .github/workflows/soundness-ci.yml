@@ -214,8 +214,10 @@ jobs:
             ARGS+=(--allowlist prototypes/soundness-ci/allowlist.json)
           fi
 
+          set +e
           PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.runner "${ARGS[@]}"
           rc=$?
+          set -e
           if [[ -f "${OUT_DIR}/summary.md" ]]; then
             {
               echo "### Shard ${SHARD_ID} (workers=${WORKERS}, budget=${BUDGET}s, fuzz_only=${FUZZ_ONLY})"
@@ -287,8 +289,10 @@ jobs:
           if [[ "${USE_ALLOWLIST}" == "true" ]]; then
             ARGS+=(--allowlist prototypes/soundness-ci/libc_allowlist.json)
           fi
+          set +e
           PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.libc_audit "${ARGS[@]}"
           rc=$?
+          set -e
           if [[ -f "${OUT_DIR}/summary.md" ]]; then
             cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
           fi

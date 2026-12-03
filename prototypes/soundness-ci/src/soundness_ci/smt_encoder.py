@@ -13,6 +13,7 @@ import struct
 from soundness_ci.schema import (
     AbstractValue,
     BottomValue,
+    CrashValue,
     EncodedQuery,
     FloatPrec,
     FvalValue,
@@ -304,6 +305,9 @@ def _precheck_fail(record: ProbeRecord, logic: str, msg: str) -> EncodedQuery:
 
 def encode_record(record: ProbeRecord) -> EncodedQuery:
     """Encode a single ProbeRecord into its SMT-LIB2 soundness-negation query."""
+    if isinstance(record.output, CrashValue):
+        return _precheck_fail(record, "CRASH", f"Frama-C kernel crash: {record.output.message}")
+
     exact_err = _check_fval_exactness(record.output)
     if exact_err is not None:
         return _precheck_fail(record, "QF_FP", exact_err)

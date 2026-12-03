@@ -4,11 +4,19 @@
   "allowlisted_ops": [
     "ival_backward_mult_int_left",
     "fval_backward_cast",
-    "ival_complement_int_under"
+    "ival_complement_int_under",
+    "ival_c_rem"
+  ],
+  "allowlisted_crash_ops": [
+    "fval_backward_add",
+    "fval_backward_sub"
   ],
   "notes": {
     "ival_backward_mult_int_left": "Known upstream bug (local package 89): src/kernel/services/abstract_interp/ival.ml passes Z.one instead of Z.minus_one to backward_mult_neg_left when right straddles 0, dropping negative-right solutions.",
     "fval_backward_cast": "Discovered by Prototype 1: src/kernel/services/abstract_interp/float_interval.ml backward_cast (~src:Double ~dst:Single) applies F.next_float Double (-inf) -> -DBL_MAX and F.prev_float Double (+inf) -> +DBL_MAX, dropping +/-inf on double->single backward casts (reproduces end-to-end in Eva under -warn-special-float none).",
-    "ival_complement_int_under": "Discovered by Prototype 1: src/kernel/services/abstract_interp/int_interval.ml complement_under computes inject_range (Z.succ e) max without clamping Z.succ e to >= min (and Z.pred b to <= max), returning out-of-type integers when the input interval lies outside [min, max]."
+    "ival_complement_int_under": "Discovered by Prototype 1: src/kernel/services/abstract_interp/int_interval.ml complement_under computes inject_range (Z.succ e) max without clamping Z.succ e to >= min (and Z.pred b to <= max), returning out-of-type integers when the input interval lies outside [min, max].",
+    "ival_c_rem": "Discovered by Prototype 1 fuzzing (run 46987373812 shard 3): src/kernel/services/abstract_interp/int_interval.ml:641 checks `if Z.is_zero max2 then Bottom` instead of checking both bounds are zero, returning Bottom whenever t2 is a bounded Int_interval with min2 < 0 and max2 = 0 (reproduces end-to-end in E-ACSL, causing silent 32-bit overflow miscompilation of valid quantifiers).",
+    "fval_backward_add": "Crash-only allowlist (discovered by Prototype 1 fuzzing run 46987373812 shards 3 & 4): src/kernel/services/abstract_interp/float_interval.ml:798-805 computes (-inf) - (-inf) = -nan when result has lower bound -DBL_MAX/-FLT_MAX and other is {-inf} (or {-inf;NaN}); Cmp.le (-nan) (+inf) is true under float_compare_total, triggering Kernel.fatal `Invalid bounds for float interval: -nan .. inf`. Non-crash SMT soundness violations in fval_backward_add are NOT allowlisted.",
+    "fval_backward_sub": "Crash-only allowlist (symmetric to fval_backward_add): float_interval.ml:814-817 negates right and delegates to backward_add, hitting the same Kernel.fatal when right is {+inf} (or {+inf;NaN}) and result has lower bound -DBL_MAX/-FLT_MAX. Non-crash SMT soundness violations in fval_backward_sub are NOT allowlisted."
   }
 }

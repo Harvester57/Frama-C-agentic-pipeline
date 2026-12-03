@@ -1,0 +1,267 @@
+From 93bf7f3339d85423eebb2585aefeaeeeeceb172d Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Thu, 3 Dec 2026 00:35:18 +0000
+Subject: [PATCH] [kernel] avoid NaN bounds in Float_interval.backward_add_one
+
+When result is finite (so contains_infinity result is false) with lower
+bound -DBL_MAX or -FLT_MAX, backward_add_one computes
+bres = Cmp.prev_float_ieee prec bres = -inf. If other is {-inf} or
+{-inf; NaN} (bother = eother = -inf), F.sub round prec (-inf) (-inf)
+produces -nan and F.sub round prec eres (-inf) produces +inf. Because
+Cmp.le uses total_compare (-nan < -inf < ... < +inf < +nan),
+Cmp.le (-nan) (+inf) evaluates to true and passes (-nan, +inf) to
+FRange.inject, crashing with:
+
+  Kernel.fatal "Invalid bounds for float interval: -nan .. inf"
+
+The same crash occurs through Fval.backward_sub (which negates right and
+delegates to backward_add) when right is {+inf} or {+inf; NaN} or left
+is {-inf} or {-inf; NaN}, and symmetrically for +DBL_MAX/+FLT_MAX with
+{+inf} on architectures whose default NaN is positive (+nan). It is also
+reachable from Eva under -warn-special-float none or nan.
+
+Narrow other to finite values via backward_is_finite ~positive:true prec
+other inside reduced_for_finite_values: an infinite or NaN operand can
+never produce a finite sum, while NaN results from (+inf) + (-inf) are
+already handled independently by reduced_for_nan using the unnarrowed
+other.
+
+Add regression test tests/misc/fval_backward_add_inf.i covering Single,
+Double, Long_Double, and Real precisions, backward_add and backward_sub,
+singleton and mixed infinite operands, NaN-containing results, and
+exhaustive grid soundness and no-crash checks.
+---
+ .../abstract_interp/float_interval.ml         |   6 +-
+ tests/misc/fval_backward_add_inf.i            |   5 +
+ tests/misc/fval_backward_add_inf.ml           | 160 ++++++++++++++++++
+ .../oracle/fval_backward_add_inf.0.res.oracle |  23 +++
+ 4 files changed, 191 insertions(+), 3 deletions(-)
+ create mode 100644 tests/misc/fval_backward_add_inf.i
+ create mode 100644 tests/misc/fval_backward_add_inf.ml
+ create mode 100644 tests/misc/oracle/fval_backward_add_inf.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/float_interval.ml b/src/kernel/services/abstract_interp/float_interval.ml
+index 25b2cb5c..956afd9e 100644
+--- a/src/kernel/services/abstract_interp/float_interval.ml
++++ b/src/kernel/services/abstract_interp/float_interval.ml
+@@ -793,9 +793,9 @@ module Make (F: Float_sig.S) = struct
+       in
+       (* Values that can lead to finite values in the result. *)
+       let reduced_for_finite_values =
+-        match result, other with
+-        | FRange.NaN, _ | _, FRange.NaN  -> `Bottom
+-        | FRange.Itv (bres, eres, _), FRange.Itv (bother, eother, _) ->
++        match result, backward_is_finite ~positive:true prec other with
++        | FRange.NaN, _ | _, (`Bottom | `Value FRange.NaN) -> `Bottom
++        | FRange.Itv (bres, eres, _), `Value (FRange.Itv (bother, eother, _)) ->
+           let bres = Cmp.prev_float_ieee prec bres in
+           let eres = Cmp.next_float_ieee prec eres in
+           let round = if F.is_exact prec then Up else Near in
+diff --git a/tests/misc/fval_backward_add_inf.i b/tests/misc/fval_backward_add_inf.i
+new file mode 100644
+index 00000000..b601383b
+--- /dev/null
++++ b/tests/misc/fval_backward_add_inf.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Fval.backward_add and Fval.backward_sub with infinities and extremal bounds
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/fval_backward_add_inf.ml b/tests/misc/fval_backward_add_inf.ml
+new file mode 100644
+index 00000000..e6a140c7
+--- /dev/null
++++ b/tests/misc/fval_backward_add_inf.ml
+@@ -0,0 +1,160 @@
++let pp_res fmt = function
++  | `Bottom -> Format.pp_print_string fmt "Bottom"
++  | `Value (l, r) -> Format.fprintf fmt "(%a, %a)" Fval.pretty l Fval.pretty r
++
++let test_case label f =
++  let res =
++    try
++      Format.asprintf "%a" pp_res (f ())
++    with Log.AbortFatal _ -> "CRASH (AbortFatal)"
++  in
++  Format.printf "%s -> %s@." label res
++
++let check_exhaustive prec_name prec pts witnesses =
++  let f = Fval.F.of_float in
++  let itvs = ref [ Fval.nan ] in
++  let rec pairs = function
++    | [] -> []
++    | x :: xs -> List.map (fun y -> (x, y)) (x :: xs) @ pairs xs
++  in
++  List.iter
++    (fun (b, e) ->
++       let bf = f b and ef = f e in
++       itvs := Fval.inject prec ~nan:false bf ef :: !itvs;
++       itvs := Fval.inject prec ~nan:true bf ef :: !itvs)
++    (pairs pts);
++  let itvs = List.rev !itvs in
++  let mem_fval x v =
++    if Float.is_nan x then Fval.contains_nan v
++    else Fval.is_included (Fval.inject_singleton (f x)) v
++  in
++  let concrete_pts = Float.nan :: witnesses in
++  let crashes = ref 0 in
++  let unsound = ref 0 in
++  let total = ref 0 in
++  let top = Fval.top in
++  List.iter
++    (fun other ->
++       let ys = List.filter (fun y -> mem_fval y other) concrete_pts in
++       List.iter
++         (fun result ->
++            incr total;
++            (try
++               let res = Fval.backward_add prec ~left:top ~right:other ~result in
++               List.iter
++                 (fun y ->
++                    List.iter
++                      (fun x ->
++                         let r = Fc_float.add Near prec x y in
++                         if mem_fval r result then
++                           let ok = match res with
++                             | `Bottom -> false
++                             | `Value (l', _) -> mem_fval x l'
++                           in
++                           if not ok then incr unsound)
++                      concrete_pts)
++                 ys
++             with Log.AbortFatal _ -> incr crashes);
++            (try
++               let res = Fval.backward_sub prec ~left:top ~right:other ~result in
++               List.iter
++                 (fun y ->
++                    List.iter
++                      (fun x ->
++                         let r = Fc_float.sub Near prec x y in
++                         if mem_fval r result then
++                           let ok = match res with
++                             | `Bottom -> false
++                             | `Value (l', _) -> mem_fval x l'
++                           in
++                           if not ok then incr unsound)
++                      concrete_pts)
++                 ys
++             with Log.AbortFatal _ -> incr crashes))
++         itvs)
++    itvs;
++  Format.printf "%s exhaustive check: %d crashes, %d unsound out of %d pairs (add+sub)@."
++    prec_name !crashes !unsound !total
++
++let () =
++  let f = Fval.F.of_float in
++  let neg_inf = Fval.inject_singleton (f neg_infinity) in
++  let pos_inf = Fval.inject_singleton (f infinity) in
++  let neg_inf_nan = Fval.join neg_inf Fval.nan in
++  let pos_inf_nan = Fval.join pos_inf Fval.nan in
++  let dbl_max = max_float in
++  let flt_max = Int32.float_of_bits 0x7f7fffffl in
++  let neg_dbl_max = Fval.inject_singleton (f (-. dbl_max)) in
++  let pos_dbl_max = Fval.inject_singleton (f dbl_max) in
++  let neg_flt_max = Fval.inject_singleton (f (-. flt_max)) in
++  let pos_flt_max = Fval.inject_singleton (f flt_max) in
++  let neg_dbl_max_to_zero = Fval.inject Double ~nan:false (f (-. dbl_max)) (f 0.) in
++  let neg_dbl_max_nan = Fval.join neg_dbl_max Fval.nan in
++  let pos_dbl_max_nan = Fval.join pos_dbl_max Fval.nan in
++  let neg_inf_to_zero = Fval.inject Double ~nan:false (f neg_infinity) (f 0.) in
++  let zero_to_pos_inf = Fval.inject Double ~nan:false (f 0.) (f infinity) in
++  let all_reals = Fval.inject Double ~nan:false (f neg_infinity) (f infinity) in
++  let top = Fval.top in
++
++  test_case "add_double_neg_inf_neg_max"
++    (fun () -> Fval.backward_add Double ~left:top ~right:neg_inf ~result:neg_dbl_max);
++  test_case "add_double_neg_inf_nan_neg_max"
++    (fun () -> Fval.backward_add Double ~left:top ~right:neg_inf_nan ~result:neg_dbl_max);
++  test_case "add_double_pos_inf_pos_max"
++    (fun () -> Fval.backward_add Double ~left:top ~right:pos_inf ~result:pos_dbl_max);
++  test_case "add_double_pos_inf_nan_pos_max"
++    (fun () -> Fval.backward_add Double ~left:top ~right:pos_inf_nan ~result:pos_dbl_max);
++  test_case "add_double_neg_inf_range"
++    (fun () -> Fval.backward_add Double ~left:top ~right:neg_inf ~result:neg_dbl_max_to_zero);
++  test_case "add_single_neg_inf_neg_max"
++    (fun () -> Fval.backward_add Single ~left:top ~right:neg_inf ~result:neg_flt_max);
++  test_case "add_single_neg_inf_nan_neg_max"
++    (fun () -> Fval.backward_add Single ~left:top ~right:neg_inf_nan ~result:neg_flt_max);
++  test_case "add_single_pos_inf_pos_max"
++    (fun () -> Fval.backward_add Single ~left:top ~right:pos_inf ~result:pos_flt_max);
++  test_case "sub_double_pos_inf_neg_max"
++    (fun () -> Fval.backward_sub Double ~left:top ~right:pos_inf ~result:neg_dbl_max);
++  test_case "sub_double_pos_inf_nan_neg_max"
++    (fun () -> Fval.backward_sub Double ~left:top ~right:pos_inf_nan ~result:neg_dbl_max);
++  test_case "sub_single_pos_inf_neg_max"
++    (fun () -> Fval.backward_sub Single ~left:top ~right:pos_inf ~result:neg_flt_max);
++  test_case "sub_single_pos_inf_nan_neg_max"
++    (fun () -> Fval.backward_sub Single ~left:top ~right:pos_inf_nan ~result:neg_flt_max);
++  test_case "sub_double_left_neg_inf_neg_max"
++    (fun () -> Fval.backward_sub Double ~left:neg_inf ~right:top ~result:neg_dbl_max);
++  test_case "add_double_neg_inf_res_nan"
++    (fun () ->
++       Fval.backward_add Double ~left:all_reals ~right:neg_inf ~result:neg_dbl_max_nan);
++  test_case "add_double_pos_inf_res_nan"
++    (fun () ->
++       Fval.backward_add Double ~left:all_reals ~right:pos_inf ~result:pos_dbl_max_nan);
++  test_case "add_double_mixed_neg_inf_zero"
++    (fun () ->
++       Fval.backward_add Double ~left:all_reals ~right:neg_inf_to_zero ~result:neg_dbl_max);
++  test_case "add_double_mixed_zero_pos_inf"
++    (fun () ->
++       Fval.backward_add Double ~left:all_reals ~right:zero_to_pos_inf ~result:pos_dbl_max);
++  test_case "add_double_mixed_neg_inf_res_nan"
++    (fun () ->
++       Fval.backward_add Double ~left:all_reals ~right:neg_inf_to_zero ~result:neg_dbl_max_nan);
++  test_case "add_long_double_neg_inf"
++    (fun () -> Fval.backward_add Long_Double ~left:top ~right:neg_inf ~result:neg_dbl_max);
++  test_case "add_real_neg_inf"
++    (fun () -> Fval.backward_add Real ~left:top ~right:neg_inf ~result:neg_dbl_max);
++
++  let dbl_pts = [ neg_infinity; -. dbl_max; -1.; -0.; 0.; 1.; dbl_max; infinity ] in
++  let dbl_witnesses =
++    [ neg_infinity; -. dbl_max; Fc_float.next_float Double (-. dbl_max);
++      -1e291; -1.; -. Int64.float_of_bits 1L; -0.; 0.; Int64.float_of_bits 1L;
++      1.; 1e291; Fc_float.prev_float Double dbl_max; dbl_max; infinity ]
++  in
++  let flt_pts = [ neg_infinity; -. flt_max; -1.; -0.; 0.; 1.; flt_max; infinity ] in
++  let flt_witnesses =
++    [ neg_infinity; -. flt_max; Fc_float.next_float Single (-. flt_max);
++      Fc_float.round_to_precision Near Single (-1e30); -1.;
++      -. Int32.float_of_bits 1l; -0.; 0.; Int32.float_of_bits 1l; 1.;
++      Fc_float.round_to_precision Near Single 1e30;
++      Fc_float.prev_float Single flt_max; flt_max; infinity ]
++  in
++  check_exhaustive "Double" Double dbl_pts dbl_witnesses;
++  check_exhaustive "Single" Single flt_pts flt_witnesses
+diff --git a/tests/misc/oracle/fval_backward_add_inf.0.res.oracle b/tests/misc/oracle/fval_backward_add_inf.0.res.oracle
+new file mode 100644
+index 00000000..67132036
+--- /dev/null
++++ b/tests/misc/oracle/fval_backward_add_inf.0.res.oracle
+@@ -0,0 +1,23 @@
++add_double_neg_inf_neg_max -> Bottom
++add_double_neg_inf_nan_neg_max -> Bottom
++add_double_pos_inf_pos_max -> Bottom
++add_double_pos_inf_nan_pos_max -> Bottom
++add_double_neg_inf_range -> Bottom
++add_single_neg_inf_neg_max -> Bottom
++add_single_neg_inf_nan_neg_max -> Bottom
++add_single_pos_inf_pos_max -> Bottom
++sub_double_pos_inf_neg_max -> Bottom
++sub_double_pos_inf_nan_neg_max -> Bottom
++sub_single_pos_inf_neg_max -> Bottom
++sub_single_pos_inf_nan_neg_max -> Bottom
++sub_double_left_neg_inf_neg_max -> Bottom
++add_double_neg_inf_res_nan -> ({inf;NaN}, [-inf .. inf] ∪ {NaN})
++add_double_pos_inf_res_nan -> ({-inf;NaN}, [-inf .. inf] ∪ {NaN})
++add_double_mixed_neg_inf_zero -> ([-inf .. 1.99584030953e+292], [-inf .. 1.99584030953e+292])
++add_double_mixed_zero_pos_inf -> ([-1.99584030953e+292 .. inf], [-1.99584030953e+292 .. inf])
++add_double_mixed_neg_inf_res_nan -> ([-inf .. inf] ∪ {NaN}, [-inf .. inf] ∪ {NaN})
++add_long_double_neg_inf -> Bottom
++add_real_neg_inf -> Bottom
++Double exhaustive check: 0 crashes, 0 unsound out of 5329 pairs (add+sub)
++Single exhaustive check: 0 crashes, 0 unsound out of 5329 pairs (add+sub)
++[kernel] Parsing fval_backward_add_inf.i (no preprocessing)
+-- 
+2.47.3

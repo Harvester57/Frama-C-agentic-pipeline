@@ -80,6 +80,23 @@ def load_allowlist(path: Path | None) -> set[str]:
     raise ValueError(f"Invalid allowlist JSON in {path}")
 
 
+def load_allowlist_crashes(path: Path | None) -> set[str]:
+    """Load ops whose known upstream kernel crash (`logic == 'CRASH'`) is allowlisted.
+
+    Unlike `allowlisted_ops`, crash allowlisting never suppresses an SMT `sat`
+    soundness counterexample for the same op.
+    """
+    if path is None:
+        return set()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        ops = data.get("allowlisted_crash_ops", [])
+        return {str(op) for op in ops}
+    if isinstance(data, list):
+        return set()
+    raise ValueError(f"Invalid allowlist JSON in {path}")
+
+
 def _frama_c_version_local() -> str:
     proc = subprocess.run(["frama-c", "-version"], capture_output=True, text=True, encoding="utf-8", check=False)
     return proc.stdout.strip() or proc.stderr.strip()
@@ -189,11 +206,13 @@ class ReportAccumulator:
         fuzz_only: bool,
         wave_size: int,
         allowlisted_ops: set[str],
+        allowlisted_crash_ops: set[str] | None = None,
         max_smt2_files: int = 100,
         max_smt2_per_op: int = 10,
     ) -> None:
         self.out_dir = out_dir
         self.allowlisted_ops = allowlisted_ops
+        self.allowlisted_crash_ops = allowlisted_crash_ops if allowlisted_crash_ops is not None else set()
         self.max_smt2_files = max_smt2_files
         self.max_smt2_per_op = max_smt2_per_op
         self.smt2_dir = out_dir / "counterexamples"
@@ -214,6 +233,13 @@ class ReportAccumulator:
             wave_size=wave_size,
         )
 
+    def _is_allowlisted(self, res: CheckResult) -> bool:
+        if res.status != "unsound":
+            return False
+        if res.op in self.allowlisted_ops:
+            return True
+        return res.logic == "CRASH" and res.op in self.allowlisted_crash_ops
+
     def ingest_wave(self, results: list[tuple[CheckResult, EncodedQuery]]) -> list[CheckResult]:
         """Ingest one wave of results; return any newly discovered non-allowlisted counterexamples."""
         new_unexpected: list[CheckResult] = []
@@ -221,12 +247,12 @@ class ReportAccumulator:
         ordered = sorted(
             results,
             key=lambda pair: (
-                0 if (pair[0].status == "unsound" and pair[0].op not in self.allowlisted_ops) else 1,
+                0 if (pair[0].status == "unsound" and not self._is_allowlisted(pair[0])) else 1,
                 pair[0].record_id,
             ),
         )
         for res, query in ordered:
-            is_allowlisted = res.status == "unsound" and res.op in self.allowlisted_ops
+            is_allowlisted = self._is_allowlisted(res)
             smt2_rel: str | None = None
             smt2_text: str | None = None
             op_written = self.written_per_op.get(res.op, 0)
@@ -272,7 +298,11 @@ class ReportAccumulator:
                     if self.unexpected_ce_stored < _MAX_STORED_UNEXPECTED_CE:
                         self.report.counterexamples.append(final_res)
                         self.unexpected_ce_stored += 1
-                    if final_res.op not in self.new_op_smt2_samples and len(self.new_op_smt2_samples) < 20:
+                    if (
+                        not query.precheck_failure
+                        and final_res.op not in self.new_op_smt2_samples
+                        and len(self.new_op_smt2_samples) < 20
+                    ):
                         self.new_op_smt2_samples[final_res.op] = (
                             final_res,
                             smt2_text if smt2_text is not None else query.to_standalone_smt2(),
@@ -341,17 +371,17 @@ def render_summary_markdown(
                 "| :--- | ---: | :---: | :--- | :--- | :--- | :--- |",
             ]
         )
-        by_op_ce: dict[str, list[CheckResult]] = {}
+        by_op_ce: dict[tuple[str, bool], list[CheckResult]] = {}
         for ce in report.counterexamples:
-            by_op_ce.setdefault(ce.op, []).append(ce)
-        for op, ces in sorted(by_op_ce.items()):
+            by_op_ce.setdefault((ce.op, ce.allowlisted), []).append(ce)
+        for (op, is_al), ces in sorted(by_op_ce.items()):
             first = ces[0]
             op_st = report.by_op.get(op)
-            total_for_op = (op_st.unsound + op_st.unsound_allowlisted) if op_st else len(ces)
+            total_for_op = (op_st.unsound_allowlisted if is_al else op_st.unsound) if op_st else len(ces)
             wit = (first.witness or first.detail or "")[:110].replace("|", "/")
             pretty = first.pretty[:90].replace("|", "/")
-            cc = first.cross_check or "-"
-            al = "yes" if first.allowlisted else "no"
+            cc = first.cross_check or ("CRASH" if first.logic == "CRASH" else "-")
+            al = "yes" if is_al else "no"
             ws = f"w{first.wave}/{first.seed}" if first.seed is not None else f"w{first.wave}"
             lines.append(f"| `{op}` | {total_for_op} | {al} | `{ws}` | `{pretty}` | `{wit}` | `{cc}` |")
 
@@ -431,7 +461,9 @@ def run_local(args: argparse.Namespace) -> int:
     fuzz_only = bool(args.fuzz_only) or args.profile == "fuzz"
     base_seed = resolve_seed(args.seed, default_auto=(budget_s > 0.0 or fuzz_only))
     cross_solver: SolverName | None = None if args.cross_check_solver == "none" else args.cross_check_solver
-    allowlist = load_allowlist(Path(args.allowlist).resolve() if args.allowlist else None)
+    allowlist_path = Path(args.allowlist).resolve() if args.allowlist else None
+    allowlist = load_allowlist(allowlist_path)
+    allowlist_crashes = load_allowlist_crashes(allowlist_path)
 
     t_start = time.monotonic()
     deadline: float | None = (t_start + budget_s) if budget_s > 0.0 else None
@@ -449,6 +481,7 @@ def run_local(args: argparse.Namespace) -> int:
         fuzz_only=fuzz_only,
         wave_size=args.wave_size,
         allowlisted_ops=allowlist,
+        allowlisted_crash_ops=allowlist_crashes,
         max_smt2_files=args.max_smt2_files,
         max_smt2_per_op=args.max_smt2_per_op,
     )
@@ -457,11 +490,12 @@ def run_local(args: argparse.Namespace) -> int:
 
     def _log_new_bugs(new_ces: list[CheckResult]) -> None:
         for ce in new_ces:
-            if ce.op not in seen_new_ops:
-                seen_new_ops.add(ce.op)
+            key = f"{ce.op}:{ce.logic}" if ce.logic == "CRASH" else ce.op
+            if key not in seen_new_ops:
+                seen_new_ops.add(key)
                 print(
                     f"[NEW SOUNDNESS BUG] op={ce.op} wave={ce.wave} seed={ce.seed} "
-                    f"cross={ce.cross_check} pretty={ce.pretty} witness={ce.witness}",
+                    f"cross={ce.cross_check or ce.logic} pretty={ce.pretty} witness={ce.witness or ce.detail}",
                     flush=True,
                 )
 

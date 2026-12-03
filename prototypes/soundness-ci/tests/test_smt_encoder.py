@@ -13,6 +13,7 @@ if str(SRC_DIR) not in sys.path:
 
 from soundness_ci.schema import (  # noqa: E402
     BottomValue,
+    CrashValue,
     FvalValue,
     IntIntervalValue,
     IntSetValue,
@@ -170,6 +171,25 @@ def test_encode_trivial_shortcuts_and_precheck_failure() -> None:
     )
     assert q_bad.precheck_failure is not None
     assert "non-representable float32" in q_bad.precheck_failure
+
+    # Kernel crash record becomes immediate CRASH precheck failure without needing SMT
+    q_crash = encode_record(
+        _rec(
+            "fval_backward_add",
+            {
+                "left": FvalValue("double", "0xfff0000000000000", "0xfff0000000000000", False),
+                "right": FvalValue("double", "0x3ff0000000000000", "0x4000000000000000", False),
+                "result": FvalValue("double", "0xffefffffffffffff", "0x3ff0000000000000", False),
+            },
+            CrashValue("AbortFatal: Invalid bounds for float interval: -nan .. inf"),
+            domain="fval_bwd",
+            params={"prec": "double"},
+        )
+    )
+    assert not q_crash.trivial_sound
+    assert q_crash.logic == "CRASH"
+    assert q_crash.precheck_failure is not None
+    assert "Invalid bounds for float interval" in q_crash.precheck_failure
 
 
 @pytest.mark.unit
