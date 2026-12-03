@@ -49,7 +49,8 @@ class PatchSpec:
 #   - 22 (#2816): open design choice awaiting upstream maintainers
 #   - 37, 38 (#2826, #2827 / !54, !55): bittree memory model (pipeline uses segment model)
 #   - 40 (#2829 / !57): WP LaTeX manual only (not built by opam)
-# Note: 12 must precede 10 (10 builds on 12), 30 precedes 50, and 04 precedes 54 (context refreshed).
+# Note: 12 must precede 10 (10 builds on 12), 30 precedes 50, 04 precedes 54,
+# 42+68 precede 67, and 88+89 precede 90 (context refreshed for --fuzz=0).
 FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
     PatchSpec(
         "01-eacsl-gcc-option-arguments-reparsed.patch",
@@ -334,6 +335,12 @@ FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
         "wp: guard non-finite floating-point constants from becoming infinite reals or crashing Why3 export",
     ),
     PatchSpec(
+        "67-wp-float-constant-double-rounding.patch",
+        "unfiled-67",
+        None,
+        "wp: single-round rational/integer constants to float32 in Cfloat.qmake (soundness)",
+    ),
+    PatchSpec(
         "72-libc-pclose-pipe-status-soundness.patch",
         "unfiled-72",
         None,
@@ -358,10 +365,34 @@ FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
         "libc: include __fc_string_axiomatic.h in <syslog.h> so variadic syslog checks string preconditions",
     ),
     PatchSpec(
+        "76-libc-wchar-stdio-streams.patch",
+        "unfiled-76",
+        None,
+        "libc: expose __fc_stdin/__fc_stdout/__fc_stderr in __fc_define_file.h for standalone <wchar.h>",
+    ),
+    PatchSpec(
         "80-kernel-hex-float-double-rounding.patch",
         "unfiled-80",
         None,
         "kernel: single-round hexadecimal floating-point literals with exact Z arithmetic (soundness)",
+    ),
+    PatchSpec(
+        "88-eva-backward-shiftlt.patch",
+        "unfiled-88",
+        None,
+        "eva: implement sound backward_shiftlt reduction in Cvalue_backward",
+    ),
+    PatchSpec(
+        "89-kernel-ival-backward-mult-neg-bound.patch",
+        "unfiled-89",
+        None,
+        "kernel: fix Z.one -> Z.minus_one in Ival.backward_mult_int_left for zero-straddling right (soundness)",
+    ),
+    PatchSpec(
+        "90-eva-backward-mult.patch",
+        "unfiled-90",
+        None,
+        "eva: enable overflow-guarded backward_mult reduction in Cvalue_backward",
     ),
     PatchSpec(
         "91-kernel-fval-backward-cast-inf.patch",
@@ -370,10 +401,22 @@ FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
         "kernel: preserve +/-INFINITY in Float_interval.backward_cast (soundness)",
     ),
     PatchSpec(
+        "92-kernel-ival-complement-under-clamp.patch",
+        "unfiled-92",
+        None,
+        "kernel: clamp Int_interval/Int_set.complement_under bounds to [min..max] (soundness)",
+    ),
+    PatchSpec(
         "93-libc-realpath-overlapping-behaviors.patch",
         "unfiled-93",
         None,
         "libc: fix realpath overlapping filesystem_error behavior and missing assigns (soundness)",
+    ),
+    PatchSpec(
+        "94-libc-aligned-alloc-stdc-version-typo.patch",
+        "unfiled-94",
+        None,
+        "libc: fix __STDC_VERSION__ typos in aligned_alloc contract under C11/C17",
     ),
     PatchSpec(
         "95-wp-dangling-in-predicate-soundness.patch",
@@ -456,6 +499,20 @@ _PATCH_54_AFTER = (
     "     | Trange(Some n1, Some n2) ->\n"
 )
 
+# Context adjustment when stacking 67 after 42 and 68 on plugins/wp/src/Cfloat.ml so
+# `patch -p1 --fuzz=0` passes: 68 refactors `fmake` to bind `v`, and 42 removes `re_float`.
+_PATCH_67_TOP_BEFORE = (
+    "   | Float32 -> F.e_fun !@fq32 [F.e_float (rfloat value)]\n   | Float64 -> F.e_fun !@fq64 [F.e_float value]\n"
+)
+_PATCH_67_TOP_AFTER = "   | Float32 -> F.e_fun !@fq32 [F.e_float v]\n   | Float64 -> F.e_fun !@fq64 [F.e_float v]\n"
+_PATCH_67_BOT_BEFORE = ' let re_float = Str.regexp ".*[fldFLD]$"\n let re_mantissa = Str.regexp "[-+]?[0-9]*"\n'
+_PATCH_67_BOT_AFTER = ' let re_mantissa = Str.regexp "[-+]?[0-9]*"\n let re_decimal = Str.regexp "\\\\.[0-9]*"\n'
+
+# Context adjustment when stacking 90 after 88 on plugins/eva/src/values/cvalue_backward.ml
+# so `patch -p1 --fuzz=0` passes: 88 inserts `backward_shiftlt` directly after `_backward_mult`.
+_PATCH_90_BEFORE = " let backward_band ~v1 ~v2 ~res typ =\n   let size = Cil.bitsSizeOf typ in\n"
+_PATCH_90_AFTER = " let backward_shiftlt ~typ ~v1 ~v2 ~res =\n   try\n"
+
 
 def _is_non_source_path(rel_path: str) -> bool:
     return (
@@ -501,6 +558,15 @@ def extract_source_patch(raw_text: str, spec: PatchSpec) -> tuple[str, list[str]
         if _PATCH_54_BEFORE not in body:
             raise ValueError(f"Expected context anchor not found in {spec.filename}")
         body = body.replace(_PATCH_54_BEFORE, _PATCH_54_AFTER, 1)
+    elif spec.filename == "67-wp-float-constant-double-rounding.patch":
+        if _PATCH_67_TOP_BEFORE not in body or _PATCH_67_BOT_BEFORE not in body:
+            raise ValueError(f"Expected context anchor not found in {spec.filename}")
+        body = body.replace(_PATCH_67_TOP_BEFORE, _PATCH_67_TOP_AFTER, 1)
+        body = body.replace(_PATCH_67_BOT_BEFORE, _PATCH_67_BOT_AFTER, 1)
+    elif spec.filename == "90-eva-backward-mult.patch":
+        if _PATCH_90_BEFORE not in body:
+            raise ValueError(f"Expected context anchor not found in {spec.filename}")
+        body = body.replace(_PATCH_90_BEFORE, _PATCH_90_AFTER, 1)
 
     ref = f"{spec.issue}, {spec.mr}" if spec.mr else spec.issue
     header = (

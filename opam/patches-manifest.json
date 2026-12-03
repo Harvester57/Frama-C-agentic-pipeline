@@ -2,7 +2,7 @@
   "schema_version": 1,
   "frama_c_version": "34.0~beta",
   "metacsl_version": "0.12~beta",
-  "digest": "32e5991975c052a0b5f6a0ca40a47c03d3c9f22a68cb5d0a438c853618284c67",
+  "digest": "6f66317f6b1e78b0e38ba186c418ce2535989c3e76aab7768a48291d0ee29e0b",
   "frama_c": [
     {
       "filename": "01-eacsl-gcc-option-arguments-reparsed.patch",
@@ -502,6 +502,16 @@
       "sha256": "331d65dd7770a8880cdcbf7ff1a51f9904e587a6f2c39f4de08a8816a3bdf8e8"
     },
     {
+      "filename": "67-wp-float-constant-double-rounding.patch",
+      "issue": "unfiled-67",
+      "mr": null,
+      "summary": "wp: single-round rational/integer constants to float32 in Cfloat.qmake (soundness)",
+      "files": [
+        "plugins/wp/src/Cfloat.ml"
+      ],
+      "sha256": "aede66d2e32f3fd9849007d56b036bdceae79ce72149fce84f39a63f9053e080"
+    },
+    {
       "filename": "72-libc-pclose-pipe-status-soundness.patch",
       "issue": "unfiled-72",
       "mr": null,
@@ -543,6 +553,17 @@
       "sha256": "86fede9b380b979e680891c37a8c92be987b5b04e60c2c501c3a68e42b9e9905"
     },
     {
+      "filename": "76-libc-wchar-stdio-streams.patch",
+      "issue": "unfiled-76",
+      "mr": null,
+      "summary": "libc: expose __fc_stdin/__fc_stdout/__fc_stderr in __fc_define_file.h for standalone <wchar.h>",
+      "files": [
+        "share/libc/__fc_define_file.h",
+        "share/libc/stdio.h"
+      ],
+      "sha256": "2e71e72dc7fcbd3b4be635c6f205e183dbc3bb1f4d4f5dc38fbb6e943edd87a9"
+    },
+    {
       "filename": "80-kernel-hex-float-double-rounding.patch",
       "issue": "unfiled-80",
       "mr": null,
@@ -551,6 +572,36 @@
         "src/lib/floating_point/typed_float.ml"
       ],
       "sha256": "ba105fac26ea06897f245293b8abc97479ab3344f820f334abbffb6ce91eaeb6"
+    },
+    {
+      "filename": "88-eva-backward-shiftlt.patch",
+      "issue": "unfiled-88",
+      "mr": null,
+      "summary": "eva: implement sound backward_shiftlt reduction in Cvalue_backward",
+      "files": [
+        "plugins/eva/src/values/cvalue_backward.ml"
+      ],
+      "sha256": "33e4900922756b03e14fb53d8c6d3a49602278023075b2d85141a45bd51a848c"
+    },
+    {
+      "filename": "89-kernel-ival-backward-mult-neg-bound.patch",
+      "issue": "unfiled-89",
+      "mr": null,
+      "summary": "kernel: fix Z.one -> Z.minus_one in Ival.backward_mult_int_left for zero-straddling right (soundness)",
+      "files": [
+        "src/kernel/services/abstract_interp/ival.ml"
+      ],
+      "sha256": "0187d8774085d5dec0cc242624771bfadee08274b492e8d12ac5e484c255e5c3"
+    },
+    {
+      "filename": "90-eva-backward-mult.patch",
+      "issue": "unfiled-90",
+      "mr": null,
+      "summary": "eva: enable overflow-guarded backward_mult reduction in Cvalue_backward",
+      "files": [
+        "plugins/eva/src/values/cvalue_backward.ml"
+      ],
+      "sha256": "236c056e7ae7eb52c485858b76bf6e68948dd8969bee3ad4c0f5dc212f6a51af"
     },
     {
       "filename": "91-kernel-fval-backward-cast-inf.patch",
@@ -563,6 +614,17 @@
       "sha256": "942cd605ee078ebeaf7ce80ba58da0b3ae5c13f4660cb001084414b767d022d0"
     },
     {
+      "filename": "92-kernel-ival-complement-under-clamp.patch",
+      "issue": "unfiled-92",
+      "mr": null,
+      "summary": "kernel: clamp Int_interval/Int_set.complement_under bounds to [min..max] (soundness)",
+      "files": [
+        "src/kernel/services/abstract_interp/int_interval.ml",
+        "src/kernel/services/abstract_interp/int_set.ml"
+      ],
+      "sha256": "2ed470ab043b9d211f407349663a8bdcda14acf3e726249404ee9e062bdf9dd4"
+    },
+    {
       "filename": "93-libc-realpath-overlapping-behaviors.patch",
       "issue": "unfiled-93",
       "mr": null,
@@ -571,6 +633,16 @@
         "share/libc/stdlib.h"
       ],
       "sha256": "b29955491e8dfe16d6d70d850f36b8f515a1bda0aa3b81a2d622ca22a8f0d708"
+    },
+    {
+      "filename": "94-libc-aligned-alloc-stdc-version-typo.patch",
+      "issue": "unfiled-94",
+      "mr": null,
+      "summary": "libc: fix __STDC_VERSION__ typos in aligned_alloc contract under C11/C17",
+      "files": [
+        "share/libc/stdlib.h"
+      ],
+      "sha256": "5e0e57394a2e119f96995bb20cffabf2e0a7e0f991f69930a1896e71f70da5b2"
     },
     {
       "filename": "95-wp-dangling-in-predicate-soundness.patch",

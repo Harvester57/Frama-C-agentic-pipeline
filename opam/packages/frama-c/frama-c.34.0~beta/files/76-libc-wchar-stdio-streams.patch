@@ -1,0 +1,40 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/76-libc-wchar-stdio-streams.patch
+# Upstream ref: unfiled-76
+# Summary: libc: expose __fc_stdin/__fc_stdout/__fc_stderr in __fc_define_file.h for standalone <wchar.h>
+
+diff --git a/share/libc/__fc_define_file.h b/share/libc/__fc_define_file.h
+index 90d42723cd..14db573d52 100644
+--- a/share/libc/__fc_define_file.h
++++ b/share/libc/__fc_define_file.h
+@@ -24,6 +24,10 @@ typedef struct __fc_FILE FILE;
+ #define __FILE_defined 1
+ #endif
+ 
++__FC_EXTERN_FOR_MACRO(stderr) FILE * __fc_stderr;
++__FC_EXTERN_FOR_MACRO(stdin) FILE * __fc_stdin;
++__FC_EXTERN_FOR_MACRO(stdout) FILE * __fc_stdout;
++
+ __END_DECLS
+ __POP_FC_STDLIB
+ #endif
+diff --git a/share/libc/stdio.h b/share/libc/stdio.h
+index f8e11588b6..7c6e926d5d 100644
+--- a/share/libc/stdio.h
++++ b/share/libc/stdio.h
+@@ -49,13 +49,13 @@ __PUSH_FC_STDLIB
+ 
+ __BEGIN_DECLS
+ 
+-__FC_EXTERN_FOR_MACRO(stderr) FILE * __fc_stderr;
++/* __fc_stderr, __fc_stdin and __fc_stdout are declared in __fc_define_file.h
++   so that <wchar.h> can use them without exposing these ISO C macros. */
++
+ #define stderr (__fc_stderr)
+ 
+-__FC_EXTERN_FOR_MACRO(stdin) FILE * __fc_stdin;
+ #define stdin (__fc_stdin)
+ 
+-__FC_EXTERN_FOR_MACRO(stdout) FILE * __fc_stdout;
+ #define stdout (__fc_stdout)
+ 
+ /*

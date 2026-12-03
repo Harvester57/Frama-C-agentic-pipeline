@@ -1,0 +1,79 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/94-libc-aligned-alloc-stdc-version-typo.patch
+# Upstream ref: unfiled-94
+# Summary: libc: fix __STDC_VERSION__ typos in aligned_alloc contract under C11/C17
+
+diff --git a/share/libc/stdlib.h b/share/libc/stdlib.h
+index 84ad7dea..028b7cab 100644
+--- a/share/libc/stdlib.h
++++ b/share/libc/stdlib.h
+@@ -534,22 +534,37 @@ extern long int jrand48 (unsigned short xsubi[3]);
+       is_alignment(n) && n < __FC_IMPLEM_MAX_ALIGN;
+ */
+ 
+-/*@
+ #if __STDC_VERSION__ == 201112L
++/*@
+     requires valid_alignment: is_valid_alignment(alignment);
+     requires alignment_modulo: size % alignment == 0;
+-  #endif
+     allocates \result;
+     assigns __fc_heap_status \from size, __fc_heap_status;
+     assigns \result, errno \from indirect:size, indirect:__fc_heap_status;
+     behavior allocation:
+-      #if __STDC__VERSION == 201112L
+-      assumes valid_alignment: is_valid_alignment(alignment);
+-      #endif
+       assumes can_allocate: is_allocable(size);
+-      #if __STDC__VERSION != 201112L
++      assigns __fc_heap_status \from size, __fc_heap_status;
++      assigns \result \from indirect:size, indirect:__fc_heap_status;
++      ensures allocation: \fresh(\result,size);
++      ensures alignment: \aligned(\result, alignment);
++      ensures errno_same: errno == \old(errno);
++    behavior no_allocation:
++      assumes cannot_allocate: !is_allocable(size);
++      allocates \nothing;
++      assigns \result \from \nothing;
++      ensures null_result: \result==\null;
++      ensures errno_set: errno == ENOMEM;
++    complete behaviors;
++    disjoint behaviors;
++*/
++#else
++/*@
++    allocates \result;
++    assigns __fc_heap_status \from size, __fc_heap_status;
++    assigns \result, errno \from indirect:size, indirect:__fc_heap_status;
++    behavior allocation:
++      assumes can_allocate: is_allocable(size);
+       assumes valid_alignment: is_valid_alignment(alignment);
+-      #endif
+       assigns __fc_heap_status \from size, __fc_heap_status;
+       assigns \result \from indirect:size, indirect:__fc_heap_status;
+       ensures allocation: \fresh(\result,size);
+@@ -557,24 +572,21 @@ extern long int jrand48 (unsigned short xsubi[3]);
+       ensures errno_same: errno == \old(errno);
+     behavior no_allocation:
+       assumes cannot_allocate: !is_allocable(size);
+-      #if __STDC_VERSION != 201112L
+       assumes valid_alignment: is_valid_alignment(alignment);
+-      #endif
+       allocates \nothing;
+       assigns \result \from \nothing;
+       ensures null_result: \result==\null;
+       ensures errno_set: errno == ENOMEM;
+-    #if __STDC_VERSION != 201112L
+     behavior no_allocation_invalid_align:
+       assumes cannot_allocate: !is_valid_alignment(alignment);
+       allocates \nothing;
+       assigns \result \from \nothing;
+       ensures null_result: \result==\null;
+       ensures errno_set: errno == EINVAL;
+-    #endif
+     complete behaviors;
+     disjoint behaviors;
+ */
++#endif
+ extern void* aligned_alloc (size_t alignment, size_t size);
+ 
+ /* ISO C: 7.20.3.1 */

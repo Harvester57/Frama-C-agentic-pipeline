@@ -1,0 +1,59 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/67-wp-float-constant-double-rounding.patch
+# Upstream ref: unfiled-67
+# Summary: wp: single-round rational/integer constants to float32 in Cfloat.qmake (soundness)
+
+diff --git a/plugins/wp/src/Cfloat.ml b/plugins/wp/src/Cfloat.ml
+index d87f66ff5d..6b5bf589fc 100644
+--- a/plugins/wp/src/Cfloat.ml
++++ b/plugins/wp/src/Cfloat.ml
+@@ -128,7 +128,49 @@ let fmake ulp value = match ulp with
+   | Float32 -> F.e_fun !@fq32 [F.e_float v]
+   | Float64 -> F.e_fun !@fq64 [F.e_float v]
+ 
+-let qmake ulp q = fmake ulp (Q.to_float q)
++(* Exact round-to-nearest-even of a rational [q] directly to IEEE 754 binary32,
++   avoiding double rounding through binary64. *)
++let q_to_float32 q =
++  match Q.classify q with
++  | Q.ZERO -> 0.0
++  | Q.INF -> infinity
++  | Q.MINF -> neg_infinity
++  | Q.UNDEF -> nan
++  | Q.NZERO ->
++    let neg = Q.sign q < 0 in
++    let n = Z.abs q.Q.num in
++    let d = q.Q.den in
++    let e = Z.numbits n - Z.numbits d in
++    let below =
++      if e >= 0 then Z.lt n (Z.shift_left d e)
++      else Z.lt (Z.shift_left n (-e)) d
++    in
++    let e = if below then e - 1 else e in
++    if e > 127 then
++      if neg then neg_infinity else infinity
++    else if e < -150 then
++      0.0
++    else
++      let shift = if e >= -126 then e - 23 else -149 in
++      let num, den =
++        if shift >= 0 then n, Z.shift_left d shift
++        else Z.shift_left n (-shift), d
++      in
++      let quo, rem = Z.ediv_rem num den in
++      let cmp = Z.compare (Z.shift_left rem 1) den in
++      let m =
++        if cmp > 0 || (cmp = 0 && Z.is_odd quo) then Z.succ quo else quo
++      in
++      if e = 127 && Z.equal m (Z.shift_left Z.one 24) then
++        if neg then neg_infinity else infinity
++      else
++        let v = ldexp (Z.to_float m) shift in
++        if neg then -. v else v
++
++let qmake ulp q =
++  match ulp with
++  | Float32 -> fmake Float32 (q_to_float32 q)
++  | Float64 -> fmake Float64 (Q.to_float q)
+ 
+ let re_mantissa = Str.regexp "[-+]?[0-9]*"
+ let re_decimal = Str.regexp "\\.[0-9]*"

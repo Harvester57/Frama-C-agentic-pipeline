@@ -1,0 +1,76 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/88-eva-backward-shiftlt.patch
+# Upstream ref: unfiled-88
+# Summary: eva: implement sound backward_shiftlt reduction in Cvalue_backward
+
+diff --git a/plugins/eva/src/values/cvalue_backward.ml b/plugins/eva/src/values/cvalue_backward.ml
+index 3986be5e..e2c32d81 100644
+--- a/plugins/eva/src/values/cvalue_backward.ml
++++ b/plugins/eva/src/values/cvalue_backward.ml
+@@ -183,6 +183,59 @@ let _backward_mult typ v1 v2 res_value =
+   Cvalue_forward.reinterpret typ v1,
+   Cvalue_forward.reinterpret typ v2
+ 
++let backward_shiftlt ~typ ~v1 ~v2 ~res =
++  try
++    let i1 = V.project_ival v1 in
++    let i2 = V.project_ival v2 in
++    let ires = V.project_ival res in
++    if not (Ival.is_int i1 && Ival.is_int i2 && Ival.is_int ires) then None
++    else
++      let size = Cil.bitsSizeOf typ in
++      let signed = Bit_utils.is_signed_int_enum_pointer typ in
++      let no_ovf =
++        (signed && Kernel.SignedOverflow.get ())
++        || (not signed && Kernel.UnsignedOverflow.get ())
++      in
++      let max_shift = Z.of_int (size - 1) in
++      let valid_s =
++        Ival.narrow i2 (Ival.inject_range (Some Z.zero) (Some max_shift))
++      in
++      if Ival.is_bottom valid_s then Some (V.bottom, V.bottom)
++      else
++        let acc1, acc2 =
++          Ival.fold_int
++            (fun s (a1, a2) ->
++               let s_int = Z.to_int s in
++               let pow2s = Z.shift_left Z.one s_int in
++               let ires_s =
++                 Ival.narrow ires
++                   (Ival.inject_interval ~min:None ~max:None ~rem:Z.zero ~modu:pow2s)
++               in
++               if Ival.is_bottom ires_s then a1, a2
++               else
++                 let i1_s =
++                   if no_ovf then
++                     Ival.narrow i1 (Ival.scale_div ~pos:true pow2s ires_s)
++                   else if Ival.is_singleton_int ires_s then
++                     let y = Ival.project_int ires_s in
++                     let modu = Z.shift_left Z.one (size - s_int) in
++                     let rem = Z.erem (Z.divexact y pow2s) modu in
++                     Ival.narrow i1
++                       (Ival.inject_interval ~min:None ~max:None ~rem ~modu)
++                   else
++                     match not signed, Ival.min_and_max i1 with
++                     | true, (Some _, Some hi1)
++                       when Z.lt hi1 (Z.shift_left Z.one (size - s_int)) ->
++                       Ival.narrow i1 (Ival.scale_div ~pos:true pow2s ires_s)
++                     | _ -> i1
++                 in
++                 if Ival.is_bottom i1_s then a1, a2
++                 else Ival.join a1 i1_s, Ival.join a2 (Ival.inject_singleton s))
++            valid_s (Ival.bottom, Ival.bottom)
++        in
++        Some (V.inject_ival acc1, V.inject_ival acc2)
++  with V.Not_based_on_null -> None
++
+ let backward_band ~v1 ~v2 ~res typ =
+   let size = Cil.bitsSizeOf typ in
+   let signed = Bit_utils.is_signed_int_enum_pointer typ in
+@@ -279,6 +332,7 @@ let backward_binop ~typ_res ~res_value ~typ_e1 v1 binop v2 =
+     end
+ 
+   | (Shiftrt | Shiftlt), TFloat _ -> None
++  | Shiftlt, TInt _ -> backward_shiftlt ~typ ~v1 ~v2 ~res:res_value
+   | Shiftrt, _
+   | Shiftlt, _ -> None
+ 

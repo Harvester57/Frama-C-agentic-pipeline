@@ -1,0 +1,78 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/90-eva-backward-mult.patch
+# Upstream ref: unfiled-90
+# Summary: eva: enable overflow-guarded backward_mult reduction in Cvalue_backward
+
+diff --git a/plugins/eva/src/values/cvalue_backward.ml b/plugins/eva/src/values/cvalue_backward.ml
+index 3986be5e..55108e20 100644
+--- a/plugins/eva/src/values/cvalue_backward.ml
++++ b/plugins/eva/src/values/cvalue_backward.ml
+@@ -173,15 +173,35 @@ let convert default = function
+   | `Value None -> default
+   | `Value (Some v) -> v
+ 
+-(* Correct only when no overflow occurs. *)
+-let _backward_mult typ v1 v2 res_value =
+-  let result = res_value in
+-  let v1' = Cvalue.V.backward_mult_int_left ~right:v2 ~result
+-  and v2' = Cvalue.V.backward_mult_int_left ~right:v1 ~result in
+-  let v1 = convert v1 v1'
+-  and v2 = convert v2 v2' in
+-  Cvalue_forward.reinterpret typ v1,
+-  Cvalue_forward.reinterpret typ v2
++(* does [v] fits in the integer type corresponding to [ik]? *)
++let fits_in_ikind ik v =
++  let size = Cil.bitsSizeOfInt ik in
++  let signed = Cil.isSigned ik in
++  let all_values = V.create_all_values ~size ~signed in
++  V.is_included v all_values
++
++(* Sound only when no wraparound can occur: either overflow alarms are enabled
++   for [ik], or the unbounded product [V.mul v1 v2] fits in [ik]. *)
++let backward_mult ik v1 v2 res_value =
++  let signed = Cil.isSigned ik in
++  let no_overflow =
++    (signed && Kernel.SignedOverflow.get ())
++    || (not signed && Kernel.UnsignedOverflow.get ())
++    || fits_in_ikind ik (V.mul v1 v2)
++  in
++  if not no_overflow then
++    None
++  else
++    match V.project_ival res_value with
++    | exception V.Not_based_on_null -> None
++    | ires when not (Ival.is_int ires) -> None
++    | _ ->
++      let v1' = V.backward_mult_int_left ~right:v2 ~result:res_value
++      and v2' = V.backward_mult_int_left ~right:v1 ~result:res_value in
++      match v1', v2' with
++      | `Value None, `Value None -> None
++      | _, _ ->
++        Some (convert v1 v1', convert v2 v2')
+ 
+ let backward_shiftlt ~typ ~v1 ~v2 ~res =
+   try
+@@ -308,9 +328,7 @@ let backward_binop ~typ_res ~res_value ~typ_e1 v1 binop v2 =
+     in
+     Some (v1', v2')
+ 
+-(*
+-  | Mult, TInt _ -> Some (backward_mult typ v1 v2 res_value)
+-*)
++  | Mult, TInt ik -> backward_mult ik v1 v2 res_value
+ 
+   | BAnd, TInt _ -> Some (backward_band ~v1 ~v2 ~res:res_value typ)
+ 
+@@ -345,13 +363,6 @@ let ikind t =
+   | TPtr _ -> Machine.uintptr_kind ()
+   | _ -> assert false
+ 
+-(* does [v] fits in the integer type corresponding to [ik]? *)
+-let fits_in_ikind ik v =
+-  let size = Cil.bitsSizeOfInt ik in
+-  let signed = Cil.isSigned ik in
+-  let all_values = V.create_all_values ~size ~signed in
+-  V.is_included v all_values
+-
+ let downcast_enabled ~ik_src ~ik_dst =
+   if Cil.isSigned ik_dst
+   then

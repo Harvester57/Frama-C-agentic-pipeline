@@ -1,0 +1,79 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/92-kernel-ival-complement-under-clamp.patch
+# Upstream ref: unfiled-92
+# Summary: kernel: clamp Int_interval/Int_set.complement_under bounds to [min..max] (soundness)
+
+diff --git a/src/kernel/services/abstract_interp/int_interval.ml b/src/kernel/services/abstract_interp/int_interval.ml
+index d9d685d4..edc3f171 100644
+--- a/src/kernel/services/abstract_interp/int_interval.ml
++++ b/src/kernel/services/abstract_interp/int_interval.ml
+@@ -385,9 +385,11 @@ let diff v _ = `Value v
+ let diff_if_one v _ = `Value v
+ 
+ let complement_under ~min ~max t =
+-  let inject_range min max =
+-    if Z.leq min max
+-    then `Value (inject_range (Some min) (Some max))
++  let inject_range b e =
++    let b = Z.max min b in
++    let e = Z.min max e in
++    if Z.leq b e
++    then `Value (inject_range (Some b) (Some e))
+     else `Bottom
+   in
+   match t.min, t.max with
+diff --git a/src/kernel/services/abstract_interp/int_set.ml b/src/kernel/services/abstract_interp/int_set.ml
+index b1533ac9..dd8223b8 100644
+--- a/src/kernel/services/abstract_interp/int_set.ml
++++ b/src/kernel/services/abstract_interp/int_set.ml
+@@ -592,27 +592,30 @@ let remove s v =
+   else `Value s
+ 
+ let complement_under ~min ~max set =
+-  let l = Array.length set in
+-  let get idx =
+-    if idx < 0 then Z.pred min
+-    else if idx >= l then Z.succ max
+-    else set.(idx)
+-  in
+-  let index = ref (-1) in
+-  let max_delta = ref Z.zero in
+-  for i = 0 to l do
+-    let delta = Z.pred (Z.sub (get i) (get (i-1))) in
+-    if Z.gt delta !max_delta then begin
+-      index := i;
+-      max_delta := delta
+-    end
+-  done;
+-  let b, e = Z.succ (get (!index-1)), Z.pred (get !index) in
+-  let card = Z.succ (Z.sub e b) in
+-  if Z.(leq card zero) then `Bottom
+-  else if Z.leq card (Z.of_int !small_cardinal)
+-  then `Set (Array.init (Z.to_int card) (fun i -> Z.add b (Z.of_int i)))
+-  else `Top (b, e, Z.one)
++  if Z.gt min max then `Bottom
++  else
++    let l = Array.length set in
++    let pred_min = Z.pred min and succ_max = Z.succ max in
++    let get idx =
++      if idx < 0 then pred_min
++      else if idx >= l then succ_max
++      else Z.min succ_max (Z.max pred_min set.(idx))
++    in
++    let index = ref (-1) in
++    let max_delta = ref Z.zero in
++    for i = 0 to l do
++      let delta = Z.pred (Z.sub (get i) (get (i-1))) in
++      if Z.gt delta !max_delta then begin
++        index := i;
++        max_delta := delta
++      end
++    done;
++    let b, e = Z.succ (get (!index-1)), Z.pred (get !index) in
++    let card = Z.succ (Z.sub e b) in
++    if Z.(leq card zero) then `Bottom
++    else if Z.leq card (Z.of_int !small_cardinal)
++    then `Set (Array.init (Z.to_int card) (fun i -> Z.add b (Z.of_int i)))
++    else `Top (b, e, Z.one)
+ 
+ (* ------------------------------ Arithmetics ------------------------------- *)
+ 

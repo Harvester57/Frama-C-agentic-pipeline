@@ -1,0 +1,17 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/89-kernel-ival-backward-mult-neg-bound.patch
+# Upstream ref: unfiled-89
+# Summary: kernel: fix Z.one -> Z.minus_one in Ival.backward_mult_int_left for zero-straddling right (soundness)
+
+diff --git a/src/kernel/services/abstract_interp/ival.ml b/src/kernel/services/abstract_interp/ival.ml
+index d3ee5d1f..d8895a74 100644
+--- a/src/kernel/services/abstract_interp/ival.ml
++++ b/src/kernel/services/abstract_interp/ival.ml
+@@ -642,7 +642,7 @@ let backward_mult_int_left ~right ~result =
+     else
+       `Value (Some (join
+                       (backward_mult_pos_left Z.one max result)
+-                      (backward_mult_neg_left min Z.one result)))
++                      (backward_mult_neg_left min Z.minus_one result)))
+ 
+ let diff_if_one value rem =
+   match value, rem with

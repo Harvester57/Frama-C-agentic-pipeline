@@ -131,10 +131,12 @@ This section is newer than the ones below and wins where they differ.
     [`./repro/97-libc-iconv-errno-missing-from.c`](./repro/97-libc-iconv-errno-missing-from.c),
     [`./patches/97-libc-iconv-errno-missing-from.patch`](./patches/97-libc-iconv-errno-missing-from.patch)
     (commit `4872692a55`). Local `opam/` queue candidate: **YES**.
-  - **Synced to local `opam/` patch queue (2026-12-03, on owner go-ahead):** packages `91`, `93`,
-    `95`, `96`, and `97` were synced via [`../../../tools/sync_opam_patches.py`](../../../tools/sync_opam_patches.py)
-    into `opam/packages/frama-c/frama-c.34.0~beta/` (57 Frama-C patches + 4 MetAcsl patches; all
-    57 apply cleanly with `patch -p1 --fuzz=0` onto stock `frama-c-34.0-beta-Selenium.tar.gz`).
+  - **Synced to local `opam/` patch queue (2026-12-03, on owner go-ahead):** packages `67`, `76`,
+    `88`, `89`, `90`, `91`, `92`, `93`, `94`, `95`, `96`, and `97` were synced via
+    [`../../../tools/sync_opam_patches.py`](../../../tools/sync_opam_patches.py) into
+    `opam/packages/frama-c/frama-c.34.0~beta/` (64 Frama-C patches + 4 MetAcsl patches; all 64
+    apply cleanly with `patch -p1 --fuzz=0` onto stock `frama-c-34.0-beta-Selenium.tar.gz`, build
+    cleanly with `dune`, and pass all 12 standalone reproducers).
 
 ---
 

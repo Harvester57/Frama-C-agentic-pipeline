@@ -247,13 +247,20 @@ patches: [
   "65-wp-floor-ceil-truncate-float-cast.patch"
   "66-wp-empty-range-addition-shift.patch"
   "68-wp-non-finite-float-constant.patch"
+  "67-wp-float-constant-double-rounding.patch"
   "72-libc-pclose-pipe-status-soundness.patch"
   "73-libc-sigaction-oldact-contract.patch"
   "74-libc-reentrant-result-pointer-assigns.patch"
   "75-libc-syslog-string-axiomatic.patch"
+  "76-libc-wchar-stdio-streams.patch"
   "80-kernel-hex-float-double-rounding.patch"
+  "88-eva-backward-shiftlt.patch"
+  "89-kernel-ival-backward-mult-neg-bound.patch"
+  "90-eva-backward-mult.patch"
   "91-kernel-fval-backward-cast-inf.patch"
+  "92-kernel-ival-complement-under-clamp.patch"
   "93-libc-realpath-overlapping-behaviors.patch"
+  "94-libc-aligned-alloc-stdc-version-typo.patch"
   "95-wp-dangling-in-predicate-soundness.patch"
   "96-libc-freopen-stream-assigns.patch"
   "97-libc-iconv-errno-missing-from.patch"
@@ -306,13 +313,20 @@ extra-files: [
   ["65-wp-floor-ceil-truncate-float-cast.patch" "sha256=ec9a418978f80c2cb627a5b2da922400be9ca6e0968f8bc0048a5bcb0069dbe3"]
   ["66-wp-empty-range-addition-shift.patch" "sha256=e1f99f69e8cc882c73799142c3300963c718e80aa6e95c8d8fc590a85708f22b"]
   ["68-wp-non-finite-float-constant.patch" "sha256=331d65dd7770a8880cdcbf7ff1a51f9904e587a6f2c39f4de08a8816a3bdf8e8"]
+  ["67-wp-float-constant-double-rounding.patch" "sha256=aede66d2e32f3fd9849007d56b036bdceae79ce72149fce84f39a63f9053e080"]
   ["72-libc-pclose-pipe-status-soundness.patch" "sha256=436e758f89cd453626bbbce267c2319c1f88691652f55b90f38cd8e00e369506"]
   ["73-libc-sigaction-oldact-contract.patch" "sha256=5b4dfda718e839fd55b36e9f935e5d95f0d9f122bbd9e4cb3f60d8effc4ad959"]
   ["74-libc-reentrant-result-pointer-assigns.patch" "sha256=7a80fef7a3a52cbcdbd5a9b3bf17e49cd7024a611ae7c1cc0c9a41d2bdbc0714"]
   ["75-libc-syslog-string-axiomatic.patch" "sha256=86fede9b380b979e680891c37a8c92be987b5b04e60c2c501c3a68e42b9e9905"]
+  ["76-libc-wchar-stdio-streams.patch" "sha256=2e71e72dc7fcbd3b4be635c6f205e183dbc3bb1f4d4f5dc38fbb6e943edd87a9"]
   ["80-kernel-hex-float-double-rounding.patch" "sha256=ba105fac26ea06897f245293b8abc97479ab3344f820f334abbffb6ce91eaeb6"]
+  ["88-eva-backward-shiftlt.patch" "sha256=33e4900922756b03e14fb53d8c6d3a49602278023075b2d85141a45bd51a848c"]
+  ["89-kernel-ival-backward-mult-neg-bound.patch" "sha256=0187d8774085d5dec0cc242624771bfadee08274b492e8d12ac5e484c255e5c3"]
+  ["90-eva-backward-mult.patch" "sha256=236c056e7ae7eb52c485858b76bf6e68948dd8969bee3ad4c0f5dc212f6a51af"]
   ["91-kernel-fval-backward-cast-inf.patch" "sha256=942cd605ee078ebeaf7ce80ba58da0b3ae5c13f4660cb001084414b767d022d0"]
+  ["92-kernel-ival-complement-under-clamp.patch" "sha256=2ed470ab043b9d211f407349663a8bdcda14acf3e726249404ee9e062bdf9dd4"]
   ["93-libc-realpath-overlapping-behaviors.patch" "sha256=b29955491e8dfe16d6d70d850f36b8f515a1bda0aa3b81a2d622ca22a8f0d708"]
+  ["94-libc-aligned-alloc-stdc-version-typo.patch" "sha256=5e0e57394a2e119f96995bb20cffabf2e0a7e0f991f69930a1896e71f70da5b2"]
   ["95-wp-dangling-in-predicate-soundness.patch" "sha256=6003006fee71ee997ec0d6ba745f34ad112f9ffa15074e7112b8963165bdf700"]
   ["96-libc-freopen-stream-assigns.patch" "sha256=a3f2479ea0fdea9c48ef29bc085a8209d9ccfded050153c152b47009348fd6d7"]
   ["97-libc-iconv-errno-missing-from.patch" "sha256=9a80af466910c4b5dc3d8502e014505db2c03cae8219a9fcd52eb5c25c117b3c"]
