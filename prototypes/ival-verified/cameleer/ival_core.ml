@@ -2911,39 +2911,728 @@ let backward_mult_straddling_left mn mx res =
                  gamma res (x * y) ->
                  gamma_opt_or_bottom r x *)
 
+let bwd_mult_bounded a b res =
+  if Z.equal a Z.zero && Z.equal b Z.zero then
+    if mem Z.zero res then Value None else Bottom
+  else if Z.gt a Z.zero then
+    Value (Some (backward_mult_pos_left a (Some b) res))
+  else if Z.geq a Z.zero then
+    if mem Z.zero res then Value None
+    else Value (Some (backward_mult_pos_left Z.one (Some b) res))
+  else if Z.lt b Z.zero then
+    Value (Some (backward_mult_neg_left (Some a) b res))
+  else if Z.equal b Z.zero then
+    if mem Z.zero res then Value None
+    else Value (Some (backward_mult_neg_left (Some a) Z.minus_one res))
+  else backward_mult_straddling_left (Some a) (Some b) res
+(*@ r = bwd_mult_bounded a b res
+      requires wf res /\ a <= b
+      ensures  wf_opt_or_bottom r
+      ensures  forall x y: int. a <= y <= b -> gamma res (x * y) ->
+                 gamma_opt_or_bottom r x *)
+
+let bwd_mult_lower_only a res =
+  if Z.gt a Z.zero then
+    Value (Some (backward_mult_pos_left a None res))
+  else if Z.geq a Z.zero then
+    if mem Z.zero res then Value None
+    else Value (Some (backward_mult_pos_left Z.one None res))
+  else backward_mult_straddling_left (Some a) None res
+(*@ r = bwd_mult_lower_only a res
+      requires wf res
+      ensures  wf_opt_or_bottom r
+      ensures  forall x y: int. a <= y -> gamma res (x * y) ->
+                 gamma_opt_or_bottom r x *)
+
+let bwd_mult_upper_only b res =
+  if Z.lt b Z.zero then
+    Value (Some (backward_mult_neg_left None b res))
+  else if Z.equal b Z.zero then
+    if mem Z.zero res then Value None
+    else Value (Some (backward_mult_neg_left None Z.minus_one res))
+  else backward_mult_straddling_left None (Some b) res
+(*@ r = bwd_mult_upper_only b res
+      requires wf res
+      ensures  wf_opt_or_bottom r
+      ensures  forall x y: int. y <= b -> gamma res (x * y) ->
+                 gamma_opt_or_bottom r x *)
+
 let backward_mult_int_left right res =
   match right.min, right.max with
   | None, None -> Value None
-  | Some a, Some b ->
-    if Z.equal a Z.zero && Z.equal b Z.zero then
-      if mem Z.zero res then Value None else Bottom
-    else if Z.gt a Z.zero then
-      Value (Some (backward_mult_pos_left a (Some b) res))
-    else if Z.geq a Z.zero then
-      if mem Z.zero res then Value None
-      else Value (Some (backward_mult_pos_left Z.one (Some b) res))
-    else if Z.lt b Z.zero then
-      Value (Some (backward_mult_neg_left (Some a) b res))
-    else if Z.equal b Z.zero then
-      if mem Z.zero res then Value None
-      else Value (Some (backward_mult_neg_left (Some a) Z.minus_one res))
-    else backward_mult_straddling_left (Some a) (Some b) res
-  | Some a, None ->
-    if Z.gt a Z.zero then
-      Value (Some (backward_mult_pos_left a None res))
-    else if Z.geq a Z.zero then
-      if mem Z.zero res then Value None
-      else Value (Some (backward_mult_pos_left Z.one None res))
-    else backward_mult_straddling_left (Some a) None res
-  | None, Some b ->
-    if Z.lt b Z.zero then
-      Value (Some (backward_mult_neg_left None b res))
-    else if Z.equal b Z.zero then
-      if mem Z.zero res then Value None
-      else Value (Some (backward_mult_neg_left None Z.minus_one res))
-    else backward_mult_straddling_left None (Some b) res
+  | Some a, Some b -> bwd_mult_bounded a b res
+  | Some a, None -> bwd_mult_lower_only a res
+  | None, Some b -> bwd_mult_upper_only b res
 (*@ r = backward_mult_int_left right res
       requires wf right /\ wf res
       ensures  wf_opt_or_bottom r
       ensures  forall x y: int. gamma right y -> gamma res (x * y) ->
                  gamma_opt_or_bottom r x *)
+
+(* ---- Milestone 2: Bitwise and shift transfer functions ---- *)
+
+let[@lemma] rec pow2_spec_eq_z (k : Z.t) =
+  if Z.leq k Z.zero then ()
+  else pow2_spec_eq_z (Z.pred k)
+(*@ pow2_spec_eq_z k
+      requires k >= 0
+      variant  k
+      ensures  pow2_spec k = Z.pow2_z k /\ pow2_spec k >= 1 /\ Z.pow2_z k >= 1 *)
+
+(*@ lemma ediv_by_1:
+      forall x: int. Z.ediv_z x 1 = x *)
+
+let[@lemma] rec pow2_mono (a : Z.t) (b : Z.t) =
+  if Z.leq b a then ()
+  else (
+    pow2_mono a (Z.pred b);
+    pow2_spec_eq_z (Z.pred b)
+  )
+(*@ pow2_mono a b
+      requires 0 <= a <= b
+      variant  b - a
+      ensures  pow2_spec a <= pow2_spec b *)
+
+let[@lemma] rec pow2_add_z (a : Z.t) (b : Z.t) =
+  if Z.leq a Z.zero then ()
+  else pow2_add_z (Z.pred a) b
+(*@ pow2_add_z a b
+      requires a >= 0 /\ b >= 0
+      variant  a
+      ensures  pow2_spec (a + b) = pow2_spec a * pow2_spec b *)
+
+let[@lemma] pow2_divides (a : Z.t) (b : Z.t) =
+  pow2_spec_eq_z a;
+  pow2_spec_eq_z (Z.sub b a);
+  pow2_add_z a (Z.sub b a);
+  erem_mul_zero (pow2_z (Z.sub b a)) (pow2_z a)
+(*@ pow2_divides a b
+      requires 0 <= a <= b
+      ensures  Z.erem_z (pow2_spec b) (pow2_spec a) = 0 *)
+
+let rec pow2_above_aux (n : Z.t) (k : Z.t) (p : Z.t) =
+  if Z.lt n p then (k, p)
+  else pow2_above_aux n (Z.succ k) (Z.add p p)
+(*@ rk, rp = pow2_above_aux n k p
+      requires n >= 0 /\ k >= 0 /\ p = Z.pow2_z k /\ p >= 1
+      variant  n - p + 1
+      ensures  rk >= 0 /\ rp = Z.pow2_z rk /\ rp >= 1 /\ n < rp *)
+
+let pow2_above n = pow2_above_aux n Z.zero Z.one
+(*@ rk, rp = pow2_above n
+      requires n >= 0
+      ensures  rk >= 0 /\ rp = Z.pow2_z rk /\ rp >= 1 /\ n < rp *)
+
+let shift_cap : Z.t =
+  let two = Z.succ Z.one in
+  let four = Z.add two two in
+  let eight = Z.add four four in
+  pow2_z eight
+(*@ lemma shift_cap_pos: shift_cap >= 1 *)
+
+(* 1. Bitwise signed NOT: ~x = -x - 1 *)
+let bitwise_signed_not t =
+  let nt = neg t in
+  let mn_new =
+    match nt.min with
+    | None -> None
+    | Some mn -> Some (Z.add Z.minus_one mn)
+  in
+  let mx_new =
+    match nt.max with
+    | None -> None
+    | Some mx -> Some (Z.add Z.minus_one mx)
+  in
+  let r_new = Z.erem (Z.add Z.minus_one nt.rem) nt.modu in
+  let res = { min = mn_new; max = mx_new; rem = r_new; modu = nt.modu } in
+  add_singleton_wf Z.minus_one nt res;
+  add_singleton_gamma Z.minus_one nt res;
+  res
+(*@ r = bitwise_signed_not t
+      requires wf t
+      ensures  wf r
+      ensures  match t.max with None -> r.min = None | Some mx -> r.min = Some (-mx - 1)
+      ensures  match t.min with None -> r.max = None | Some mn -> r.max = Some (-mn - 1)
+      ensures  forall x: int. gamma t x -> gamma r (Z.lnot_z x) *)
+
+(* 2. Bitwise unsigned NOT (size >= 1): (~x) mod 2^size *)
+let bitwise_unsigned_not size t =
+  cast size false (bitwise_signed_not t)
+(*@ r = bitwise_unsigned_not size t
+      requires wf t /\ size >= 1
+      ensures  wf r
+      ensures  forall x: int. gamma t x -> gamma r (cast_val size false (Z.lnot_z x)) *)
+
+(* Sign-partition helpers with explicit bound postconditions *)
+let clamp_nonneg a =
+  match a.min with
+  | Some mn ->
+    if Z.geq mn Z.zero then Value a
+    else
+      (match a.max with
+       | None -> Value (inject_range_exact (Some Z.zero) None)
+       | Some mx ->
+         if Z.geq mx Z.zero then Value (inject_range_exact (Some Z.zero) (Some mx))
+         else Bottom)
+  | None ->
+    (match a.max with
+     | None -> Value (inject_range_exact (Some Z.zero) None)
+     | Some mx ->
+       if Z.geq mx Z.zero then Value (inject_range_exact (Some Z.zero) (Some mx))
+       else Bottom)
+(*@ r = clamp_nonneg a
+      requires wf a
+      ensures  wf_or_bottom r
+      ensures  match r with Bottom -> true | Value b -> match b.min with Some mn -> mn >= 0 | None -> false
+      ensures  forall x: int. gamma a x -> x >= 0 -> gamma_or_bottom r x *)
+
+let narrow_nonneg t =
+  match narrow t (inject_range (Some Z.zero) None) with
+  | Bottom -> Bottom
+  | Value a -> clamp_nonneg a
+(*@ r = narrow_nonneg t
+      requires wf t
+      ensures  wf_or_bottom r
+      ensures  match r with Bottom -> true | Value a -> match a.min with Some mn -> mn >= 0 | None -> false
+      ensures  match r with
+               | Bottom -> forall x: int. gamma t x -> x < 0
+               | Value a -> forall x: int. gamma t x -> x >= 0 -> gamma a x
+      ensures  forall x: int. gamma t x -> x >= 0 -> gamma_or_bottom r x *)
+
+let clamp_neg a =
+  match a.max with
+  | Some mx ->
+    if Z.leq mx Z.minus_one then Value a
+    else
+      (match a.min with
+       | None -> Value (inject_range_exact None (Some Z.minus_one))
+       | Some mn ->
+         if Z.leq mn Z.minus_one then Value (inject_range_exact (Some mn) (Some Z.minus_one))
+         else Bottom)
+  | None ->
+    (match a.min with
+     | None -> Value (inject_range_exact None (Some Z.minus_one))
+     | Some mn ->
+       if Z.leq mn Z.minus_one then Value (inject_range_exact (Some mn) (Some Z.minus_one))
+       else Bottom)
+(*@ r = clamp_neg a
+      requires wf a
+      ensures  wf_or_bottom r
+      ensures  match r with Bottom -> true | Value b -> match b.max with Some mx -> mx <= -1 | None -> false
+      ensures  forall x: int. gamma a x -> x <= -1 -> gamma_or_bottom r x *)
+
+let narrow_neg t =
+  match narrow t (inject_range None (Some Z.minus_one)) with
+  | Bottom -> Bottom
+  | Value a -> clamp_neg a
+(*@ r = narrow_neg t
+      requires wf t
+      ensures  wf_or_bottom r
+      ensures  match r with Bottom -> true | Value a -> match a.max with Some mx -> mx <= -1 | None -> false
+      ensures  forall x: int. gamma t x -> x <= -1 -> gamma_or_bottom r x *)
+
+(* 3. Bitwise AND over all Z (exact singletons + 4 sign quadrants) *)
+
+let opt_min_bound b1 b2 =
+  match b1, b2 with
+  | Some a, Some b -> Some (Z.min a b)
+  | Some a, None -> Some a
+  | None, Some b -> Some b
+  | None, None -> None
+(*@ r = opt_min_bound b1 b2
+      ensures match r with
+              | None -> b1 = None /\ b2 = None
+              | Some m ->
+                (match b1 with None -> true | Some a -> m <= a) /\
+                (match b2 with None -> true | Some b -> m <= b) /\
+                ((match b1 with None -> false | Some a -> m = a) \/
+                 (match b2 with None -> false | Some b -> m = b)) *)
+
+let bitwise_and_pos_pos t1 t2 =
+  inject_range (Some Z.zero) (opt_min_bound t1.max t2.max)
+(*@ r = bitwise_and_pos_pos t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.min with Some mn -> mn >= 0 | None -> false
+      requires match t2.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logand_z x y) *)
+
+let bitwise_and_pos_any (t1 : itv) (t2 : itv) =
+  ignore t2;
+  inject_range (Some Z.zero) t1.max
+(*@ r = bitwise_and_pos_any t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logand_z x y) *)
+
+let bitwise_and_any_pos (t1 : itv) (t2 : itv) =
+  ignore t1;
+  inject_range (Some Z.zero) t2.max
+(*@ r = bitwise_and_any_pos t1 t2
+      requires wf t1 /\ wf t2
+      requires match t2.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logand_z x y) *)
+
+let[@lemma] logand_neg_quad_pt (a1 : Z.t) (b1 : Z.t) (a2 : Z.t) (b2 : Z.t)
+    (k : Z.t) (p : Z.t) (x : Z.t) (y : Z.t) =
+  ignore a1; ignore b1; ignore a2; ignore b2; ignore k; ignore p; ignore x; ignore y
+(*@ logand_neg_quad_pt a1 b1 a2 b2 k p x y
+      requires a1 <= x <= b1 /\ b1 <= -1
+      requires a2 <= y <= b2 /\ b2 <= -1
+      requires k >= 0 /\ p = Z.pow2_z k /\ (-a1 - 1) < p /\ (-a2 - 1) < p
+      ensures  -p <= Z.logand_z x y /\ Z.logand_z x y <= b1 /\ Z.logand_z x y <= b2 *)
+
+let bitwise_and_neg_neg t1 t2 =
+  let mx = opt_min_bound t1.max t2.max in
+  match t1.min, t2.min with
+  | Some a1, Some a2 ->
+    let u1 = Z.neg (Z.succ a1) in
+    let u2 = Z.neg (Z.succ a2) in
+    let k, p = pow2_above (Z.max u1 u2) in
+    ignore k;
+    inject_range (Some (Z.neg p)) mx
+  | _ -> inject_range None mx
+(*@ r = bitwise_and_neg_neg t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.max with Some b1 -> b1 <= -1 | None -> false
+      requires match t2.max with Some b2 -> b2 <= -1 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logand_z x y) *)
+
+let quad_and_pp o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_and_pos_pos a b)
+  | _ -> Bottom
+(*@ r = quad_and_pp o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      requires match o2 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logand_z x y) *)
+
+let quad_and_pn o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_and_pos_any a b)
+  | _ -> Bottom
+(*@ r = quad_and_pn o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logand_z x y) *)
+
+let quad_and_np o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_and_any_pos a b)
+  | _ -> Bottom
+(*@ r = quad_and_np o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o2 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logand_z x y) *)
+
+let quad_and_nn o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_and_neg_neg a b)
+  | _ -> Bottom
+(*@ r = quad_and_nn o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.max with Some b -> b <= -1 | None -> false
+      requires match o2 with Bottom -> true | Value a -> match a.max with Some b -> b <= -1 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logand_z x y) *)
+
+let singleton_val t =
+  match t.min, t.max with
+  | Some mn, Some mx -> if Z.equal mn mx then Some mn else None
+  | _ -> None
+(*@ r = singleton_val t
+      requires wf t
+      ensures  match r with
+               | None -> true
+               | Some v -> forall x: int. gamma t x -> x = v *)
+
+let bitwise_and t1 t2 =
+  match singleton_val t1, singleton_val t2 with
+  | Some a, Some b -> inject_singleton (Z.logand a b)
+  | _ ->
+    let t1_neg = narrow_neg t1 in
+    let t1_pos = narrow_nonneg t1 in
+    let t2_neg = narrow_neg t2 in
+    let t2_pos = narrow_nonneg t2 in
+    let q_p = bottom_join (quad_and_pp t1_pos t2_pos) (quad_and_pn t1_pos t2_neg) in
+    let q_n = bottom_join (quad_and_np t1_neg t2_pos) (quad_and_nn t1_neg t2_neg) in
+    match bottom_join q_p q_n with
+    | Bottom -> top
+    | Value r -> r
+(*@ r = bitwise_and t1 t2
+      requires wf t1 /\ wf t2
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logand_z x y) *)
+
+(* 4. Bitwise OR over all Z (De Morgan via bitwise_signed_not + bitwise_and) *)
+let bitwise_or t1 t2 =
+  bitwise_signed_not (bitwise_and (bitwise_signed_not t1) (bitwise_signed_not t2))
+(*@ r = bitwise_or t1 t2
+      requires wf t1 /\ wf t2
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logor_z x y) *)
+
+(* 5. Bitwise XOR over all Z (exact singletons + 4 sign quadrants) *)
+
+let[@lemma] logxor_pos_quad_pt (b1 : Z.t) (b2 : Z.t) (k : Z.t) (p : Z.t) (x : Z.t) (y : Z.t) =
+  ignore b1; ignore b2; ignore k; ignore p; ignore x; ignore y
+(*@ logxor_pos_quad_pt b1 b2 k p x y
+      requires 0 <= x <= b1 /\ 0 <= y <= b2
+      requires k >= 0 /\ p = Z.pow2_z k /\ b1 < p /\ b2 < p
+      ensures  0 <= Z.logxor_z x y <= p - 1 *)
+
+let[@lemma] logxor_lnot_ids (x : Z.t) (y : Z.t) =
+  ignore x; ignore y
+(*@ logxor_lnot_ids x y
+      ensures Z.logxor_z (Z.lnot_z x) (Z.lnot_z y) = Z.logxor_z x y /\
+              Z.lnot_z (Z.logxor_z (Z.lnot_z x) y) = Z.logxor_z x y /\
+              Z.lnot_z (Z.logxor_z x (Z.lnot_z y)) = Z.logxor_z x y *)
+
+let bitwise_xor_nonneg t1 t2 =
+  match t1.max, t2.max with
+  | Some b1, Some b2 ->
+    let k, p = pow2_above (Z.max b1 b2) in
+    ignore k;
+    inject_range (Some Z.zero) (Some (Z.pred p))
+  | _ -> inject_range (Some Z.zero) None
+(*@ r = bitwise_xor_nonneg t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.min with Some mn -> mn >= 0 | None -> false
+      requires match t2.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logxor_z x y) *)
+
+let bitwise_xor_neg_neg t1 t2 =
+  bitwise_xor_nonneg (bitwise_signed_not t1) (bitwise_signed_not t2)
+(*@ r = bitwise_xor_neg_neg t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.max with Some b1 -> b1 <= -1 | None -> false
+      requires match t2.max with Some b2 -> b2 <= -1 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logxor_z x y) *)
+
+let bitwise_xor_neg_pos t1 t2 =
+  bitwise_signed_not (bitwise_xor_nonneg (bitwise_signed_not t1) t2)
+(*@ r = bitwise_xor_neg_pos t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.max with Some b1 -> b1 <= -1 | None -> false
+      requires match t2.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logxor_z x y) *)
+
+let bitwise_xor_pos_neg t1 t2 =
+  bitwise_signed_not (bitwise_xor_nonneg t1 (bitwise_signed_not t2))
+(*@ r = bitwise_xor_pos_neg t1 t2
+      requires wf t1 /\ wf t2
+      requires match t1.min with Some mn -> mn >= 0 | None -> false
+      requires match t2.max with Some b2 -> b2 <= -1 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logxor_z x y) *)
+
+let quad_xor_pp o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_xor_nonneg a b)
+  | _ -> Bottom
+(*@ r = quad_xor_pp o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      requires match o2 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logxor_z x y) *)
+
+let quad_xor_pn o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_xor_pos_neg a b)
+  | _ -> Bottom
+(*@ r = quad_xor_pn o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      requires match o2 with Bottom -> true | Value a -> match a.max with Some b -> b <= -1 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logxor_z x y) *)
+
+let quad_xor_np o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_xor_neg_pos a b)
+  | _ -> Bottom
+(*@ r = quad_xor_np o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.max with Some b -> b <= -1 | None -> false
+      requires match o2 with Bottom -> true | Value a -> match a.min with Some b -> b >= 0 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logxor_z x y) *)
+
+let quad_xor_nn o1 o2 =
+  match o1, o2 with
+  | Value a, Value b -> Value (bitwise_xor_neg_neg a b)
+  | _ -> Bottom
+(*@ r = quad_xor_nn o1 o2
+      requires wf_or_bottom o1 /\ wf_or_bottom o2
+      requires match o1 with Bottom -> true | Value a -> match a.max with Some b -> b <= -1 | None -> false
+      requires match o2 with Bottom -> true | Value a -> match a.max with Some b -> b <= -1 | None -> false
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma_or_bottom o1 x -> gamma_or_bottom o2 y ->
+                 gamma_or_bottom r (Z.logxor_z x y) *)
+
+let bitwise_xor t1 t2 =
+  match singleton_val t1, singleton_val t2 with
+  | Some a, Some b -> inject_singleton (Z.logxor a b)
+  | _ ->
+    let t1_neg = narrow_neg t1 in
+    let t1_pos = narrow_nonneg t1 in
+    let t2_neg = narrow_neg t2 in
+    let t2_pos = narrow_nonneg t2 in
+    let q_p = bottom_join (quad_xor_pp t1_pos t2_pos) (quad_xor_pn t1_pos t2_neg) in
+    let q_n = bottom_join (quad_xor_np t1_neg t2_pos) (quad_xor_nn t1_neg t2_neg) in
+    match bottom_join q_p q_n with
+    | Bottom -> top
+    | Value r -> r
+(*@ r = bitwise_xor t1 t2
+      requires wf t1 /\ wf t2
+      ensures  wf r
+      ensures  forall x y: int. gamma t1 x -> gamma t2 y -> gamma r (Z.logxor_z x y) *)
+
+(* 6. Shift left (filters negative shifts, OOM-safe cap at shift_cap = 256) *)
+
+let make_pow2_factor_bounded (ymin : Z.t) (ymax : Z.t) =
+  let fmin = pow2_z ymin in
+  let fmax = pow2_z ymax in
+  { min = Some fmin; max = Some fmax; rem = Z.zero; modu = fmin }
+(*@ r = make_pow2_factor_bounded ymin ymax
+      requires 0 <= ymin <= ymax
+      ensures  wf r
+      ensures  forall y: int. ymin <= y <= ymax -> gamma r (pow2_spec y) *)
+
+let make_pow2_factor_unbounded (ymin : Z.t) =
+  let fmin = pow2_z ymin in
+  { min = Some fmin; max = None; rem = Z.zero; modu = fmin }
+(*@ r = make_pow2_factor_unbounded ymin
+      requires 0 <= ymin
+      ensures  wf r
+      ensures  forall y: int. ymin <= y -> gamma r (pow2_spec y) *)
+
+(*@ function shl_z (x y: int) : int = x * pow2_spec y *)
+
+let shift_left_nonneg lhs y_pos =
+  match y_pos.min with
+  | None -> mul lhs (inject_range (Some Z.one) None)
+  | Some ymin ->
+    if Z.leq ymin shift_cap then
+      match y_pos.max with
+      | Some ymax ->
+        if Z.equal ymin ymax then
+          scale (pow2_z ymin) lhs
+        else if Z.leq ymax shift_cap then
+          mul lhs (make_pow2_factor_bounded ymin ymax)
+        else
+          mul lhs (make_pow2_factor_unbounded ymin)
+      | None ->
+        mul lhs (make_pow2_factor_unbounded ymin)
+    else
+      mul lhs (inject_range (Some Z.one) None)
+(*@ r = shift_left_nonneg lhs y_pos
+      requires wf lhs /\ wf y_pos
+      requires match y_pos.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma lhs x -> gamma y_pos y ->
+                 gamma r (shl_z x y) *)
+
+let shift_left lhs rhs =
+  match narrow_nonneg rhs with
+  | Bottom -> Bottom
+  | Value y_pos -> Value (shift_left_nonneg lhs y_pos)
+(*@ r = shift_left lhs rhs
+      requires wf lhs /\ wf rhs
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma lhs x -> gamma rhs y -> y >= 0 ->
+                 gamma_or_bottom r (shl_z x y) *)
+
+(* 7. Arithmetic shift right (floor(x / 2^y) = ediv_z x (pow2_spec y) for y >= 0) *)
+
+let[@lemma] shift_right_lo_nonneg (x : Z.t) (d : Z.t) (dmax : Z.t) (xmin : Z.t) =
+  ediv_mono_a_pos xmin x d;
+  ediv_mono_b_pos_nonneg xmin d dmax
+(*@ shift_right_lo_nonneg x d dmax xmin
+      requires 0 <= xmin <= x /\ 1 <= d <= dmax
+      ensures  Z.ediv_z xmin dmax <= Z.ediv_z x d *)
+
+let[@lemma] shift_right_lo_neg (x : Z.t) (d : Z.t) (dmin : Z.t) (xmin : Z.t) =
+  ediv_mono_a_pos xmin x d;
+  ediv_mono_b_pos_neg xmin dmin d
+(*@ shift_right_lo_neg x d dmin xmin
+      requires xmin <= x /\ xmin < 0 /\ 1 <= dmin <= d
+      ensures  Z.ediv_z xmin dmin <= Z.ediv_z x d *)
+
+let[@lemma] shift_right_hi_nonneg (x : Z.t) (d : Z.t) (dmin : Z.t) (xmax : Z.t) =
+  ediv_mono_a_pos x xmax d;
+  ediv_mono_b_pos_nonneg xmax dmin d
+(*@ shift_right_hi_nonneg x d dmin xmax
+      requires x <= xmax /\ xmax >= 0 /\ 1 <= dmin <= d
+      ensures  Z.ediv_z x d <= Z.ediv_z xmax dmin *)
+
+let[@lemma] shift_right_hi_neg (x : Z.t) (d : Z.t) (dmax : Z.t) (xmax : Z.t) =
+  ediv_mono_a_pos x xmax d;
+  ediv_mono_b_pos_neg xmax d dmax
+(*@ shift_right_hi_neg x d dmax xmax
+      requires x <= xmax < 0 /\ 1 <= d <= dmax
+      ensures  Z.ediv_z x d <= Z.ediv_z xmax dmax *)
+
+let[@lemma] shift_right_order_pt (xmin : Z.t) (xmax : Z.t) (dmin : Z.t) (dmax : Z.t) =
+  if Z.geq xmin Z.zero then (
+    ediv_mono_b_pos_nonneg xmin dmin dmax;
+    ediv_mono_a_pos xmin xmax dmin;
+    check_true (Z.geq (Z.ediv xmax dmin) Z.zero)
+  ) else if Z.geq xmax Z.zero then (
+    check_true (Z.lt (Z.ediv xmin dmin) Z.zero);
+    check_true (Z.geq (Z.ediv xmax dmin) Z.zero)
+  ) else (
+    ediv_mono_a_pos xmin xmax dmin;
+    ediv_mono_b_pos_neg xmax dmin dmax;
+    check_true (Z.lt (Z.ediv xmin dmin) Z.zero)
+  )
+(*@ shift_right_order_pt xmin xmax dmin dmax
+      requires xmin <= xmax /\ 1 <= dmin <= dmax
+      ensures  (xmin >= 0 -> Z.ediv_z xmin dmax <= Z.ediv_z xmax dmin /\ 0 <= Z.ediv_z xmax dmin) /\
+               (xmin < 0 /\ xmax >= 0 -> Z.ediv_z xmin dmin <= Z.ediv_z xmax dmin) /\
+               (xmax < 0 -> Z.ediv_z xmin dmin <= Z.ediv_z xmax dmax /\ Z.ediv_z xmin dmin <= -1) *)
+
+let[@lemma] shift_right_unb_pt (x : Z.t) (d : Z.t) (dmin : Z.t) =
+  if Z.geq x Z.zero then check_true (Z.geq (Z.ediv x d) Z.zero)
+  else check_true (Z.leq (Z.ediv x d) Z.minus_one);
+  if Z.geq x Z.zero then ediv_mono_b_pos_nonneg x dmin d
+  else ediv_mono_b_pos_neg x dmin d
+(*@ shift_right_unb_pt x d dmin
+      requires 1 <= dmin <= d
+      ensures  (x >= 0 -> 0 <= Z.ediv_z x d <= Z.ediv_z x dmin) /\
+               (x < 0 -> Z.ediv_z x dmin <= Z.ediv_z x d <= -1) *)
+
+let sr_lo lhs dmin dmax =
+  match lhs.min with
+  | None -> None
+  | Some xmin ->
+    if Z.geq xmin Z.zero then Some (Z.ediv xmin dmax)
+    else Some (Z.ediv xmin dmin)
+(*@ r = sr_lo lhs dmin dmax
+      requires wf lhs /\ 1 <= dmin <= dmax
+      ensures  match lhs.min, r with
+               | None, None -> true
+               | Some xmin, Some a -> a = (if xmin >= 0 then Z.ediv_z xmin dmax else Z.ediv_z xmin dmin)
+               | _ -> false
+      ensures  forall x d: int. gamma lhs x -> dmin <= d <= dmax ->
+                 match r with None -> true | Some a -> a <= Z.ediv_z x d *)
+
+let sr_hi lhs dmin dmax =
+  match lhs.max with
+  | None -> None
+  | Some xmax ->
+    if Z.geq xmax Z.zero then Some (Z.ediv xmax dmin)
+    else Some (Z.ediv xmax dmax)
+(*@ r = sr_hi lhs dmin dmax
+      requires wf lhs /\ 1 <= dmin <= dmax
+      ensures  match lhs.max, r with
+               | None, None -> true
+               | Some xmax, Some b -> b = (if xmax >= 0 then Z.ediv_z xmax dmin else Z.ediv_z xmax dmax)
+               | _ -> false
+      ensures  forall x d: int. gamma lhs x -> dmin <= d <= dmax ->
+                 match r with None -> true | Some b -> Z.ediv_z x d <= b *)
+
+let shift_right_bounded lhs dmin dmax =
+  let mn = sr_lo lhs dmin dmax in
+  let mx = sr_hi lhs dmin dmax in
+  inject_range mn mx
+(*@ r = shift_right_bounded lhs dmin dmax
+      requires wf lhs /\ 1 <= dmin <= dmax
+      ensures  wf r
+      ensures  forall x d: int. gamma lhs x -> dmin <= d <= dmax ->
+                 gamma r (Z.ediv_z x d) *)
+
+let shift_right_unbounded lhs dmin =
+  let mn =
+    match lhs.min with
+    | None -> None
+    | Some xmin ->
+      if Z.geq xmin Z.zero then Some Z.zero
+      else Some (Z.ediv xmin dmin)
+  in
+  let mx =
+    match lhs.max with
+    | None -> None
+    | Some xmax ->
+      if Z.geq xmax Z.zero then Some (Z.ediv xmax dmin)
+      else Some Z.minus_one
+  in
+  inject_range mn mx
+(*@ r = shift_right_unbounded lhs dmin
+      requires wf lhs /\ 1 <= dmin
+      ensures  wf r
+      ensures  forall x d: int. gamma lhs x -> dmin <= d ->
+                 gamma r (Z.ediv_z x d) *)
+
+let shift_right_nonneg lhs y_pos =
+  match y_pos.min with
+  | None -> shift_right_unbounded lhs Z.one
+  | Some ymin ->
+    if Z.leq ymin shift_cap then
+      match y_pos.max with
+      | Some ymax ->
+        if Z.equal ymin Z.zero && Z.equal ymax Z.zero then lhs
+        else if Z.leq ymax shift_cap then
+          shift_right_bounded lhs (pow2_z ymin) (pow2_z ymax)
+        else
+          shift_right_unbounded lhs (pow2_z ymin)
+      | None ->
+        shift_right_unbounded lhs (pow2_z ymin)
+    else
+      shift_right_unbounded lhs Z.one
+(*@ r = shift_right_nonneg lhs y_pos
+      requires wf lhs /\ wf y_pos
+      requires match y_pos.min with Some mn -> mn >= 0 | None -> false
+      ensures  wf r
+      ensures  forall x y: int. gamma lhs x -> gamma y_pos y ->
+                 gamma r (Z.ediv_z x (pow2_spec y)) *)
+
+let shift_right lhs rhs =
+  match narrow_nonneg rhs with
+  | Bottom -> Bottom
+  | Value y_pos -> Value (shift_right_nonneg lhs y_pos)
+(*@ r = shift_right lhs rhs
+      requires wf lhs /\ wf rhs
+      ensures  wf_or_bottom r
+      ensures  forall x y: int. gamma lhs x -> gamma rhs y -> y >= 0 ->
+                 gamma_or_bottom r (Z.ediv_z x (pow2_spec y)) *)
+
+(* 8. Extract bits [start..stop] (0 <= start <= stop): (x >> start) mod 2^(stop - start + 1) *)
+
+let extract_bits start stop t =
+  let width = Z.succ (Z.sub stop start) in
+  let shifted =
+    if Z.equal start Z.zero then t
+    else if Z.leq start shift_cap then
+      let d = pow2_z start in
+      shift_right_bounded t d d
+    else
+      shift_right_unbounded t Z.one
+  in
+  if Z.leq width shift_cap then
+    cast width false shifted
+  else
+    inject_range (Some Z.zero) None
+(*@ r = extract_bits start stop t
+      requires wf t /\ 0 <= start <= stop
+      ensures  wf r
+      ensures  forall x: int. gamma t x ->
+                 gamma r (Z.erem_z (Z.ediv_z x (pow2_spec start)) (pow2_spec (stop - start + 1))) *)

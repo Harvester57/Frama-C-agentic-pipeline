@@ -13,6 +13,14 @@
        a = b * ediv_z a b + erem_z a b,
        0 <= erem_z a b < |b|.
      Defined constructively from ComputerDivision below (zero division axioms).
+
+   Bitwise conventions (audited against Zarith 1.14 z.mli, infinite two's complement):
+   - [Z.lognot]: constructive [lnot_z x = -x - 1] (zero axioms).
+   - [Z.logor]: constructive De Morgan [logor_z x y = lnot_z (logand_z (lnot_z x) (lnot_z y))]
+     (zero axioms).
+   - [Z.logand] / [Z.logxor]: axiomatized via 8 standard quantifier-free two's-complement
+     range/sign/negation axioms over [pow2_z] (itself defined by the 2 Peano equations
+     [pow2_z 0 = 1] and [pow2_z (k + 1) = 2 * pow2_z k]).
 *)
 
 module Z : sig
@@ -60,6 +68,47 @@ module Z : sig
 
   (*@ function lcm_z (a b: int) : int =
         if a = 0 || b = 0 then 0 else abs (ediv_z (a * b) (gcd_z a b)) *)
+
+  (*@ function pow2_z (k: int) : int *)
+
+  (*@ axiom pow2_zero: pow2_z 0 = 1 *)
+
+  (*@ axiom pow2_succ: forall k: int. k >= 0 -> pow2_z (k + 1) = 2 * pow2_z k *)
+
+  (*@ function lnot_z (x: int) : int = -x - 1 *)
+
+  (*@ function logand_z (x y: int) : int *)
+
+  (*@ function logor_z (x y: int) : int =
+        lnot_z (logand_z (lnot_z x) (lnot_z y)) *)
+
+  (*@ function logxor_z (x y: int) : int *)
+
+  (*@ axiom logand_nonneg_l: forall x y: int.
+        x >= 0 -> 0 <= logand_z x y <= x *)
+
+  (*@ axiom logand_nonneg_r: forall x y: int.
+        y >= 0 -> 0 <= logand_z x y <= y *)
+
+  (*@ axiom logand_neg_upper: forall x y: int.
+        x < 0 -> y < 0 -> logand_z x y <= x /\ logand_z x y <= y *)
+
+  (*@ axiom logand_neg_lower: forall x y k: int.
+        k >= 0 -> -pow2_z k <= x < 0 -> -pow2_z k <= y < 0 ->
+        -pow2_z k <= logand_z x y *)
+
+  (*@ axiom logxor_nonneg: forall x y: int.
+        x >= 0 -> y >= 0 -> logxor_z x y >= 0 *)
+
+  (*@ axiom logxor_nonneg_bound: forall x y k: int.
+        k >= 0 -> 0 <= x < pow2_z k -> 0 <= y < pow2_z k ->
+        0 <= logxor_z x y < pow2_z k *)
+
+  (*@ axiom logxor_lnot_l: forall x y: int.
+        logxor_z (lnot_z x) y = lnot_z (logxor_z x y) *)
+
+  (*@ axiom logxor_lnot_r: forall x y: int.
+        logxor_z x (lnot_z y) = lnot_z (logxor_z x y) *)
 
   val[@logic] zero : t
   (*@ axiom zero_def: zero = 0 *)
@@ -166,4 +215,20 @@ module Z : sig
   val gcdext : t -> t -> t * t * t
   (*@ g, s, t = gcdext a b
         ensures g = gcd_z a b /\ g = a * s + b * t /\ g >= 0 *)
+
+  val lognot : t -> t
+  (*@ r = lognot x
+        ensures r = lnot_z x *)
+
+  val logand : t -> t -> t
+  (*@ r = logand x y
+        ensures r = logand_z x y *)
+
+  val logor : t -> t -> t
+  (*@ r = logor x y
+        ensures r = logor_z x y *)
+
+  val logxor : t -> t -> t
+  (*@ r = logxor x y
+        ensures r = logxor_z x y *)
 end

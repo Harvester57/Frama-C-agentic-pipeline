@@ -3,22 +3,23 @@
   "tool": "rocq",
   "rocq_version": "The Rocq Prover, version 9.3.0",
   "ocaml_version": "5.5.2",
-  "build_time_seconds": 20.832,
+  "build_time_seconds": 27.758,
   "admitted_count": 0,
   "zero_axioms": true,
   "axiom_check_status": "closed_under_global_context",
-  "assumptions_checked": 92,
-  "theorem_count": 92,
-  "lemma_count": 103,
-  "total_proved_statements": 195,
+  "assumptions_checked": 124,
+  "theorem_count": 124,
+  "lemma_count": 160,
+  "total_proved_statements": 284,
   "theorems_by_file": {
     "IvalSpec.v": 10,
     "IvalLattice.v": 7,
     "IvalArith.v": 24,
     "IvalBackward.v": 5,
+    "IvalBitwise.v": 16,
     "NegativeWitnesses.v": 6,
     "CompCertIntegersSpec.v": 0,
-    "IvalCompCertBridge.v": 40,
+    "IvalCompCertBridge.v": 56,
     "Extract.v": 0
   },
   "lemmas_by_file": {
@@ -26,26 +27,28 @@
     "IvalLattice.v": 14,
     "IvalArith.v": 35,
     "IvalBackward.v": 10,
+    "IvalBitwise.v": 42,
     "NegativeWitnesses.v": 0,
-    "CompCertIntegersSpec.v": 21,
+    "CompCertIntegersSpec.v": 36,
     "IvalCompCertBridge.v": 6,
     "Extract.v": 0
   },
-  "rocq_loc_total": 4750,
+  "rocq_loc_total": 7216,
   "rocq_loc_by_file": {
     "IvalSpec.v": 537,
     "IvalLattice.v": 618,
     "IvalArith.v": 1411,
     "IvalBackward.v": 666,
+    "IvalBitwise.v": 1829,
     "NegativeWitnesses.v": 187,
-    "CompCertIntegersSpec.v": 430,
-    "IvalCompCertBridge.v": 681,
-    "Extract.v": 220
+    "CompCertIntegersSpec.v": 770,
+    "IvalCompCertBridge.v": 908,
+    "Extract.v": 290
   },
   "ocaml_loc": {
-    "zarith_shim.ml": 93,
-    "extracted/ival_core_rocq.ml": 1217,
-    "extracted/ival_core_rocq.mli": 233
+    "zarith_shim.ml": 121,
+    "extracted/ival_core_rocq.ml": 1728,
+    "extracted/ival_core_rocq.mli": 265
   },
   "negative_witnesses": {
     "refute_buggy_complement_under": "refuted",
@@ -61,8 +64,8 @@
       32,
       64
     ],
-    "bridge_theorem_count": 40,
-    "spec_lemma_count": 21,
+    "bridge_theorem_count": 56,
+    "spec_lemma_count": 36,
     "zero_axioms": true
   },
   "ocaml_compile_ok": true,

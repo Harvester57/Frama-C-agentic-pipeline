@@ -91,3 +91,31 @@ let z_lcm (a : z) (b : z) : z =
 let z_pow (a : z) (b : z) : z =
   if Z.lt b Z.zero then Z.zero
   else Z.pow a (Z.to_int b)
+
+(* Rocq Z bitwise and shift operations (total over all Z). *)
+let z_land (a : z) (b : z) : z = Z.logand a b
+let z_lor (a : z) (b : z) : z = Z.logor a b
+let z_lxor (a : z) (b : z) : z = Z.logxor a b
+let z_lnot (a : z) : z = Z.lognot a
+
+(* Rocq Z.log2: returns 0 for a <= 1, floor(log2 a) for a >= 2. *)
+let z_log2 (a : z) : z =
+  if Z.leq a Z.one then Z.zero else Z.of_int (Z.log2 a)
+
+(* Rocq Z.shiftr: arithmetic shift right floor(a / 2^b) for b >= 0;
+   safe for arbitrarily large b without Z.Overflow. *)
+let z_shiftr (a : z) (b : z) : z =
+  let s = Z.sign b in
+  if s = 0 then a
+  else if s > 0 then
+    if Z.fits_int b then Z.shift_right a (Z.to_int b)
+    else if Z.lt a Z.zero then Z.minus_one
+    else Z.zero
+  else
+    Z.shift_left a (Z.to_int (Z.neg b))
+
+let z_shiftl (a : z) (b : z) : z =
+  let s = Z.sign b in
+  if s = 0 then a
+  else if s > 0 then Z.shift_left a (Z.to_int b)
+  else z_shiftr a (Z.neg b)

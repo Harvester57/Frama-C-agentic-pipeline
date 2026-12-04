@@ -1,8 +1,6 @@
 
 module Pos :
  sig
-  val pred_double : Zarith_shim.z -> Zarith_shim.z
-
   type mask =
   | IsNul
   | IsPos of Zarith_shim.z
@@ -13,16 +11,10 @@ module Pos :
   val double_mask : mask -> mask
 
   val double_pred_mask : Zarith_shim.z -> mask
-
-  val sub_mask : Zarith_shim.z -> Zarith_shim.z -> mask
-
-  val sub_mask_carry : Zarith_shim.z -> Zarith_shim.z -> mask
  end
 
 module Coq_Pos :
  sig
-  val pred_double : Zarith_shim.z -> Zarith_shim.z
-
   type mask = Pos.mask =
   | IsNul
   | IsPos of Zarith_shim.z
@@ -33,10 +25,6 @@ module Coq_Pos :
   val double_mask : mask -> mask
 
   val double_pred_mask : Zarith_shim.z -> mask
-
-  val sub_mask : Zarith_shim.z -> Zarith_shim.z -> mask
-
-  val sub_mask_carry : Zarith_shim.z -> Zarith_shim.z -> mask
  end
 
 module N :
@@ -231,3 +219,47 @@ val backward_mult_neg_left :
   Zarith_shim.z option -> Zarith_shim.z -> itv -> itv
 
 val backward_mult_int_left : itv -> itv -> itv option or_bottom
+
+val shift_cap : Zarith_shim.z
+
+val bit_mask : Zarith_shim.z -> Zarith_shim.z
+
+val pow2_factor_aux : Zarith_shim.z -> Zarith_shim.z
+
+val pow2_factor : Zarith_shim.z -> Zarith_shim.z
+
+val bitwise_signed_not : itv -> itv
+
+val bitwise_unsigned_not : Zarith_shim.z -> itv -> itv
+
+val is_singleton_val : itv -> Zarith_shim.z option
+
+val refine_with_mod : itv -> Zarith_shim.z -> Zarith_shim.z -> itv
+
+val opt_min_upper :
+  Zarith_shim.z option -> Zarith_shim.z option -> Zarith_shim.z option
+
+val bitwise_and_quad : itv -> itv -> itv
+
+val quad_app :
+  (itv -> itv -> itv) -> itv or_bottom -> itv or_bottom -> itv or_bottom
+
+val eval_quads : (itv -> itv -> itv) -> itv -> itv -> itv
+
+val bitwise_and : itv -> itv -> itv
+
+val bitwise_or : itv -> itv -> itv
+
+val bitwise_xor_quad : itv -> itv -> itv
+
+val bitwise_xor : itv -> itv -> itv
+
+val is_zero_singleton : itv -> bool
+
+val shift_left : itv -> itv -> itv or_bottom
+
+val shift_right_exact : itv -> Zarith_shim.z -> itv
+
+val shift_right : itv -> itv -> itv or_bottom
+
+val extract_bits : Zarith_shim.z -> Zarith_shim.z -> itv -> itv

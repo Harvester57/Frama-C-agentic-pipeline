@@ -44,6 +44,14 @@ module type IVAL_CORE = sig
   val forward_comp : relation -> itv -> itv -> truth
   val backward_comp_left : relation -> itv -> itv -> itv or_bottom
   val backward_mult_int_left : itv -> itv -> itv option or_bottom
+  val bitwise_signed_not : itv -> itv
+  val bitwise_unsigned_not : Z.t -> itv -> itv
+  val bitwise_and : itv -> itv -> itv
+  val bitwise_or : itv -> itv -> itv
+  val bitwise_xor : itv -> itv -> itv
+  val shift_left : itv -> itv -> itv or_bottom
+  val shift_right : itv -> itv -> itv or_bottom
+  val extract_bits : Z.t -> Z.t -> itv -> itv
 end
 
 module Check : IVAL_CORE = Ival_core

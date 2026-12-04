@@ -49,6 +49,14 @@ module type IVAL_CORE = sig
   val forward_comp : relation -> itv -> itv -> truth
   val backward_comp_left : relation -> itv -> itv -> itv or_bottom
   val backward_mult_int_left : itv -> itv -> itv option or_bottom
+  val bitwise_signed_not : itv -> itv
+  val bitwise_unsigned_not : Z.t -> itv -> itv
+  val bitwise_and : itv -> itv -> itv
+  val bitwise_or : itv -> itv -> itv
+  val bitwise_xor : itv -> itv -> itv
+  val shift_left : itv -> itv -> itv or_bottom
+  val shift_right : itv -> itv -> itv or_bottom
+  val extract_bits : Z.t -> Z.t -> itv -> itv
 end
 
 (* Compile-time signature conformance checks for both verified tracks *)
@@ -112,6 +120,14 @@ module Lift (M : IVAL_CORE) = struct
     of_m_ob of_m (M.backward_comp_left (to_m_rel rel) (to_m t1) (to_m t2))
   let backward_mult_int_left r res =
     of_m_ob (Option.map of_m) (M.backward_mult_int_left (to_m r) (to_m res))
+  let bitwise_signed_not t = of_m (M.bitwise_signed_not (to_m t))
+  let bitwise_unsigned_not sz t = of_m (M.bitwise_unsigned_not sz (to_m t))
+  let bitwise_and t1 t2 = of_m (M.bitwise_and (to_m t1) (to_m t2))
+  let bitwise_or t1 t2 = of_m (M.bitwise_or (to_m t1) (to_m t2))
+  let bitwise_xor t1 t2 = of_m (M.bitwise_xor (to_m t1) (to_m t2))
+  let shift_left t1 t2 = of_m_ob of_m (M.shift_left (to_m t1) (to_m t2))
+  let shift_right t1 t2 = of_m_ob of_m (M.shift_right (to_m t1) (to_m t2))
+  let extract_bits start stop t = of_m (M.extract_bits start stop (to_m t))
 end
 
 module A = Lift (TrackA_raw)
@@ -218,6 +234,25 @@ module FC = struct
       match of_fc_ival iv with
       | Bottom -> Bottom
       | Value v -> Value (Some v))
+
+  let unwrap_fc_ival iv =
+    match of_fc_ival iv with
+    | Value v -> v
+    | Bottom -> failwith "Unexpected Bottom from total Frama-C Ival op"
+
+  let bitwise_signed_not t = unwrap_fc_ival (Ival.bitwise_signed_not (to_fc_ival t))
+
+  let bitwise_unsigned_not sz t =
+    unwrap_fc_ival (Ival.bitwise_unsigned_not ~size:(Z.to_int sz) (to_fc_ival t))
+
+  let bitwise_and t1 t2 = unwrap_fc_ival (Ival.bitwise_and (to_fc_ival t1) (to_fc_ival t2))
+  let bitwise_or t1 t2 = unwrap_fc_ival (Ival.bitwise_or (to_fc_ival t1) (to_fc_ival t2))
+  let bitwise_xor t1 t2 = unwrap_fc_ival (Ival.bitwise_xor (to_fc_ival t1) (to_fc_ival t2))
+  let shift_left t1 t2 = of_fc_ival (Ival.shift_left (to_fc_ival t1) (to_fc_ival t2))
+  let shift_right t1 t2 = of_fc_ival (Ival.shift_right (to_fc_ival t1) (to_fc_ival t2))
+
+  let extract_bits start stop t =
+    unwrap_fc_ival (Ival.extract_bits ~start ~stop ~size:(Z.of_int 64) (to_fc_ival t))
 end
 
 (* ---------- Minimal JSON emitter ---------- *)
@@ -346,6 +381,11 @@ let cast_concrete (size : Z.t) (signed : bool) (x : Z.t) : Z.t =
   else
     let half = Z.shift_left Z.one (bits - 1) in
     if Z.geq u half then Z.sub u factor else u
+
+let extract_bits_concrete (start : Z.t) (stop : Z.t) (x : Z.t) : Z.t =
+  let s = Z.to_int start in
+  let len = Z.to_int (Z.succ (Z.sub stop start)) in
+  Z.extract x s len
 
 let itv_equal (a : itv) (b : itv) : bool =
   Option.equal Z.equal a.min b.min
@@ -1409,7 +1449,153 @@ let run_all_ops () =
             ~check_sound_out:(check_backward_comp_left_sound rel t1 t2)
             ~cmp_prec:compare_ob_prec)
         all_relations)
-    comp_pairs
+    comp_pairs;
+
+  (* ---------- Milestone 2: 8 Bitwise & Shift Transfer Functions ---------- *)
+
+  (* 25. bitwise_signed_not *)
+  List.iter
+    (fun t ->
+      check_case ~op:"bitwise_signed_not"
+        ~eval_a:(fun () -> A.bitwise_signed_not t)
+        ~eval_b:(fun () -> B.bitwise_signed_not t)
+        ~eval_fc:(fun () -> FC.bitwise_signed_not t)
+        ~check_wf_out:wf_itv_opt
+        ~check_sound_out:(check_unary_over ~label:"bitwise_signed_not" ~concrete_fn:Z.lognot t)
+        ~cmp_prec:compare_itv_prec)
+    unary_inputs;
+
+  (* 26. bitwise_unsigned_not (narrow inputs to unsigned [0..2^size-1] matching Frama-C spec) *)
+  let unot_sizes = [ 1; 4; 8; 16; 32 ] in
+  List.iter
+    (fun t ->
+      List.iter
+        (fun sz ->
+          let zsz = Z.of_int sz in
+          let dom =
+            {
+              min = Some Z.zero;
+              max = Some (Z.pred (Z.shift_left Z.one sz));
+              rem = Z.zero;
+              modu = Z.one;
+            }
+          in
+          match FC.narrow t dom with
+          | Bottom -> ()
+          | Value tu ->
+            check_case ~op:"bitwise_unsigned_not"
+              ~eval_a:(fun () -> A.bitwise_unsigned_not zsz tu)
+              ~eval_b:(fun () -> B.bitwise_unsigned_not zsz tu)
+              ~eval_fc:(fun () -> FC.bitwise_unsigned_not zsz tu)
+              ~check_wf_out:wf_itv_opt
+              ~check_sound_out:
+                (check_unary_over ~label:(Printf.sprintf "bitwise_unsigned_not(%d)" sz)
+                   ~concrete_fn:(fun x -> cast_concrete zsz false (Z.lognot x)) tu)
+              ~cmp_prec:compare_itv_prec)
+        unot_sizes)
+    (grid @ List.init (random_cases / 2) (fun _ -> random_itv ()));
+
+  (* 27, 28, 29. bitwise_and, bitwise_or, bitwise_xor *)
+  List.iter
+    (fun (t1, t2) ->
+      check_case ~op:"bitwise_and"
+        ~eval_a:(fun () -> A.bitwise_and t1 t2)
+        ~eval_b:(fun () -> B.bitwise_and t1 t2)
+        ~eval_fc:(fun () -> FC.bitwise_and t1 t2)
+        ~check_wf_out:wf_itv_opt
+        ~check_sound_out:(check_binary_over ~label:"bitwise_and" ~concrete_fn:Z.logand t1 t2)
+        ~cmp_prec:compare_itv_prec;
+
+      check_case ~op:"bitwise_or"
+        ~eval_a:(fun () -> A.bitwise_or t1 t2)
+        ~eval_b:(fun () -> B.bitwise_or t1 t2)
+        ~eval_fc:(fun () -> FC.bitwise_or t1 t2)
+        ~check_wf_out:wf_itv_opt
+        ~check_sound_out:(check_binary_over ~label:"bitwise_or" ~concrete_fn:Z.logor t1 t2)
+        ~cmp_prec:compare_itv_prec;
+
+      check_case ~op:"bitwise_xor"
+        ~eval_a:(fun () -> A.bitwise_xor t1 t2)
+        ~eval_b:(fun () -> B.bitwise_xor t1 t2)
+        ~eval_fc:(fun () -> FC.bitwise_xor t1 t2)
+        ~check_wf_out:wf_itv_opt
+        ~check_sound_out:(check_binary_over ~label:"bitwise_xor" ~concrete_fn:Z.logxor t1 t2)
+        ~cmp_prec:compare_itv_prec)
+    binary_pairs;
+
+  (* 30 & 31. shift_left & shift_right (including negative, edge, and huge shift counts) *)
+  let shift_rhs_grid : itv list =
+    [
+      mk_itv ~lo:(-5) ~hi:(-5) ();
+      mk_itv ~lo:(-5) ~hi:(-1) ();
+      mk_itv ~hi:(-1) ();
+      mk_itv ~lo:(-5) ~hi:0 ();
+      mk_itv ~lo:(-2) ~hi:3 ();
+      mk_itv ~lo:0 ~hi:0 ();
+      mk_itv ~lo:1 ~hi:1 ();
+      mk_itv ~lo:0 ~hi:4 ();
+      mk_itv ~lo:1 ~hi:8 ();
+      mk_itv ~lo:0 ~hi:31 ();
+      mk_itv ~lo:0 ~hi:63 ();
+      mk_itv ~lo:31 ~hi:31 ();
+      mk_itv ~lo:63 ~hi:63 ();
+      mk_itv ~lo:1000 ~hi:1000 ();
+      mk_itv ~lo:0 ~hi:1000 ();
+      mk_itv ~lo:1000 ();
+      mk_itv ~lo:0 ~hi:16 ~rem:0 ~modu:2 ();
+      mk_itv ~lo:1 ~hi:15 ~rem:1 ~modu:2 ();
+      mk_itv ();
+    ]
+  in
+  let shift_lhs_grid = grid @ List.init (random_cases / 4) (fun _ -> random_itv ()) in
+  List.iter
+    (fun lhs ->
+      List.iter
+        (fun rhs ->
+          check_case ~op:"shift_left"
+            ~eval_a:(fun () -> A.shift_left lhs rhs)
+            ~eval_b:(fun () -> B.shift_left lhs rhs)
+            ~eval_fc:(fun () -> FC.shift_left lhs rhs)
+            ~check_wf_out:wf_ob_opt
+            ~check_sound_out:
+              (check_binary_partial_over ~label:"shift_left"
+                 ~guard:(fun _ y -> Z.geq y Z.zero && Z.leq y (Z.of_int 128))
+                 ~concrete_fn:(fun x y -> Z.shift_left x (Z.to_int y)) lhs rhs)
+            ~cmp_prec:compare_ob_prec;
+
+          check_case ~op:"shift_right"
+            ~eval_a:(fun () -> A.shift_right lhs rhs)
+            ~eval_b:(fun () -> B.shift_right lhs rhs)
+            ~eval_fc:(fun () -> FC.shift_right lhs rhs)
+            ~check_wf_out:wf_ob_opt
+            ~check_sound_out:
+              (check_binary_partial_over ~label:"shift_right"
+                 ~guard:(fun _ y -> Z.geq y Z.zero && Z.leq y (Z.of_int 1024))
+                 ~concrete_fn:(fun x y -> Z.shift_right x (Z.to_int y)) lhs rhs)
+            ~cmp_prec:compare_ob_prec)
+        shift_rhs_grid)
+    shift_lhs_grid;
+
+  (* 32. extract_bits *)
+  let extract_ranges =
+    [ (0, 0); (0, 3); (0, 7); (4, 11); (8, 15); (0, 15); (16, 31); (0, 31); (32, 63) ]
+  in
+  List.iter
+    (fun t ->
+      List.iter
+        (fun (s0, s1) ->
+          let zs0 = Z.of_int s0 and zs1 = Z.of_int s1 in
+          check_case ~op:"extract_bits"
+            ~eval_a:(fun () -> A.extract_bits zs0 zs1 t)
+            ~eval_b:(fun () -> B.extract_bits zs0 zs1 t)
+            ~eval_fc:(fun () -> FC.extract_bits zs0 zs1 t)
+            ~check_wf_out:wf_itv_opt
+            ~check_sound_out:
+              (check_unary_over ~label:(Printf.sprintf "extract_bits(%d..%d)" s0 s1)
+                 ~concrete_fn:(extract_bits_concrete zs0 zs1) t)
+            ~cmp_prec:compare_itv_prec)
+        extract_ranges)
+    (grid @ List.init (random_cases / 2) (fun _ -> random_itv ()))
 
 (* ---------- JSON serialization & main entrypoint ---------- *)
 
@@ -1625,6 +1811,35 @@ let run_c99_oracle () : c99_oracle_stats =
              check_itv ~track:"track_b" ~op:"neg" ~expected:res (eval_b sx);
              check_itv ~track:"track_a" ~op:"neg_enc" ~expected:res (eval_a ix);
              check_itv ~track:"track_b" ~op:"neg_enc" ~expected:res (eval_b ix)
+           | [ "UN"; ty; "bnot"; sx_s; sr_s ] ->
+             let bits, signed = parse_c99_type ty in
+             let x = Z.of_string sx_s and res = Z.of_string sr_s in
+             let sx = { min = Some x; max = Some x; rem = Z.zero; modu = Z.one } in
+             let ix =
+               let raw = enclose_z i x in
+               if signed then raw
+               else
+                 let dom =
+                   {
+                     min = Some Z.zero;
+                     max = Some (Z.pred (Z.shift_left Z.one (Z.to_int bits)));
+                     rem = Z.zero;
+                     modu = Z.one;
+                   }
+                 in
+                 match FC.narrow raw dom with Value u -> u | Bottom -> sx
+             in
+             let eval_a t =
+               if signed then A.bitwise_signed_not t else A.bitwise_unsigned_not bits t
+             in
+             let eval_b t =
+               if signed then B.bitwise_signed_not t else B.bitwise_unsigned_not bits t
+             in
+             st.checks <- st.checks + 2;
+             check_itv ~track:"track_a" ~op:"bnot" ~expected:res (eval_a sx);
+             check_itv ~track:"track_b" ~op:"bnot" ~expected:res (eval_b sx);
+             check_itv ~track:"track_a" ~op:"bnot_enc" ~expected:res (eval_a ix);
+             check_itv ~track:"track_b" ~op:"bnot_enc" ~expected:res (eval_b ix)
            | [ "BIN"; ty; op; sx_s; sy_s; sr_s ] ->
              let bits, signed = parse_c99_type ty in
              let x = Z.of_string sx_s and y = Z.of_string sy_s and res = Z.of_string sr_s in
@@ -1669,6 +1884,38 @@ let run_c99_oracle () : c99_oracle_stats =
                check_itv_ob ~track:"track_b" ~op:"c_rem" ~expected:res (B.c_rem sx sy);
                check_itv_ob ~track:"track_a" ~op:"c_rem_enc" ~expected:res (A.c_rem ix iy);
                check_itv_ob ~track:"track_b" ~op:"c_rem_enc" ~expected:res (B.c_rem ix iy)
+             | "band" | "bor" | "bxor" ->
+               let fa, fb =
+                 match op with
+                 | "band" -> (A.bitwise_and, B.bitwise_and)
+                 | "bor" -> (A.bitwise_or, B.bitwise_or)
+                 | _ -> (A.bitwise_xor, B.bitwise_xor)
+               in
+               st.checks <- st.checks + 2;
+               check_itv ~track:"track_a" ~op ~expected:res (fa sx sy);
+               check_itv ~track:"track_b" ~op ~expected:res (fb sx sy);
+               check_itv ~track:"track_a" ~op:(op ^ "_enc") ~expected:res (fa ix iy);
+               check_itv ~track:"track_b" ~op:(op ^ "_enc") ~expected:res (fb ix iy)
+             | "shl" ->
+               let wrap_a = function
+                 | Bottom -> Bottom
+                 | Value rv -> Value (if signed then rv else A.cast bits false rv)
+               in
+               let wrap_b = function
+                 | Bottom -> Bottom
+                 | Value rv -> Value (if signed then rv else B.cast bits false rv)
+               in
+               st.checks <- st.checks + 2;
+               check_itv_ob ~track:"track_a" ~op:"shl" ~expected:res (wrap_a (A.shift_left sx sy));
+               check_itv_ob ~track:"track_b" ~op:"shl" ~expected:res (wrap_b (B.shift_left sx sy));
+               check_itv_ob ~track:"track_a" ~op:"shl_enc" ~expected:res (wrap_a (A.shift_left ix iy));
+               check_itv_ob ~track:"track_b" ~op:"shl_enc" ~expected:res (wrap_b (B.shift_left ix iy))
+             | "shr" ->
+               st.checks <- st.checks + 2;
+               check_itv_ob ~track:"track_a" ~op:"shr" ~expected:res (A.shift_right sx sy);
+               check_itv_ob ~track:"track_b" ~op:"shr" ~expected:res (B.shift_right sx sy);
+               check_itv_ob ~track:"track_a" ~op:"shr_enc" ~expected:res (A.shift_right ix iy);
+               check_itv_ob ~track:"track_b" ~op:"shr_enc" ~expected:res (B.shift_right ix iy)
              | other -> failwith ("Unknown C99 bin op: " ^ other))
            | [ "CAST"; bits_s; sgn_s; sx_s; sr_s ] ->
              let bits = Z.of_string bits_s in
@@ -1681,6 +1928,16 @@ let run_c99_oracle () : c99_oracle_stats =
              check_itv ~track:"track_b" ~op:"cast" ~expected:res (B.cast bits signed sx);
              check_itv ~track:"track_a" ~op:"cast_enc" ~expected:res (A.cast bits signed ix);
              check_itv ~track:"track_b" ~op:"cast_enc" ~expected:res (B.cast bits signed ix)
+           | [ "EXTR"; s0_s; s1_s; sx_s; sr_s ] ->
+             let s0 = Z.of_string s0_s and s1 = Z.of_string s1_s in
+             let x = Z.of_string sx_s and res = Z.of_string sr_s in
+             let sx = { min = Some x; max = Some x; rem = Z.zero; modu = Z.one } in
+             let ix = enclose_z i x in
+             st.checks <- st.checks + 2;
+             check_itv ~track:"track_a" ~op:"extract_bits" ~expected:res (A.extract_bits s0 s1 sx);
+             check_itv ~track:"track_b" ~op:"extract_bits" ~expected:res (B.extract_bits s0 s1 sx);
+             check_itv ~track:"track_a" ~op:"extract_bits_enc" ~expected:res (A.extract_bits s0 s1 ix);
+             check_itv ~track:"track_b" ~op:"extract_bits_enc" ~expected:res (B.extract_bits s0 s1 ix)
            | [ "CMP"; _ty; rel_s; sx_s; sy_s; b_s ] ->
              let rel = parse_c99_rel rel_s in
              let x = Z.of_string sx_s and y = Z.of_string sy_s in

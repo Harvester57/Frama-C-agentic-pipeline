@@ -3,7 +3,7 @@ From Stdlib Require Import ExtrOcamlBasic.
 From Stdlib Require Import ZArith.
 From Corelib Require BinNums.PosDef BinNums.NatDef.
 From IvalVerified Require Import
-  IvalSpec IvalLattice IvalArith IvalBackward NegativeWitnesses
+  IvalSpec IvalLattice IvalArith IvalBackward IvalBitwise NegativeWitnesses
   CompCertIntegersSpec IvalCompCertBridge.
 
 (** Axiom audit: every top-level well-formedness, soundness, and refutation theorem
@@ -59,6 +59,23 @@ Print Assumptions backward_comp_left_sound.
 Print Assumptions backward_mult_int_left_wf.
 Print Assumptions backward_mult_int_left_sound.
 
+Print Assumptions bitwise_signed_not_wf.
+Print Assumptions bitwise_signed_not_sound.
+Print Assumptions bitwise_unsigned_not_wf.
+Print Assumptions bitwise_unsigned_not_sound.
+Print Assumptions bitwise_and_wf.
+Print Assumptions bitwise_and_sound.
+Print Assumptions bitwise_or_wf.
+Print Assumptions bitwise_or_sound.
+Print Assumptions bitwise_xor_wf.
+Print Assumptions bitwise_xor_sound.
+Print Assumptions shift_left_wf.
+Print Assumptions shift_left_sound.
+Print Assumptions shift_right_wf.
+Print Assumptions shift_right_sound.
+Print Assumptions extract_bits_wf.
+Print Assumptions extract_bits_sound.
+
 Print Assumptions fixed_complement_under_satisfies_spec.
 Print Assumptions fixed_c_rem_satisfies_spec.
 Print Assumptions fixed_backward_mult_int_left_satisfies_spec.
@@ -106,6 +123,22 @@ Print Assumptions c99_int64_cast_sound.
 Print Assumptions c99_int32_divs_mods_sound.
 Print Assumptions c99_int64_divs_mods_sound.
 Print Assumptions c99_int32_ext_8_16_sound.
+Print Assumptions compcert_not_unsigned_sound.
+Print Assumptions compcert_not_signed_sound.
+Print Assumptions compcert_and_unsigned_sound.
+Print Assumptions compcert_and_signed_sound.
+Print Assumptions compcert_or_unsigned_sound.
+Print Assumptions compcert_or_signed_sound.
+Print Assumptions compcert_xor_unsigned_sound.
+Print Assumptions compcert_xor_signed_sound.
+Print Assumptions compcert_shl_unsigned_sound.
+Print Assumptions compcert_shl_signed_no_overflow_sound.
+Print Assumptions compcert_shru_sound.
+Print Assumptions compcert_shr_sound.
+Print Assumptions c99_int8_bitwise_sound.
+Print Assumptions c99_int16_bitwise_sound.
+Print Assumptions c99_int32_bitwise_shift_sound.
+Print Assumptions c99_int64_bitwise_shift_sound.
 
 (** Native OCaml + Zarith extraction directives. *)
 
@@ -155,6 +188,13 @@ Extract Inlined Constant Z.rem => "Zarith_shim.z_rem".
 Extract Inlined Constant Z.gcd => "Zarith_shim.z_gcd".
 Extract Inlined Constant Z.lcm => "Zarith_shim.z_lcm".
 Extract Inlined Constant Z.pow => "Zarith_shim.z_pow".
+Extract Inlined Constant Z.land => "Zarith_shim.z_land".
+Extract Inlined Constant Z.lor => "Zarith_shim.z_lor".
+Extract Inlined Constant Z.lxor => "Zarith_shim.z_lxor".
+Extract Inlined Constant Z.lnot => "Zarith_shim.z_lnot".
+Extract Inlined Constant Z.log2 => "Zarith_shim.z_log2".
+Extract Inlined Constant Z.shiftr => "Zarith_shim.z_shiftr".
+Extract Inlined Constant Z.shiftl => "Zarith_shim.z_shiftl".
 Extract Inlined Constant IvalSpec.ediv_eucl => "Zarith_shim.z_ediv".
 Extract Inlined Constant IvalSpec.erem_eucl => "Zarith_shim.z_erem".
 
@@ -171,23 +211,45 @@ Extract Inlined Constant Z.of_N => "(fun x -> x)".
 Extract Inlined Constant Z.pos_div_eucl => "Zarith_shim.z_fdiv_rem".
 Extract Inlined Constant Z.div_eucl => "Zarith_shim.z_fdiv_rem".
 Extract Inlined Constant Z.quotrem => "Zarith_shim.z_quot_rem".
+Extract Inlined Constant Z.div2 => "(fun a -> Zarith_shim.z_shiftr a Zarith_shim.z_one)".
 Extract Inlined Constant BinPos.Pos.gcd => "Zarith_shim.z_gcd".
 Extract Inlined Constant BinPos.Pos.gcdn => "(fun _ a b -> Zarith_shim.z_gcd a b)".
+Extract Inlined Constant BinPos.Pos.size => "(fun _ -> Zarith_shim.z_zero)".
 Extract Inlined Constant BinPos.Pos.size_nat => "(fun _ -> 0)".
+Extract Inlined Constant BinPos.Pos.succ => "Zarith_shim.z_succ".
+Extract Inlined Constant BinPos.Pos.pred_double => "Zarith_shim.z_pred_double".
 Extract Inlined Constant BinPos.Pos.sub => "Zarith_shim.z_sub".
+Extract Inlined Constant BinPos.Pos.sub_mask => "(fun _ _ -> assert false)".
+Extract Inlined Constant BinPos.Pos.sub_mask_carry => "(fun _ _ -> assert false)".
 Extract Inlined Constant BinPos.Pos.compare => "Zarith_shim.z_compare".
 Extract Inlined Constant BinPos.Pos.compare_cont => "(fun _ a b -> Zarith_shim.z_compare a b)".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.add => "Zarith_shim.z_add".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.add_carry => "(fun a b -> Zarith_shim.z_succ (Zarith_shim.z_add a b))".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.succ => "Zarith_shim.z_succ".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.pred_double => "Zarith_shim.z_pred_double".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.pred_N => "Zarith_shim.z_pred".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.sub_mask => "(fun _ _ -> assert false)".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.sub_mask_carry => "(fun _ _ -> assert false)".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.div2 => "(fun a -> Zarith_shim.z_shiftr a Zarith_shim.z_one)".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.div2_up => "(fun a -> Zarith_shim.z_shiftr (Zarith_shim.z_succ a) Zarith_shim.z_one)".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.Nsucc_double => "Zarith_shim.z_succ_double".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.Ndouble => "Zarith_shim.z_double".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.lor => "Zarith_shim.z_lor".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.land => "Zarith_shim.z_land".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.ldiff => "(fun a b -> Zarith_shim.z_land a (Zarith_shim.z_lnot b))".
+Extract Inlined Constant Corelib.BinNums.PosDef.Pos.lxor => "Zarith_shim.z_lxor".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.mul => "Zarith_shim.z_mul".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.eqb => "Zarith_shim.z_eqb".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.compare => "Zarith_shim.z_compare".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.compare_cont => "(fun _ a b -> Zarith_shim.z_compare a b)".
 Extract Inlined Constant Corelib.BinNums.PosDef.Pos.iter => "(fun _ x _ -> x)".
 Extract Inlined Constant Corelib.BinNums.NatDef.N.sub => "Zarith_shim.z_sub".
+Extract Inlined Constant Corelib.BinNums.NatDef.N.succ_pos => "Zarith_shim.z_succ".
 Extract Inlined Constant Corelib.BinNums.NatDef.N.double => "Zarith_shim.z_double".
 Extract Inlined Constant Corelib.BinNums.NatDef.N.succ_double => "Zarith_shim.z_succ_double".
+Extract Inlined Constant Corelib.BinNums.NatDef.N.lor => "Zarith_shim.z_lor".
+Extract Inlined Constant Corelib.BinNums.NatDef.N.ldiff => "(fun a b -> Zarith_shim.z_land a (Zarith_shim.z_lnot b))".
+Extract Inlined Constant Corelib.BinNums.NatDef.N.lxor => "Zarith_shim.z_lxor".
 Extract Inlined Constant Corelib.BinNums.NatDef.N.compare => "Zarith_shim.z_compare".
 Extract Inlined Constant Corelib.BinNums.NatDef.N.leb => "Zarith_shim.z_leb".
 Extract Inlined Constant Corelib.BinNums.NatDef.N.pos_div_eucl => "Zarith_shim.z_fdiv_rem".
@@ -217,4 +279,12 @@ Extraction "ival_core_rocq.ml"
   cast
   forward_comp
   backward_comp_left
-  backward_mult_int_left.
+  backward_mult_int_left
+  bitwise_signed_not
+  bitwise_unsigned_not
+  bitwise_and
+  bitwise_or
+  bitwise_xor
+  shift_left
+  shift_right
+  extract_bits.

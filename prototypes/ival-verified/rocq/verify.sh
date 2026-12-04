@@ -8,7 +8,7 @@ mkdir -p extracted
 
 echo "[1/5] Checking for forbidden proof holes (Admitted, Axiom, Parameter, Conjecture)..."
 ADMITTED_HITS="$(grep -En '(\bAdmitted\b|^[[:space:]]*(Axiom|Axioms|Parameter|Parameters|Conjecture|Variable)\b)' \
-  IvalSpec.v IvalLattice.v IvalArith.v IvalBackward.v NegativeWitnesses.v CompCertIntegersSpec.v IvalCompCertBridge.v Extract.v || true)"
+  IvalSpec.v IvalLattice.v IvalArith.v IvalBackward.v IvalBitwise.v NegativeWitnesses.v CompCertIntegersSpec.v IvalCompCertBridge.v Extract.v || true)"
 if [ -n "$ADMITTED_HITS" ]; then
   echo "ERROR: Found forbidden proof hole or axiom declaration:"
   echo "$ADMITTED_HITS"
@@ -86,6 +86,14 @@ pathlib.Path(sys.argv[1]).write_text(
   val forward_comp : relation -> itv -> itv -> truth
   val backward_comp_left : relation -> itv -> itv -> itv or_bottom
   val backward_mult_int_left : itv -> itv -> itv option or_bottom
+  val bitwise_signed_not : itv -> itv
+  val bitwise_unsigned_not : Z.t -> itv -> itv
+  val bitwise_and : itv -> itv -> itv
+  val bitwise_or : itv -> itv -> itv
+  val bitwise_xor : itv -> itv -> itv
+  val shift_left : itv -> itv -> itv or_bottom
+  val shift_right : itv -> itv -> itv or_bottom
+  val extract_bits : Z.t -> Z.t -> itv -> itv
 end
 
 module Check : IVAL_CORE = Ival_core_rocq
@@ -121,7 +129,44 @@ let () =
      assert (Check.mem (Z.of_int 3) r);
      assert (not (Check.mem (Z.of_int 4) r))
    | Check.Bottom -> assert false);
-  print_endline "OCaml IVAL_CORE signature + smoke check passed."
+  (* Milestone 2 smoke tests: bitwise ops, shifts, negative values, huge shift no-OOM *)
+  let r_snot = Check.bitwise_signed_not (Check.inject_range (Some (Z.of_int (-5))) (Some (Z.of_int 3))) in
+  assert (Check.mem (Z.of_int (-4)) r_snot);
+  assert (Check.mem (Z.of_int 4) r_snot);
+  let r_unot = Check.bitwise_unsigned_not (Z.of_int 8) (Check.inject_singleton Z.zero) in
+  assert (Check.mem (Z.of_int 255) r_unot);
+  let r_and = Check.bitwise_and
+      (Check.inject_range (Some (Z.of_int (-10))) (Some (Z.of_int 15)))
+      (Check.inject_singleton (Z.of_int 7)) in
+  assert (Check.mem (Z.of_int 6) r_and);
+  assert (not (Check.mem (Z.of_int 8) r_and));
+  let r_or = Check.bitwise_or
+      (Check.inject_singleton (Z.of_int 5))
+      (Check.inject_singleton (Z.of_int (-3))) in
+  assert (Check.mem (Z.of_int (-3)) r_or);
+  let r_xor = Check.bitwise_xor
+      (Check.inject_range (Some (Z.of_int 0)) (Some (Z.of_int 7)))
+      (Check.inject_range (Some (Z.of_int 0)) (Some (Z.of_int 7))) in
+  assert (Check.mem (Z.of_int 7) r_xor);
+  assert (not (Check.mem (Z.of_int 8) r_xor));
+  (match Check.shift_left (Check.inject_singleton (Z.of_int 3))
+           (Check.inject_range (Some (Z.of_int (-5))) (Some (Z.of_int (-1)))) with
+   | Check.Bottom -> ()
+   | Check.Value _ -> assert false);
+  (match Check.shift_left (Check.inject_range (Some Z.one) (Some (Z.of_int 5)))
+           (Check.inject_singleton (Z.of_int 1_000_000_000)) with
+   | Check.Value r -> assert (Check.mem Z.zero r)
+   | Check.Bottom -> assert false);
+  (match Check.shift_right (Check.inject_singleton (Z.of_int (-7)))
+           (Check.inject_singleton Z.one) with
+   | Check.Value r ->
+     assert (Check.mem (Z.of_int (-4)) r);
+     assert (not (Check.mem (Z.of_int (-3)) r))
+   | Check.Bottom -> assert false);
+  let r_ext = Check.extract_bits (Z.of_int 4) (Z.of_int 7) (Check.inject_singleton (Z.of_int 0xab)) in
+  assert (Check.mem (Z.of_int 0xa) r_ext);
+  assert (not (Check.mem (Z.of_int 0xb) r_ext));
+  print_endline "OCaml IVAL_CORE 32-op signature + smoke check passed."
 """,
     encoding="utf-8",
     newline=chr(10),
@@ -149,6 +194,7 @@ rocq_files = [
     "IvalLattice.v",
     "IvalArith.v",
     "IvalBackward.v",
+    "IvalBitwise.v",
     "NegativeWitnesses.v",
     "CompCertIntegersSpec.v",
     "IvalCompCertBridge.v",

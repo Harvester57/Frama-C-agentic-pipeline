@@ -9,7 +9,7 @@
 
 From Stdlib Require Import ZArith Lia Bool.
 From IvalVerified Require Import
-  IvalSpec IvalLattice IvalArith IvalBackward CompCertIntegersSpec.
+  IvalSpec IvalLattice IvalArith IvalBackward IvalBitwise CompCertIntegersSpec.
 Open Scope Z_scope.
 
 (** Concrete interpretation of an [itv] at a CompCert machine integer. *)
@@ -678,4 +678,231 @@ Proof.
   - apply (compcert_zero_ext_signed_sound 32 Int.zwordsize_pos 8); [lia | exact Hwf | exact Hx].
   - apply (compcert_sign_ext_signed_sound 32 Int.zwordsize_pos 16); [lia | exact Hwf | exact Hx].
   - apply (compcert_zero_ext_signed_sound 32 Int.zwordsize_pos 16); [lia | exact Hwf | exact Hx].
+Qed.
+
+(** Milestone 2: CompCert 3.17 bitwise and shift bridge theorems
+    ([not], [and], [or], [xor], [shl], [shru], [shr]) across all widths [w >= 1]
+    and concretely instantiated for 8/16/32/64-bit C99 integers. *)
+
+Theorem compcert_not_unsigned_sound : forall w (Hw : 1 <= w) t (x : cc_int w),
+  wf t -> gamma_unsigned t x ->
+  gamma_unsigned (bitwise_unsigned_not w t) (cc_not Hw x).
+Proof.
+  intros w Hw t x Hwf Hx.
+  unfold gamma_unsigned.
+  rewrite cc_not_unsigned_val.
+  change (Z.modulo (Z.lnot (cc_unsigned x)) (cc_modulus w))
+    with (z_cast w false (Z.lnot (cc_unsigned x))).
+  apply bitwise_unsigned_not_sound; assumption.
+Qed.
+
+Theorem compcert_not_signed_sound : forall w (Hw : 1 <= w) t (x : cc_int w),
+  wf t -> gamma_signed t x ->
+  gamma_signed (bitwise_signed_not t) (cc_not Hw x).
+Proof.
+  intros w Hw t x Hwf Hx.
+  unfold gamma_signed.
+  rewrite cc_not_signed_val.
+  apply bitwise_signed_not_sound; assumption.
+Qed.
+
+Theorem compcert_and_unsigned_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_unsigned t1 x -> gamma_unsigned t2 y ->
+  gamma_unsigned (bitwise_and t1 t2) (cc_and Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy.
+  unfold gamma_unsigned.
+  rewrite cc_and_unsigned_val.
+  apply bitwise_and_sound; assumption.
+Qed.
+
+Theorem compcert_and_signed_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_signed t1 x -> gamma_signed t2 y ->
+  gamma_signed (bitwise_and t1 t2) (cc_and Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy.
+  unfold gamma_signed.
+  rewrite cc_and_signed_val.
+  apply bitwise_and_sound; assumption.
+Qed.
+
+Theorem compcert_or_unsigned_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_unsigned t1 x -> gamma_unsigned t2 y ->
+  gamma_unsigned (bitwise_or t1 t2) (cc_or Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy.
+  unfold gamma_unsigned.
+  rewrite cc_or_unsigned_val.
+  apply bitwise_or_sound; assumption.
+Qed.
+
+Theorem compcert_or_signed_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_signed t1 x -> gamma_signed t2 y ->
+  gamma_signed (bitwise_or t1 t2) (cc_or Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy.
+  unfold gamma_signed.
+  rewrite cc_or_signed_val.
+  apply bitwise_or_sound; assumption.
+Qed.
+
+Theorem compcert_xor_unsigned_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_unsigned t1 x -> gamma_unsigned t2 y ->
+  gamma_unsigned (bitwise_xor t1 t2) (cc_xor Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy.
+  unfold gamma_unsigned.
+  rewrite cc_xor_unsigned_val.
+  apply bitwise_xor_sound; assumption.
+Qed.
+
+Theorem compcert_xor_signed_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_signed t1 x -> gamma_signed t2 y ->
+  gamma_signed (bitwise_xor t1 t2) (cc_xor Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy.
+  unfold gamma_signed.
+  rewrite cc_xor_signed_val.
+  apply bitwise_xor_sound; assumption.
+Qed.
+
+(** CompCert shift bridge with ISO C99 §6.5.7 preconditions. *)
+
+Theorem compcert_shl_unsigned_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_unsigned t1 x -> gamma_unsigned t2 y ->
+  0 <= cc_unsigned y < w ->
+  exists r, shift_left t1 t2 = Value r /\
+            gamma_unsigned (cast w false r) (cc_shl Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy [Hy0 _].
+  destruct (shift_left_sound t1 t2 H1 H2 (cc_unsigned x) (cc_unsigned y) Hx Hy Hy0)
+    as [r [Hsl Hr]].
+  pose proof (shift_left_wf t1 t2 r H1 H2 Hsl) as Hrwf.
+  exists r; split; [exact Hsl |].
+  unfold cc_shl.
+  apply compcert_cast_unsigned_sound; assumption.
+Qed.
+
+Theorem compcert_shl_signed_no_overflow_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_signed t1 x -> gamma_unsigned t2 y ->
+  0 <= cc_signed x ->
+  0 <= cc_unsigned y < w ->
+  cc_signed x * Z.pow 2 (cc_unsigned y) <= cc_max_signed w ->
+  exists r, shift_left t1 t2 = Value r /\
+            gamma_signed r (cc_shl Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy Hx0 [Hy0 _] Hno_ovf.
+  assert (Heq_ux : cc_unsigned x = cc_signed x).
+  { rewrite <- (cc_signed_unsigned_mod w Hw x).
+    pose proof (cc_signed_range w Hw x) as Hsr.
+    pose proof (cc_modulus_twice_half w Hw) as H2h.
+    pose proof (cc_half_modulus_pos w Hw) as Hhm.
+    unfold cc_min_signed, cc_max_signed in Hsr.
+    rewrite Z.mod_small by lia. reflexivity. }
+  destruct (shift_left_sound t1 t2 H1 H2 (cc_signed x) (cc_unsigned y) Hx Hy Hy0)
+    as [r [Hsl Hr]].
+  exists r; split; [exact Hsl |].
+  unfold gamma_signed, cc_shl.
+  rewrite Heq_ux.
+  rewrite cc_signed_repr.
+  - exact Hr.
+  - rewrite Z.shiftl_mul_pow2 by exact Hy0.
+    pose proof (Z.pow_pos_nonneg 2 (cc_unsigned y) ltac:(lia) Hy0).
+    pose proof (cc_half_modulus_pos w Hw).
+    unfold cc_min_signed, cc_max_signed in *.
+    nia.
+Qed.
+
+Theorem compcert_shru_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_unsigned t1 x -> gamma_unsigned t2 y ->
+  0 <= cc_unsigned y < w ->
+  exists r, shift_right t1 t2 = Value r /\
+            gamma_unsigned r (cc_shru Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy [Hy0 _].
+  destruct (shift_right_sound t1 t2 H1 H2 (cc_unsigned x) (cc_unsigned y) Hx Hy Hy0)
+    as [r [Hsr Hr]].
+  exists r; split; [exact Hsr |].
+  unfold gamma_unsigned.
+  rewrite cc_shru_unsigned_val. exact Hr.
+Qed.
+
+Theorem compcert_shr_sound : forall w (Hw : 1 <= w) t1 t2 (x y : cc_int w),
+  wf t1 -> wf t2 -> gamma_signed t1 x -> gamma_unsigned t2 y ->
+  0 <= cc_unsigned y < w ->
+  exists r, shift_right t1 t2 = Value r /\
+            gamma_signed r (cc_shr Hw x y).
+Proof.
+  intros w Hw t1 t2 x y H1 H2 Hx Hy [Hy0 _].
+  destruct (shift_right_sound t1 t2 H1 H2 (cc_signed x) (cc_unsigned y) Hx Hy Hy0)
+    as [r [Hsr Hr]].
+  exists r; split; [exact Hsr |].
+  unfold gamma_signed.
+  rewrite cc_shr_signed_val. exact Hr.
+Qed.
+
+(** Concrete 8/16/32/64-bit C99 bitwise and shift instantiations. *)
+
+Theorem c99_int8_bitwise_sound : forall t1 t2 (x y : Byte.int),
+  wf t1 -> wf t2 ->
+  gamma t1 (Byte.unsigned x) -> gamma t2 (Byte.unsigned y) ->
+  gamma (bitwise_unsigned_not 8 t1) (Byte.unsigned (Byte.not x)) /\
+  gamma (bitwise_and t1 t2) (Byte.unsigned (Byte.and x y)) /\
+  gamma (bitwise_or t1 t2) (Byte.unsigned (Byte.or x y)) /\
+  gamma (bitwise_xor t1 t2) (Byte.unsigned (Byte.xor x y)).
+Proof.
+  intros t1 t2 x y H1 H2 Hx Hy. split; [| split; [| split]].
+  - apply (compcert_not_unsigned_sound 8 Byte.zwordsize_pos); assumption.
+  - apply (compcert_and_unsigned_sound 8 Byte.zwordsize_pos); assumption.
+  - apply (compcert_or_unsigned_sound 8 Byte.zwordsize_pos); assumption.
+  - apply (compcert_xor_unsigned_sound 8 Byte.zwordsize_pos); assumption.
+Qed.
+
+Theorem c99_int16_bitwise_sound : forall t1 t2 (x y : Short.int),
+  wf t1 -> wf t2 ->
+  gamma t1 (Short.unsigned x) -> gamma t2 (Short.unsigned y) ->
+  gamma (bitwise_unsigned_not 16 t1) (Short.unsigned (Short.not x)) /\
+  gamma (bitwise_and t1 t2) (Short.unsigned (Short.and x y)) /\
+  gamma (bitwise_or t1 t2) (Short.unsigned (Short.or x y)) /\
+  gamma (bitwise_xor t1 t2) (Short.unsigned (Short.xor x y)).
+Proof.
+  intros t1 t2 x y H1 H2 Hx Hy. split; [| split; [| split]].
+  - apply (compcert_not_unsigned_sound 16 Short.zwordsize_pos); assumption.
+  - apply (compcert_and_unsigned_sound 16 Short.zwordsize_pos); assumption.
+  - apply (compcert_or_unsigned_sound 16 Short.zwordsize_pos); assumption.
+  - apply (compcert_xor_unsigned_sound 16 Short.zwordsize_pos); assumption.
+Qed.
+
+Theorem c99_int32_bitwise_shift_sound : forall t1 t2 (x y : Int.int),
+  wf t1 -> wf t2 ->
+  gamma t1 (Int.signed x) -> gamma t2 (Int.unsigned y) ->
+  0 <= Int.unsigned y < 32 ->
+  gamma (bitwise_signed_not t1) (Int.signed (Int.not x)) /\
+  (exists r, shift_right t1 t2 = Value r /\ gamma r (Int.signed (Int.shr x y))).
+Proof.
+  intros t1 t2 x y H1 H2 Hx Hy Hyb. split.
+  - apply (compcert_not_signed_sound 32 Int.zwordsize_pos); assumption.
+  - apply (compcert_shr_sound 32 Int.zwordsize_pos); assumption.
+Qed.
+
+Theorem c99_int64_bitwise_shift_sound : forall t1 t2 (x y : Int64.int),
+  wf t1 -> wf t2 ->
+  gamma t1 (Int64.unsigned x) -> gamma t2 (Int64.unsigned y) ->
+  0 <= Int64.unsigned y < 64 ->
+  gamma (bitwise_unsigned_not 64 t1) (Int64.unsigned (Int64.not x)) /\
+  gamma (bitwise_and t1 t2) (Int64.unsigned (Int64.and x y)) /\
+  gamma (bitwise_or t1 t2) (Int64.unsigned (Int64.or x y)) /\
+  gamma (bitwise_xor t1 t2) (Int64.unsigned (Int64.xor x y)) /\
+  (exists r, shift_left t1 t2 = Value r /\
+             gamma (cast 64 false r) (Int64.unsigned (Int64.shl x y))) /\
+  (exists r, shift_right t1 t2 = Value r /\
+             gamma r (Int64.unsigned (Int64.shru x y))).
+Proof.
+  intros t1 t2 x y H1 H2 Hx Hy Hyb. split; [| split; [| split; [| split; [| split]]]].
+  - apply (compcert_not_unsigned_sound 64 Int64.zwordsize_pos); assumption.
+  - apply (compcert_and_unsigned_sound 64 Int64.zwordsize_pos); assumption.
+  - apply (compcert_or_unsigned_sound 64 Int64.zwordsize_pos); assumption.
+  - apply (compcert_xor_unsigned_sound 64 Int64.zwordsize_pos); assumption.
+  - apply (compcert_shl_unsigned_sound 64 Int64.zwordsize_pos); assumption.
+  - apply (compcert_shru_sound 64 Int64.zwordsize_pos); assumption.
 Qed.

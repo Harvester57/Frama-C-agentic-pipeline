@@ -62,8 +62,9 @@ static bool safe_mul_i64(int64_t a, int64_t b, int64_t lo, int64_t hi) {
 }
 
 /* Helper macros for signed fixed-width types (exact non-overflowing C99 ops) */
-#define DEFINE_SIGNED_SWEEP(NAME, TYPE, TMIN, TMAX)                            \
+#define DEFINE_SIGNED_SWEEP(NAME, TYPE, UTYPE, BITS, TMIN, TMAX)               \
 static void sweep_##NAME(const TYPE *vals, size_t n) {                         \
+    static const int shifts[8] = { 0, 1, 2, 3, 7, 15, 31, 63 };                \
     for (size_t i = 0; i < n; i++) {                                           \
         TYPE a = vals[i];                                                      \
         int64_t ia = (int64_t)a;                                               \
@@ -71,6 +72,25 @@ static void sweep_##NAME(const TYPE *vals, size_t n) {                         \
             TYPE rneg = (TYPE)(-a);                                            \
             printf("UN %s neg %" PRId64 " %" PRId64 "\n", #NAME, ia,           \
                    (int64_t)rneg);                                             \
+        }                                                                      \
+        {                                                                      \
+            TYPE rnot = (TYPE)(~(UTYPE)a);                                     \
+            printf("UN %s bnot %" PRId64 " %" PRId64 "\n", #NAME, ia,          \
+                   (int64_t)rnot);                                             \
+        }                                                                      \
+        for (size_t k = 0; k < 8; k++) {                                       \
+            int s = shifts[k];                                                 \
+            if (s >= (BITS)) continue;                                         \
+            if (a >= 0 && ia <= ((int64_t)(TMAX) >> s)) {                      \
+                TYPE rshl = (TYPE)((int64_t)a << s);                           \
+                printf("BIN %s shl %" PRId64 " %d %" PRId64 "\n", #NAME, ia,   \
+                       s, (int64_t)rshl);                                      \
+            }                                                                  \
+            {                                                                  \
+                TYPE rshr = (TYPE)(a >> s);                                    \
+                printf("BIN %s shr %" PRId64 " %d %" PRId64 "\n", #NAME, ia,   \
+                       s, (int64_t)rshr);                                      \
+            }                                                                  \
         }                                                                      \
         for (size_t j = 0; j < n; j++) {                                       \
             TYPE b = vals[j];                                                  \
@@ -98,6 +118,17 @@ static void sweep_##NAME(const TYPE *vals, size_t n) {                         \
                 printf("BIN %s rem %" PRId64 " %" PRId64 " %" PRId64 "\n",     \
                        #NAME, ia, ib, (int64_t)m);                             \
             }                                                                  \
+            {                                                                  \
+                TYPE randv = (TYPE)((UTYPE)a & (UTYPE)b);                      \
+                TYPE rorv  = (TYPE)((UTYPE)a | (UTYPE)b);                      \
+                TYPE rxorv = (TYPE)((UTYPE)a ^ (UTYPE)b);                      \
+                printf("BIN %s band %" PRId64 " %" PRId64 " %" PRId64 "\n",    \
+                       #NAME, ia, ib, (int64_t)randv);                         \
+                printf("BIN %s bor %" PRId64 " %" PRId64 " %" PRId64 "\n",     \
+                       #NAME, ia, ib, (int64_t)rorv);                          \
+                printf("BIN %s bxor %" PRId64 " %" PRId64 " %" PRId64 "\n",    \
+                       #NAME, ia, ib, (int64_t)rxorv);                         \
+            }                                                                  \
             printf("CMP %s lt %" PRId64 " %" PRId64 " %d\n", #NAME, ia, ib,    \
                    (a < b) ? 1 : 0);                                           \
             printf("CMP %s le %" PRId64 " %" PRId64 " %d\n", #NAME, ia, ib,    \
@@ -117,24 +148,47 @@ static void sweep_##NAME(const TYPE *vals, size_t n) {                         \
 /* Helper macros for unsigned fixed-width types (C99 modulo-2^N wrap-around) */
 #define DEFINE_UNSIGNED_SWEEP(NAME, TYPE, BITS)                                \
 static void sweep_##NAME(const TYPE *vals, size_t n) {                         \
+    static const int shifts[8] = { 0, 1, 2, 3, 7, 15, 31, 63 };                \
     for (size_t i = 0; i < n; i++) {                                           \
         TYPE a = vals[i];                                                      \
         uint64_t ua = (uint64_t)a;                                             \
         TYPE rneg = (TYPE)(0u - (uint64_t)a);                                  \
+        TYPE rnot = (TYPE)(~ua);                                               \
         printf("UN %s neg %" PRIu64 " %" PRIu64 "\n", #NAME, ua,               \
                (uint64_t)rneg);                                                \
+        printf("UN %s bnot %" PRIu64 " %" PRIu64 "\n", #NAME, ua,              \
+               (uint64_t)rnot);                                                \
+        for (size_t k = 0; k < 8; k++) {                                       \
+            int s = shifts[k];                                                 \
+            if (s >= (BITS)) continue;                                         \
+            TYPE rshl = (TYPE)(ua << s);                                       \
+            TYPE rshr = (TYPE)(ua >> s);                                       \
+            printf("BIN %s shl %" PRIu64 " %d %" PRIu64 "\n", #NAME, ua, s,    \
+                   (uint64_t)rshl);                                            \
+            printf("BIN %s shr %" PRIu64 " %d %" PRIu64 "\n", #NAME, ua, s,    \
+                   (uint64_t)rshr);                                            \
+        }                                                                      \
         for (size_t j = 0; j < n; j++) {                                       \
             TYPE b = vals[j];                                                  \
             uint64_t ub = (uint64_t)b;                                         \
             TYPE radd = (TYPE)((uint64_t)a + (uint64_t)b);                     \
             TYPE rsub = (TYPE)((uint64_t)a - (uint64_t)b);                     \
             TYPE rmul = (TYPE)((uint64_t)a * (uint64_t)b);                     \
+            TYPE randv = (TYPE)(a & b);                                        \
+            TYPE rorv  = (TYPE)(a | b);                                        \
+            TYPE rxorv = (TYPE)(a ^ b);                                        \
             printf("BIN %s add %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", #NAME,  \
                    ua, ub, (uint64_t)radd);                                    \
             printf("BIN %s sub %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", #NAME,  \
                    ua, ub, (uint64_t)rsub);                                    \
             printf("BIN %s mul %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", #NAME,  \
                    ua, ub, (uint64_t)rmul);                                    \
+            printf("BIN %s band %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", #NAME, \
+                   ua, ub, (uint64_t)randv);                                   \
+            printf("BIN %s bor %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", #NAME,  \
+                   ua, ub, (uint64_t)rorv);                                    \
+            printf("BIN %s bxor %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", #NAME, \
+                   ua, ub, (uint64_t)rxorv);                                   \
             if (b != 0) {                                                      \
                 TYPE q = (TYPE)(a / b);                                        \
                 TYPE m = (TYPE)(a % b);                                        \
@@ -159,10 +213,10 @@ static void sweep_##NAME(const TYPE *vals, size_t n) {                         \
     }                                                                          \
 }
 
-DEFINE_SIGNED_SWEEP(i8, int8_t, INT8_MIN, INT8_MAX)
-DEFINE_SIGNED_SWEEP(i16, int16_t, INT16_MIN, INT16_MAX)
-DEFINE_SIGNED_SWEEP(i32, int32_t, INT32_MIN, INT32_MAX)
-DEFINE_SIGNED_SWEEP(i64, int64_t, INT64_MIN, INT64_MAX)
+DEFINE_SIGNED_SWEEP(i8, int8_t, uint8_t, 8, INT8_MIN, INT8_MAX)
+DEFINE_SIGNED_SWEEP(i16, int16_t, uint16_t, 16, INT16_MIN, INT16_MAX)
+DEFINE_SIGNED_SWEEP(i32, int32_t, uint32_t, 32, INT32_MIN, INT32_MAX)
+DEFINE_SIGNED_SWEEP(i64, int64_t, uint64_t, 64, INT64_MIN, INT64_MAX)
 
 DEFINE_UNSIGNED_SWEEP(u8, uint8_t, 8)
 DEFINE_UNSIGNED_SWEEP(u16, uint16_t, 16)
@@ -233,6 +287,34 @@ static void sweep_casts(void) {
         printf("CAST 32 0 %" PRId64 " %" PRIu64 "\n", s, (uint64_t)(uint32_t)s);
         printf("CAST 64 1 %" PRIu64 " %" PRId64 "\n", u, (int64_t)(int64_t)u);
         printf("CAST 64 0 %" PRId64 " %" PRIu64 "\n", s, (uint64_t)(uint64_t)s);
+    }
+
+    /* Bit-field extraction (start..stop inclusive) on signed & unsigned 64-bit values */
+    static const int ranges[7][2] = {
+        {0, 0}, {0, 7}, {4, 11}, {8, 15}, {16, 31}, {0, 31}, {32, 63}
+    };
+    for (size_t i = 0; i < 40; i++) {
+        int64_t x = svals[i];
+        uint64_t ux = (uint64_t)x;
+        for (size_t k = 0; k < 7; k++) {
+            int start = ranges[k][0];
+            int stop = ranges[k][1];
+            int width = stop - start + 1;
+            uint64_t mask = (width == 64) ? UINT64_MAX : ((UINT64_C(1) << width) - 1u);
+            uint64_t res = (ux >> start) & mask;
+            printf("EXTR %d %d %" PRId64 " %" PRIu64 "\n", start, stop, x, res);
+        }
+    }
+    for (size_t i = 0; i < 24; i++) {
+        uint64_t ux = uvals[i];
+        for (size_t k = 0; k < 7; k++) {
+            int start = ranges[k][0];
+            int stop = ranges[k][1];
+            int width = stop - start + 1;
+            uint64_t mask = (width == 64) ? UINT64_MAX : ((UINT64_C(1) << width) - 1u);
+            uint64_t res = (ux >> start) & mask;
+            printf("EXTR %d %d %" PRIu64 " %" PRIu64 "\n", start, stop, ux, res);
+        }
     }
 }
 

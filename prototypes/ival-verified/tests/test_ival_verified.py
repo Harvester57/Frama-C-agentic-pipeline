@@ -37,6 +37,14 @@ REQUIRED_OPS: tuple[str, ...] = (
     "forward_comp",
     "backward_comp_left",
     "backward_mult_int_left",
+    "bitwise_signed_not",
+    "bitwise_unsigned_not",
+    "bitwise_and",
+    "bitwise_or",
+    "bitwise_xor",
+    "shift_left",
+    "shift_right",
+    "extract_bits",
 )
 
 KNOWN_BUG_IDS: tuple[str, ...] = (
@@ -92,6 +100,7 @@ def test_prototype_layout_and_required_files() -> None:
         "cameleer/negative_witnesses/bug_backward_mult.ml",
         "rocq/zarith_shim.ml",
         "rocq/verify.sh",
+        "rocq/IvalBitwise.v",
         "rocq/NegativeWitnesses.v",
         "rocq/CompCertIntegersSpec.v",
         "rocq/IvalCompCertBridge.v",
@@ -123,7 +132,7 @@ def test_source_and_script_files_use_lf() -> None:
 
 
 @pytest.mark.unit
-def test_diff_probe_defines_all_24_ops_and_known_bugs() -> None:
+def test_diff_probe_defines_all_32_ops_and_known_bugs() -> None:
     probe_src = (PROTO_ROOT / "diff" / "diff_probe.ml").read_text(encoding="utf-8")
     for op in REQUIRED_OPS:
         assert re.search(rf"\bval\s+{re.escape(op)}\s*:", probe_src), f"IVAL_CORE missing op: {op}"
@@ -221,8 +230,8 @@ def test_diff_report_green_when_present() -> None:
 
     c99 = data["c99_oracle"]
     assert c99["enabled"] is True
-    assert c99["records"] >= 30000
-    assert c99["checks_per_track"] >= 80000
+    assert c99["records"] >= 44000
+    assert c99["checks_per_track"] >= 110000
     assert c99["track_a_failures"] == 0
     assert c99["track_b_failures"] == 0
 
@@ -235,10 +244,10 @@ def test_track_reports_green_when_present() -> None:
         assert cdata["all_passed"] is True
         assert cdata["z_spec_typecheck"] is True
         pos = cdata["positive_proof"]
-        assert pos["goals_total"] > 0
+        assert pos["goals_total"] >= 245
         assert pos["goals_proved"] == pos["goals_total"]
         assert pos["goals_failed"] == 0
-        assert pos["vcs_total"] > 0
+        assert pos["vcs_total"] >= 1600
         assert pos["vcs_proved"] == pos["vcs_total"]
         neg = cdata["negative_witnesses"]
         assert neg["total"] == 3
@@ -252,14 +261,14 @@ def test_track_reports_green_when_present() -> None:
         assert rdata["admitted_count"] == 0
         assert rdata["zero_axioms"] is True
         assert rdata["axiom_check_status"] == "closed_under_global_context"
-        assert rdata["assumptions_checked"] >= 92
-        assert rdata["theorem_count"] >= 92
+        assert rdata["assumptions_checked"] >= 124
+        assert rdata["theorem_count"] >= 124
         assert rdata["ocaml_compile_ok"] is True
         assert rdata["signature_check_ok"] is True
         assert all(v == "refuted" for v in rdata["negative_witnesses"].values())
         bridge = rdata["compcert_bridge"]
         assert bridge["zero_axioms"] is True
-        assert bridge["bridge_theorem_count"] >= 40
+        assert bridge["bridge_theorem_count"] >= 56
         assert bridge["widths_covered"] == [8, 16, 32, 64]
 
 
@@ -298,7 +307,7 @@ def test_docker_diff_probe_live_framac(tmp_path: Path) -> None:
     assert data["track_b"]["soundness_failures"] == 0
     assert all(b["reproduced_and_fixed"] is True for b in data["known_bugs"])
     assert data["c99_oracle"]["enabled"] is True
-    assert data["c99_oracle"]["records"] >= 30000
+    assert data["c99_oracle"]["records"] >= 44000
     assert data["c99_oracle"]["track_a_failures"] == 0
     assert data["c99_oracle"]["track_b_failures"] == 0
 
@@ -322,10 +331,11 @@ def test_docker_cameleer_verify(tmp_path: Path) -> None:
         "-lc",
         "cp -r /src /tmp/work && WHY3_WORKERS=6 bash /tmp/work/cameleer/verify.sh && cp /tmp/work/cameleer/cameleer_report.json /out/",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False, timeout=900)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False, timeout=1200)
     assert proc.returncode == 0, f"cameleer/verify.sh failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
     rep = json.loads((tmp_path / "cameleer_report.json").read_text(encoding="utf-8"))
     assert rep["all_passed"] is True
+    assert rep["positive_proof"]["goals_total"] >= 245
 
 
 @pytest.mark.integration
@@ -352,4 +362,4 @@ def test_docker_rocq_verify(tmp_path: Path) -> None:
     rep = json.loads((tmp_path / "rocq_report.json").read_text(encoding="utf-8"))
     assert rep["zero_axioms"] is True
     assert rep["admitted_count"] == 0
-    assert rep["assumptions_checked"] >= 92
+    assert rep["assumptions_checked"] >= 124

@@ -11,23 +11,23 @@
   "z_spec_typecheck": true,
   "positive_proof": {
     "file": "ival_core.ml",
-    "goals_total": 186,
-    "goals_proved": 186,
+    "goals_total": 245,
+    "goals_proved": 245,
     "goals_failed": 0,
-    "vcs_total": 1323,
-    "vcs_proved": 1323,
+    "vcs_total": 1643,
+    "vcs_proved": 1643,
     "prover_counts": {
-      "alt-ergo": 1061,
-      "cvc5": 262,
+      "alt-ergo": 1146,
+      "cvc5": 497,
       "z3": 0
     },
-    "wall_time_s": 592.15,
+    "wall_time_s": 593.57,
     "failed_goals": []
   },
   "negative_witnesses": {
     "total": 3,
     "rejected": 3,
-    "wall_time_s": 44.11,
+    "wall_time_s": 44.08,
     "witnesses": [
       {
         "file": "negative_witnesses/bug_complement_under.ml",
@@ -174,6 +174,6 @@
     "signature_check_ok": true,
     "signature_stderr": ""
   },
-  "wall_time_s": 636.64,
+  "wall_time_s": 638.04,
   "all_passed": true
 }
