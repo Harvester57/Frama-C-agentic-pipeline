@@ -1,24 +1,15 @@
 {
   "schema_version": 1,
   "frama_c_baseline": "34.0~beta (Selenium) + local opam patch queue",
-  "allowlisted": [
-    "wp_post_unsat:stdlib.h:realpath",
-    "wp_pre_unsat:stdlib.h:aligned_alloc",
-    "wp_pre_unsat:string.h:memrchr",
-    "assigns_from_fc_global_addr:stdio.h:freopen",
-    "eva_spec_error:iconv.h:iconv.h:21",
-    "eva_spec_error:iconv.h:iconv.h:25",
-    "eva_spec_error:iconv.h:iconv.h:30",
-    "missing_reads_on_axiomatic_pred:stdio.h:format_length",
-    "missing_reads_on_axiomatic_pred:wchar.h:wformat_length"
-  ],
-  "notes": {
-    "wp_post_unsat:stdlib.h:realpath": "Discovered by Prototype 2: share/libc/stdlib.h:1111-1139 behavior filesystem_error assumes only valid_read_string(file_name), overlapping resolved_name_buffer (\\result == resolved_name vs \\result == \\null) and not_enough_memory (errno == ENOMEM vs {EACCES..ENOTDIR}), so WP proves \\false via Qed on realpath calls.",
-    "wp_pre_unsat:stdlib.h:aligned_alloc": "Discovered by Prototype 2: share/libc/stdlib.h:546,550,560,567 misspells __STDC_VERSION__ as __STDC__VERSION (expands to 0), activating behavior no_allocation_invalid_align (!is_valid_alignment) alongside C11 requires is_valid_alignment, so WP proves \\false via Qed.",
-    "wp_pre_unsat:string.h:memrchr": "Discovered by Prototype 2: WP translates unimplemented \\dangling inside share/libc/string.h:23-25 predicate non_escaping(s, n) into (forall i. 0 <= i => !(i < n)), collapsing non_escaping(s, n) to n <= 0; Z3 then proves \\false on memrchr behavior found (and any caller assuming non_escaping(s, n) with n > 0).",
-    "assigns_from_fc_global_addr:stdio.h:freopen": "Discovered by Prototype 2: share/libc/stdio.h:204 assigns *stream \\from ..., &__fc_fopen (address of __fc_fopen array into FILE struct value instead of __fc_fopen[..]), producing a garbled mix in Eva.",
-    "eva_spec_error:iconv.h": "Discovered by Prototype 2: share/libc/iconv.h:21,25,30 have bare 'assigns __fc_errno;' without a \\from clause, emitting Eva User Error on iconv, iconv_close, and iconv_open.",
-    "missing_reads_on_axiomatic_pred:stdio.h:format_length": "Internal variadic format helper in share/libc/stdio.h:228 with LBnone.",
-    "missing_reads_on_axiomatic_pred:wchar.h:wformat_length": "Internal variadic format helper in share/libc/wchar.h with LBnone."
+  "allowlisted": [],
+  "notes": {},
+  "resolved_notes": {
+    "wp_post_unsat:stdlib.h:realpath": "Fixed in local opam queue (package 93); verified 0 hits in CI run 47008264859.",
+    "wp_pre_unsat:stdlib.h:aligned_alloc": "Fixed in local opam queue (package 94); verified 0 hits in CI run 47008264859.",
+    "wp_pre_unsat:string.h:memrchr": "Fixed in local opam queue (package 95); verified 0 hits in CI run 47008264859.",
+    "assigns_from_fc_global_addr:stdio.h:freopen": "Fixed in local opam queue (package 96); verified 0 hits in CI run 47008264859.",
+    "eva_spec_error:iconv.h": "Fixed in local opam queue (package 97); verified 0 hits in CI run 47008264859.",
+    "missing_reads_on_axiomatic_pred:stdio.h:format_length": "Fixed in local opam queue (package 101).",
+    "missing_reads_on_axiomatic_pred:wchar.h:wformat_length": "Fixed in local opam queue (package 102)."
   }
 }

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "frama_c_version": "34.0~beta",
   "metacsl_version": "0.12~beta",
-  "digest": "466ff257abb062f2be75e3c10f01f18142c3b196469a835d52ea6a5bd312162b",
+  "digest": "adba163b3181baf471fe51048bdf2626febd157f833e3a7cdd03d204ae41f58f",
   "frama_c": [
     {
       "filename": "01-eacsl-gcc-option-arguments-reparsed.patch",
@@ -693,6 +693,26 @@
         "src/kernel/services/abstract_interp/float_interval.ml"
       ],
       "sha256": "c8acd58d957dbbd56c557a12bceb5d17a22256ef9098130d404ef0a0d0510872"
+    },
+    {
+      "filename": "101-libc-stdio-format-length-reads.patch",
+      "issue": "unfiled-101",
+      "mr": null,
+      "summary": "libc: add reads clause to stdio.h format_length so WP tracks format buffer mutations (soundness)",
+      "files": [
+        "share/libc/stdio.h"
+      ],
+      "sha256": "f58228eb4a851ecb84455c5fd9cb248fd825bdf8186d474802f4783c6ecb6e29"
+    },
+    {
+      "filename": "102-libc-wchar-wformat-length-reads.patch",
+      "issue": "unfiled-102",
+      "mr": null,
+      "summary": "libc: add reads clause to wchar.h wformat_length so WP tracks wide format buffer mutations (soundness)",
+      "files": [
+        "share/libc/wchar.h"
+      ],
+      "sha256": "43c32fa3cc00034a984ce9cc16d52e6ad735287d2e8e00730b89dfc8ba122577"
     }
   ],
   "metacsl": [

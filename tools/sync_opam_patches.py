@@ -448,6 +448,18 @@ FRAMAC_PATCHES: tuple[PatchSpec, ...] = (
         None,
         "kernel: narrow other to finite values in Float_interval.backward_add_one to avoid -nan .. inf crash",
     ),
+    PatchSpec(
+        "101-libc-stdio-format-length-reads.patch",
+        "unfiled-101",
+        None,
+        "libc: add reads clause to stdio.h format_length so WP tracks format buffer mutations (soundness)",
+    ),
+    PatchSpec(
+        "102-libc-wchar-wformat-length-reads.patch",
+        "unfiled-102",
+        None,
+        "libc: add reads clause to wchar.h wformat_length so WP tracks wide format buffer mutations (soundness)",
+    ),
 )
 
 # Curated Tier 1 MetAcsl patches applied in order onto 0.12~beta.

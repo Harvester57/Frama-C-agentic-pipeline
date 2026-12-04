@@ -170,16 +170,20 @@ def test_run_local_exit_codes_and_allowlist(tmp_path: Path, monkeypatch: pytest.
 def test_checked_in_allowlist_is_valid() -> None:
     allowlist_path = Path(__file__).resolve().parents[1] / "allowlist.json"
     ops = runner.load_allowlist(allowlist_path)
-    assert "ival_backward_mult_int_left" in ops
-    assert "fval_backward_cast" in ops
-    assert "ival_complement_int_under" in ops
-    assert "ival_c_rem" in ops
     crash_ops = runner.load_allowlist_crashes(allowlist_path)
-    assert "fval_backward_add" in crash_ops
-    assert "fval_backward_sub" in crash_ops
-    # Crash-only allowlist must not blanket-allowlist SMT soundness bugs in backward_add/sub.
-    assert "fval_backward_add" not in ops
-    assert "fval_backward_sub" not in ops
+    # Fixed bugs in the local opam queue (packages 89, 91, 92, 98, 99) must stay pruned
+    # so regressions or new defects in those ops fail CI immediately.
+    for fixed_op in (
+        "ival_backward_mult_int_left",
+        "fval_backward_cast",
+        "ival_complement_int_under",
+        "ival_c_rem",
+        "fval_backward_add",
+        "fval_backward_sub",
+    ):
+        assert fixed_op not in ops
+        assert fixed_op not in crash_ops
+    assert ops.isdisjoint(crash_ops)
 
 
 @pytest.mark.unit

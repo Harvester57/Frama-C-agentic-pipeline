@@ -1,0 +1,21 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/101-libc-stdio-format-length-reads.patch
+# Upstream ref: unfiled-101
+# Summary: libc: add reads clause to stdio.h format_length so WP tracks format buffer mutations (soundness)
+
+diff --git a/share/libc/stdio.h b/share/libc/stdio.h
+index f8e11588..25560af2 100644
+--- a/share/libc/stdio.h
++++ b/share/libc/stdio.h
+@@ -225,9 +225,9 @@ extern int setvbuf(FILE * restrict stream,
+   // for some functions, e.g. snprintf().
+   axiomatic format_length {
+     //TODO: this logic function will be extended to handle variadic formats
+-    logic integer format_length{L}(char *format);
+-  }
+-*/
++    logic integer format_length{L}(char *format)
++      reads format[0..strlen(format)];
++  } */
+ 
+ // Direct specifications for variadic functions are unsupported;
+ // use the Variadic module instead.

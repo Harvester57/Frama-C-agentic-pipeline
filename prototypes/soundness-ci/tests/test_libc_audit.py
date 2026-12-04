@@ -247,7 +247,17 @@ def test_build_docker_command_and_run_local_exit_codes(tmp_path: Path, monkeypat
 def test_checked_in_libc_allowlist_is_valid() -> None:
     allow_path = Path(__file__).resolve().parents[1] / "libc_allowlist.json"
     entries = load_allowlist(allow_path)
-    assert "wp_post_unsat:stdlib.h:realpath" in entries
-    assert "wp_pre_unsat:stdlib.h:aligned_alloc" in entries
-    assert "wp_pre_unsat:string.h:memrchr" in entries
-    assert "assigns_from_fc_global_addr:stdio.h:freopen" in entries
+    # Fixed libc defects in the local opam queue (packages 93-97, 101-102) must stay pruned
+    # so regressions fail CI immediately.
+    for fixed_key in (
+        "wp_post_unsat:stdlib.h:realpath",
+        "wp_pre_unsat:stdlib.h:aligned_alloc",
+        "wp_pre_unsat:string.h:memrchr",
+        "assigns_from_fc_global_addr:stdio.h:freopen",
+        "eva_spec_error:iconv.h:iconv.h:21",
+        "eva_spec_error:iconv.h:iconv.h:25",
+        "eva_spec_error:iconv.h:iconv.h:30",
+        "missing_reads_on_axiomatic_pred:stdio.h:format_length",
+        "missing_reads_on_axiomatic_pred:wchar.h:wformat_length",
+    ):
+        assert fixed_key not in entries

@@ -1,0 +1,17 @@
+# Source-only opam patch extracted from docs/upstream/frama-c/patches/102-libc-wchar-wformat-length-reads.patch
+# Upstream ref: unfiled-102
+# Summary: libc: add reads clause to wchar.h wformat_length so WP tracks wide format buffer mutations (soundness)
+
+diff --git a/share/libc/wchar.h b/share/libc/wchar.h
+index 09c64e60..6e1c980b 100644
+--- a/share/libc/wchar.h
++++ b/share/libc/wchar.h
+@@ -243,7 +243,7 @@ extern wchar_t *fgetws(wchar_t * restrict ws, int n, FILE * restrict stream);
+   // for some functions, e.g. swprintf().
+   axiomatic wformat_length {
+     //TODO: this logic function will be extended to handle variadic formats
+-    logic integer wformat_length{L}(wchar_t *format);
++    logic integer wformat_length{L}(wchar_t *format) reads format[0..];
+   }
+ */
+ 
