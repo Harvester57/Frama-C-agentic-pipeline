@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1
+# Track B: Rocq 9.3.0 + rocq-stdlib 9.2.0 + OCaml 5.5 + Zarith 1.14 verification image.
+ARG OPAM_BASE=ocaml/opam:debian-13-ocaml-5.5@sha256:2f2870cc00eb7f66d39715193466107a3f1abd71fed09f078505b02bb21488dd
+FROM ${OPAM_BASE}
+
+LABEL description="Track B Rocq 9.3 + OCaml 5.5 + Zarith verification image for Ival_core"
+
+RUN sudo apt-get update \
+    && sudo apt-get install -y --no-install-recommends \
+        libgmp-dev \
+        pkg-config \
+        python3 \
+    && sudo rm -rf /var/lib/apt/lists/*
+
+RUN opam install -y --confirm-level=unsafe-yes -j "$(nproc)" \
+        rocq-core.9.3.0 \
+        rocq-stdlib.9.2.0 \
+        zarith.1.14 \
+        dune \
+        ocamlfind \
+    && opam clean -a -c -s --logs
+
+ENV OPAM_SWITCH_PREFIX="/home/opam/.opam/5.5" \
+    PATH="/home/opam/.opam/5.5/bin:${PATH}"
+
+WORKDIR /work

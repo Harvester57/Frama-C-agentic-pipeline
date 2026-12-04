@@ -1,0 +1,75 @@
+{
+  "track": "B",
+  "tool": "rocq",
+  "rocq_version": "The Rocq Prover, version 9.3.0",
+  "ocaml_version": "5.5.2",
+  "build_time_seconds": 20.832,
+  "admitted_count": 0,
+  "zero_axioms": true,
+  "axiom_check_status": "closed_under_global_context",
+  "assumptions_checked": 92,
+  "theorem_count": 92,
+  "lemma_count": 103,
+  "total_proved_statements": 195,
+  "theorems_by_file": {
+    "IvalSpec.v": 10,
+    "IvalLattice.v": 7,
+    "IvalArith.v": 24,
+    "IvalBackward.v": 5,
+    "NegativeWitnesses.v": 6,
+    "CompCertIntegersSpec.v": 0,
+    "IvalCompCertBridge.v": 40,
+    "Extract.v": 0
+  },
+  "lemmas_by_file": {
+    "IvalSpec.v": 17,
+    "IvalLattice.v": 14,
+    "IvalArith.v": 35,
+    "IvalBackward.v": 10,
+    "NegativeWitnesses.v": 0,
+    "CompCertIntegersSpec.v": 21,
+    "IvalCompCertBridge.v": 6,
+    "Extract.v": 0
+  },
+  "rocq_loc_total": 4750,
+  "rocq_loc_by_file": {
+    "IvalSpec.v": 537,
+    "IvalLattice.v": 618,
+    "IvalArith.v": 1411,
+    "IvalBackward.v": 666,
+    "NegativeWitnesses.v": 187,
+    "CompCertIntegersSpec.v": 430,
+    "IvalCompCertBridge.v": 681,
+    "Extract.v": 220
+  },
+  "ocaml_loc": {
+    "zarith_shim.ml": 93,
+    "extracted/ival_core_rocq.ml": 1217,
+    "extracted/ival_core_rocq.mli": 233
+  },
+  "negative_witnesses": {
+    "refute_buggy_complement_under": "refuted",
+    "refute_buggy_c_rem": "refuted",
+    "refute_buggy_backward_mult_int_left": "refuted"
+  },
+  "compcert_bridge": {
+    "mode": "mirrored_compcert_3_17_integers",
+    "upstream_reference": "CompCert 3.17 lib/Integers.v (Integers.Make; coq-compcert unavailable on Rocq 9.3.0 / OCaml 5.5)",
+    "widths_covered": [
+      8,
+      16,
+      32,
+      64
+    ],
+    "bridge_theorem_count": 40,
+    "spec_lemma_count": 21,
+    "zero_axioms": true
+  },
+  "ocaml_compile_ok": true,
+  "signature_check_ok": true,
+  "extracted_files": [
+    "extracted/ival_core_rocq.ml",
+    "extracted/ival_core_rocq.mli",
+    "zarith_shim.ml"
+  ]
+}

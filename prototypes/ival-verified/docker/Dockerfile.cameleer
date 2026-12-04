@@ -1,0 +1,163 @@
+# syntax=docker/dockerfile:1
+#
+# Headless Cameleer + GOSPEL + Why3 + SMT provers (Alt-Ergo, Z3, CVC5) + Zarith
+# Build:
+#   docker build -f prototypes/ival-verified/docker/Dockerfile.cameleer -t ival-cameleer:local prototypes/ival-verified
+FROM ocaml/opam:debian-13-ocaml-4.14
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV OPAMYES=1
+ENV OPAMCONFIRMLEVEL=unsafe-yes
+ENV PYTHONIOENCODING=utf-8
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    autoconf \
+    build-essential \
+    ca-certificates \
+    cvc5 \
+    git \
+    jq \
+    libgmp-dev \
+    m4 \
+    pkg-config \
+    python3 \
+    time \
+    z3 \
+    zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+USER opam
+WORKDIR /home/opam
+
+# Pin known-good commits for gospel and cameleer
+ARG GOSPEL_REV=c20125aeb2154b3853e0e5411c4548f568541096
+ARG CAMELEER_REV=d9899b8e87680acc1611d91937c515b54ced1e0b
+
+# Install Why3 (headless, no why3-ide / lablgtk3), Alt-Ergo, Zarith, and Cameleer/GOSPEL build deps
+RUN opam install \
+    dune \
+    ocamlfind \
+    zarith.1.14 \
+    why3.1.8.2 \
+    alt-ergo.2.6.4 \
+    ppxlib.0.35.0 \
+    menhir \
+    cmdliner \
+    fmt \
+    ocaml-compiler-libs \
+    ppx_deriving \
+    sexplib \
+    ppx_sexp_conv
+
+# Clone and install pinned GOSPEL (with 3-line Cmdliner 2.0 compatibility patch in bin/cli.ml)
+RUN git clone https://github.com/ocaml-gospel/gospel.git /home/opam/gospel \
+    && cd /home/opam/gospel \
+    && git checkout "${GOSPEL_REV}" \
+    && python3 -c '\
+from pathlib import Path; \
+p = Path("/home/opam/gospel/bin/cli.ml"); \
+txt = p.read_text(encoding="utf-8"); \
+txt = txt.replace("`Error (Printf.sprintf", "Error (`Msg (Printf.sprintf"); \
+txt = txt.replace("`Ok s", "Ok s"); \
+txt = txt.replace("  (parse, Format.pp_print_string)", "  Arg.conv (parse, Format.pp_print_string)"); \
+txt = txt.replace("Error (`Msg (Printf.sprintf \"Error: `%s\x27 is not an OCaml interface file\" s)", "Error (`Msg (Printf.sprintf \"Error: `%s\x27 is not an OCaml interface file\" s))"); \
+txt = txt.replace("Error (`Msg (Printf.sprintf \"Error: `%s\x27 not found\" s)", "Error (`Msg (Printf.sprintf \"Error: `%s\x27 not found\" s))"); \
+p.write_text(txt, encoding="utf-8")' \
+    && opam pin add --kind=path -y gospel.dev /home/opam/gospel
+
+# Clone Cameleer, strip GUI dependencies (why3-ide, lablgtk3) for headless build,
+# and register .mli files in plugin_cameleer.ml via Declaration.s_signature.
+RUN git clone https://github.com/ocaml-gospel/cameleer.git /home/opam/cameleer \
+    && cd /home/opam/cameleer \
+    && git checkout "${CAMELEER_REV}" \
+    && python3 -c '\
+import re; from pathlib import Path; \
+p = Path("/home/opam/cameleer/cameleer.opam"); \
+txt = p.read_text(encoding="utf-8"); \
+txt = re.sub(r"(?ms)^(pin-depends|conflicts):\s*\[.*?^\]\n?", "", txt); \
+lines = [l for l in txt.splitlines() if "why3-ide" not in l and "lablgtk" not in l]; \
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")' \
+    && python3 -c '\
+from pathlib import Path; \
+p = Path("/home/opam/cameleer/plugin/plugin_cameleer.ml"); \
+txt = p.read_text(encoding="utf-8"); \
+addition = """\n\
+let read_sig_file filename nm c =\n\
+  let lb = Lexing.from_channel c in\n\
+  Location.init lb filename;\n\
+  let ocaml_sig = parse_ocaml_signature_lb lb in\n\
+  parse_signature_gospel ~filename ocaml_sig nm\n\
+\n\
+let read_sig_channel env path file c =\n\
+  let mod_name =\n\
+    let f = Filename.basename file in\n\
+    String.capitalize_ascii (Filename.chop_extension f)\n\
+  in\n\
+  let f = read_sig_file file mod_name c in\n\
+  open_file env path;\n\
+  let id = T.mk_id mod_name in\n\
+  open_module id;\n\
+  let info = mk_info () in\n\
+  let f = Declaration.s_signature info f in\n\
+  let f = use_std_lib @ f in\n\
+  List.iter add_decl f;\n\
+  close_module Loc.dummy_position;\n\
+  let mm = close_file () in\n\
+  mm\n\
+\n\
+let () =\n\
+  Env.register_format Pm.mlw_language "ocaml_sig" [ "mli" ] read_sig_channel\n\
+    ~desc:"OCaml signature format"\n\
+"""; \
+assert "Env.register_format Pm.mlw_language" in txt; \
+p.write_text(txt + addition, encoding="utf-8")' \
+    && python3 -c '\
+from pathlib import Path; \
+p = Path("/home/opam/cameleer/src/uterm.ml"); \
+txt = p.read_text(encoding="utf-8"); \
+old = "let location Location.{ loc_start = b; loc_end = e; _ } = Loc.extract (b, e)"; \
+new = "let location Location.{ loc_start = b; loc_end = e; _ } =\n  if b.Lexing.pos_lnum <= 0 || b.Lexing.pos_cnum < b.Lexing.pos_bol then dummy_loc\n  else Loc.extract (b, e)"; \
+assert old in txt; \
+p.write_text(txt.replace(old, new, 1), encoding="utf-8")' \
+    && python3 -c '\
+from pathlib import Path; \
+p = Path("/home/opam/cameleer/src/why3ocaml_driver.ml"); \
+txt = p.read_text(encoding="utf-8"); \
+old = "(\"~-\", \"prefix ~-\");"; \
+new = "(\"~-\", \"prefix ~-\");\n      (\"True\", \"Ocaml_True\");\n      (\"False\", \"Ocaml_False\");"; \
+assert old in txt; \
+p.write_text(txt.replace(old, new, 1), encoding="utf-8")' \
+    && python3 -c '\
+from pathlib import Path; \
+p = Path("/home/opam/cameleer/src/declaration.ml"); \
+txt = p.read_text(encoding="utf-8"); \
+old = "| Sig_ghost_open _ -> assert false (* TODO *)"; \
+new = "| Sig_ghost_open _ -> []"; \
+assert old in txt; \
+txt = txt.replace(old, new, 1); \
+old2 = "let id = T.mk_id ~id_loc pcd_name.txt in"; \
+new2 = "let id_str = match Why3ocaml_driver.query_syntax pcd_name.txt with Some s -> s | None -> pcd_name.txt in\n  let id = T.mk_id ~id_loc id_str in"; \
+assert old2 in txt; \
+p.write_text(txt.replace(old2, new2, 1), encoding="utf-8")' \
+    && opam pin add --kind=path -y cameleer.0.1 /home/opam/cameleer
+
+# Configure Why3 provers (Alt-Ergo, Z3, CVC5) and verify headless toolchain
+RUN eval "$(opam env)" \
+    && why3 config detect \
+    && why3 config list-provers \
+    && cameleer --version \
+    && alt-ergo --version \
+    && z3 --version \
+    && cvc5 --version \
+    && printf 'let succ x = x + 1\n(*@ r = succ x\n      ensures r > x *)\n' > /tmp/smoke.ml \
+    && cameleer --batch --prover alt-ergo /tmp/smoke.ml \
+    && rm -f /tmp/smoke.ml
+
+ENV PATH="/home/opam/.opam/4.14/bin:${PATH}"
+ENV WHY3CONFIG="/home/opam/.why3.conf"
+
+WORKDIR /work
+ENTRYPOINT ["/bin/bash", "-lc"]

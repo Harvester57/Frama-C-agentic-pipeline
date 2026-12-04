@@ -1,0 +1,179 @@
+{
+  "track": "cameleer",
+  "image": "ival-cameleer:local",
+  "versions": {
+    "ocaml": "4.14.5",
+    "why3": "Why3 platform, version 1.8.2",
+    "alt-ergo": "v2.6.4",
+    "cvc5": "This is cvc5 version 1.1.2",
+    "z3": "Z3 version 4.13.3 - 64 bit"
+  },
+  "z_spec_typecheck": true,
+  "positive_proof": {
+    "file": "ival_core.ml",
+    "goals_total": 186,
+    "goals_proved": 186,
+    "goals_failed": 0,
+    "vcs_total": 1323,
+    "vcs_proved": 1323,
+    "prover_counts": {
+      "alt-ergo": 1061,
+      "cvc5": 262,
+      "z3": 0
+    },
+    "wall_time_s": 592.15,
+    "failed_goals": []
+  },
+  "negative_witnesses": {
+    "total": 3,
+    "rejected": 3,
+    "wall_time_s": 44.11,
+    "witnesses": [
+      {
+        "file": "negative_witnesses/bug_complement_under.ml",
+        "goal": "complement_under_buggy'vc",
+        "rejected": true,
+        "provers": {
+          "alt-ergo": {
+            "vcs_total": 3,
+            "vcs_valid": 1,
+            "vcs_non_valid": 2,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Timeout",
+              "Timeout"
+            ]
+          },
+          "cvc5": {
+            "vcs_total": 3,
+            "vcs_valid": 1,
+            "vcs_non_valid": 2,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Timeout",
+              "Timeout"
+            ]
+          },
+          "z3": {
+            "vcs_total": 3,
+            "vcs_valid": 1,
+            "vcs_non_valid": 2,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Timeout",
+              "Timeout"
+            ]
+          }
+        }
+      },
+      {
+        "file": "negative_witnesses/bug_c_rem.ml",
+        "goal": "c_rem_buggy'vc",
+        "rejected": true,
+        "provers": {
+          "alt-ergo": {
+            "vcs_total": 3,
+            "vcs_valid": 0,
+            "vcs_non_valid": 3,
+            "rejected": true,
+            "statuses": [
+              "Timeout",
+              "Timeout",
+              "Timeout"
+            ]
+          },
+          "cvc5": {
+            "vcs_total": 3,
+            "vcs_valid": 2,
+            "vcs_non_valid": 1,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Valid",
+              "Timeout"
+            ]
+          },
+          "z3": {
+            "vcs_total": 3,
+            "vcs_valid": 0,
+            "vcs_non_valid": 3,
+            "rejected": true,
+            "statuses": [
+              "Timeout",
+              "Timeout",
+              "Timeout"
+            ]
+          }
+        }
+      },
+      {
+        "file": "negative_witnesses/bug_backward_mult.ml",
+        "goal": "backward_mult_int_left_buggy'vc",
+        "rejected": true,
+        "provers": {
+          "alt-ergo": {
+            "vcs_total": 8,
+            "vcs_valid": 6,
+            "vcs_non_valid": 2,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Timeout",
+              "Timeout"
+            ]
+          },
+          "cvc5": {
+            "vcs_total": 8,
+            "vcs_valid": 6,
+            "vcs_non_valid": 2,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Timeout",
+              "Timeout"
+            ]
+          },
+          "z3": {
+            "vcs_total": 8,
+            "vcs_valid": 6,
+            "vcs_non_valid": 2,
+            "rejected": true,
+            "statuses": [
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Valid",
+              "Timeout",
+              "Timeout"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "ocamlopt_compile": {
+    "ok": true,
+    "ocaml_version": "4.14.5",
+    "compile_exit": 0,
+    "compile_stderr": "",
+    "signature_check_ok": true,
+    "signature_stderr": ""
+  },
+  "wall_time_s": 636.64,
+  "all_passed": true
+}
