@@ -221,6 +221,8 @@ class ReportAccumulator:
         self.allowlisted_ce_stored = 0
         self.unexpected_ce_stored = 0
         self.new_op_smt2_samples: dict[str, tuple[CheckResult, str]] = {}
+        self.matched_allowlisted_ops: set[str] = set()
+        self.matched_allowlisted_crash_ops: set[str] = set()
         self.report = RunReport(
             frama_c_version=frama_c_version,
             solver=solver,
@@ -240,6 +242,22 @@ class ReportAccumulator:
             return True
         return res.logic == "CRASH" and res.op in self.allowlisted_crash_ops
 
+    def _record_allowlist_hit(self, res: CheckResult) -> None:
+        if res.status != "unsound":
+            return
+        if res.op in self.allowlisted_ops:
+            self.matched_allowlisted_ops.add(res.op)
+        if res.logic == "CRASH" and res.op in self.allowlisted_crash_ops:
+            self.matched_allowlisted_crash_ops.add(res.op)
+
+    def compute_stale_allowlist(self) -> list[str]:
+        """Return sorted allowlisted ops and crash-ops that had zero hits."""
+        stale_ops = sorted(self.allowlisted_ops - self.matched_allowlisted_ops)
+        stale_crashes = [
+            f"crash:{op}" for op in sorted(self.allowlisted_crash_ops - self.matched_allowlisted_crash_ops)
+        ]
+        return stale_ops + stale_crashes
+
     def ingest_wave(self, results: list[tuple[CheckResult, EncodedQuery]]) -> list[CheckResult]:
         """Ingest one wave of results; return any newly discovered non-allowlisted counterexamples."""
         new_unexpected: list[CheckResult] = []
@@ -253,6 +271,8 @@ class ReportAccumulator:
         )
         for res, query in ordered:
             is_allowlisted = self._is_allowlisted(res)
+            if is_allowlisted:
+                self._record_allowlist_hit(res)
             smt2_rel: str | None = None
             smt2_text: str | None = None
             op_written = self.written_per_op.get(res.op, 0)
@@ -321,9 +341,12 @@ def render_summary_markdown(
     report: RunReport,
     *,
     new_op_smt2_samples: dict[str, tuple[CheckResult, str]] | None = None,
+    stale_allowlist: list[str] | None = None,
+    fail_on_stale_allowlist: bool = False,
 ) -> str:
     t = report.totals
-    verdict = "PASS" if (t.unsound == 0 and t.error == 0) else "FAIL"
+    stale = list(stale_allowlist or [])
+    verdict = "PASS" if (t.unsound == 0 and t.error == 0 and not (fail_on_stale_allowlist and stale)) else "FAIL"
     mode_desc = (
         f"fuzz-only ({report.waves_completed} wave(s), wave_size={report.wave_size})"
         if report.fuzz_only or report.profile == "fuzz"
@@ -349,12 +372,18 @@ def render_summary_markdown(
         f"- **Totals:** `{t.total}` checked — `{t.sound}` sound (`{t.trivial_sound}` trivial), "
         f"`{t.unsound}` unexpected unsound, `{t.unsound_allowlisted}` allowlisted unsound, "
         f"`{t.unknown}` unknown, `{t.timeout}` timeout, `{t.error}` error",
-        "",
-        "## Results by Domain",
-        "",
-        "| Domain | Total | Sound | Unsound | Allowlisted | Unknown | Timeout | Error |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    if stale:
+        lines.append(f"- **Stale allowlist entries:** `{len(stale)}` ({', '.join(f'`{entry}`' for entry in stale)})")
+    lines.extend(
+        [
+            "",
+            "## Results by Domain",
+            "",
+            "| Domain | Total | Sound | Unsound | Allowlisted | Unknown | Timeout | Error |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
     for dom, st in sorted(report.by_domain.items()):
         lines.append(
             f"| `{dom}` | {st.total} | {st.sound} | {st.unsound} | {st.unsound_allowlisted} | "
@@ -436,6 +465,19 @@ def render_summary_markdown(
             det = (item.detail or "")[:100].replace("|", "/")
             lines.append(f"| `{item.record_id}` | `{item.op}` | `{item.status}` | `{item.logic}` | `{det}` |")
 
+    if stale:
+        lines.extend(
+            [
+                "",
+                "## Stale Allowlist Entries (0 Hits)",
+                "",
+                "The following allowlisted entries produced zero hits on this deterministic run:",
+                "",
+            ]
+        )
+        for entry in stale:
+            lines.append(f"- `{entry}`")
+
     return "\n".join(lines) + "\n"
 
 
@@ -444,10 +486,26 @@ def write_report_artifacts(
     out_dir: Path,
     *,
     new_op_smt2_samples: dict[str, tuple[CheckResult, str]] | None = None,
+    stale_allowlist: list[str] | None = None,
+    fail_on_stale_allowlist: bool = False,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_text_lf(out_dir / "report.json", json.dumps(report.to_dict(), indent=2) + "\n")
-    _write_text_lf(out_dir / "summary.md", render_summary_markdown(report, new_op_smt2_samples=new_op_smt2_samples))
+    stale = list(stale_allowlist or [])
+    payload = {
+        "tool": "transfer_function_smt",
+        **report.to_dict(),
+        "stale_allowlist": stale,
+    }
+    _write_text_lf(out_dir / "report.json", json.dumps(payload, indent=2) + "\n")
+    _write_text_lf(
+        out_dir / "summary.md",
+        render_summary_markdown(
+            report,
+            new_op_smt2_samples=new_op_smt2_samples,
+            stale_allowlist=stale,
+            fail_on_stale_allowlist=fail_on_stale_allowlist,
+        ),
+    )
     if report.counterexamples:
         ce_lines = [json.dumps(ce.to_dict()) for ce in report.counterexamples]
         _write_text_lf(out_dir / "counterexamples.jsonl", "\n".join(ce_lines) + "\n")
@@ -548,7 +606,14 @@ def run_local(args: argparse.Namespace) -> int:
                 _log_new_bugs(acc.ingest_wave(wave_res))
                 report.wall_s = report.probe_wall_s + report.verify_wall_s
                 if budget_s > 0.0:
-                    write_report_artifacts(report, out_dir, new_op_smt2_samples=acc.new_op_smt2_samples)
+                    checkpoint_stale = acc.compute_stale_allowlist() if allowlist_path is not None else []
+                    write_report_artifacts(
+                        report,
+                        out_dir,
+                        new_op_smt2_samples=acc.new_op_smt2_samples,
+                        stale_allowlist=checkpoint_stale,
+                        fail_on_stale_allowlist=bool(args.fail_on_stale_allowlist),
+                    )
                     print(
                         f"[wave 0 baseline] total={report.totals.total} sound={report.totals.sound} "
                         f"new_unsound={report.totals.unsound} allowlisted={report.totals.unsound_allowlisted} "
@@ -606,7 +671,16 @@ def run_local(args: argparse.Namespace) -> int:
 
                 if budget_s > 0.0:
                     # Flush checkpoint every wave so crashes/preemption never lose discoveries.
-                    write_report_artifacts(report, out_dir, new_op_smt2_samples=acc.new_op_smt2_samples)
+                    checkpoint_stale = (
+                        acc.compute_stale_allowlist() if (not fuzz_only and allowlist_path is not None) else []
+                    )
+                    write_report_artifacts(
+                        report,
+                        out_dir,
+                        new_op_smt2_samples=acc.new_op_smt2_samples,
+                        stale_allowlist=checkpoint_stale,
+                        fail_on_stale_allowlist=bool(args.fail_on_stale_allowlist),
+                    )
                     if wave_idx <= 5 or wave_idx % 5 == 0 or report.totals.unsound > 0:
                         print(
                             f"[wave {wave_idx} | seed={w_seed}] total={report.totals.total} "
@@ -623,14 +697,31 @@ def run_local(args: argparse.Namespace) -> int:
                     break
 
     report.wall_s = report.probe_wall_s + report.verify_wall_s
-    write_report_artifacts(report, out_dir, new_op_smt2_samples=acc.new_op_smt2_samples)
+    stale_allowlist = acc.compute_stale_allowlist() if (not fuzz_only and allowlist_path is not None) else []
+    fail_on_stale = bool(args.fail_on_stale_allowlist)
+    write_report_artifacts(
+        report,
+        out_dir,
+        new_op_smt2_samples=acc.new_op_smt2_samples,
+        stale_allowlist=stale_allowlist,
+        fail_on_stale_allowlist=fail_on_stale,
+    )
 
-    print(render_summary_markdown(report, new_op_smt2_samples=acc.new_op_smt2_samples))
+    print(
+        render_summary_markdown(
+            report,
+            new_op_smt2_samples=acc.new_op_smt2_samples,
+            stale_allowlist=stale_allowlist,
+            fail_on_stale_allowlist=fail_on_stale,
+        )
+    )
     if report.totals.error > 0:
         return 2
     if report.totals.unsound > 0:
         return 1
     if args.fail_on_unknown and (report.totals.unknown > 0 or report.totals.timeout > 0):
+        return 1
+    if fail_on_stale and stale_allowlist:
         return 1
     return 0
 
@@ -693,6 +784,8 @@ def build_docker_command(args: argparse.Namespace) -> list[str]:
         inner_args.append("--stop-on-new-bug")
     if args.fail_on_unknown:
         inner_args.append("--fail-on-unknown")
+    if args.fail_on_stale_allowlist:
+        inner_args.append("--fail-on-stale-allowlist")
     if args.allowlist:
         allow_path = Path(args.allowlist).resolve()
         cmd.extend(["-v", f"{allow_path.as_posix()}:/allowlist.json:ro"])
@@ -751,6 +844,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-smt2-per-op", type=int, default=10)
     p.add_argument("--allowlist", default=None, help="Optional JSON file listing known allowlisted upstream ops")
     p.add_argument("--fail-on-unknown", action="store_true", help="Exit 1 if any query returns unknown or timeout")
+    p.add_argument(
+        "--fail-on-stale-allowlist",
+        action="store_true",
+        help="Exit 1 on deterministic runs when any allowlisted op or crash-op had zero hits",
+    )
     p.add_argument("--dry-run", action="store_true", help="Print the container command without executing it")
     return p
 

@@ -1,6 +1,6 @@
 r"""Prototype 2: Automated Frama-C share/libc vacuity and contract-consistency scanner.
 
-Audits every public C/POSIX header in `$(frama-c -print-share-path)/libc/` using three
+Audits every public C/POSIX header in `$(frama-c -print-share-path)/libc/` using four
 complementary checks inside `framac-analysis:latest` (no modifications to Frama-C):
   1. Static typed-AST checks (`libc_probe.ml`):
      - `missing_reads_on_axiomatic_pred` (state-dependent abstract predicate with LBnone)
@@ -14,6 +14,12 @@ complementary checks inside `framac-analysis:latest` (no modifications to Frama-
      - `eva_ensures_false`: `[eva:ensures-false]` triggered on a valid synthetic call
      - `eva_post_call_dead`: post-call line unreachable with zero invalid precondition alarms
      - `eva_outptr_never_matches_buf`: reentrant `*_r` output pointer never equals caller struct buffer
+  4. Eva builtin consistency checks (`-eva-builtins-auto` vs `-eva-no-builtins-auto`):
+     - Targets builtin-backed headers (`string.h`, `stdlib.h`, `wchar.h`)
+     - `eva_builtin_crash`: fatal/internal crash under `-eva-builtins-auto`
+     - `eva_builtin_error`: new User Error emitted under `-eva-builtins-auto`
+     - `eva_builtin_dead_post_call`: enabling builtins marks a spec-reachable post-call point dead
+     - `eva_builtin_invalid_assertion`: enabling builtins proves an assertion Invalid that spec-only keeps reachable
 """
 
 from __future__ import annotations
@@ -36,6 +42,10 @@ LIBC_PROBE_SRC = PROTOTYPE_ROOT / "ocaml" / "libc_probe.ml"
 Severity = Literal["error", "advisory"]
 RunMode = Literal["auto", "local", "container"]
 
+DEFAULT_MACHDEP = "gcc_x86_64"
+VALID_CHECKS: frozenset[str] = frozenset({"static", "wp", "eva", "builtins"})
+BUILTIN_BACKED_HEADERS: frozenset[str] = frozenset({"string.h", "stdlib.h", "wchar.h"})
+
 HIGH_CONFIDENCE_KINDS: frozenset[str] = frozenset(
     {
         "wp_post_unsat",
@@ -45,6 +55,10 @@ HIGH_CONFIDENCE_KINDS: frozenset[str] = frozenset(
         "eva_ensures_false",
         "eva_post_call_dead",
         "eva_outptr_never_matches_buf",
+        "eva_builtin_crash",
+        "eva_builtin_error",
+        "eva_builtin_dead_post_call",
+        "eva_builtin_invalid_assertion",
         "missing_reads_on_axiomatic_pred",
         "assigns_from_fc_global_addr",
     }
@@ -76,6 +90,67 @@ _EVA_INVALID_PROP_RE = re.compile(
 )
 _EVA_CASE_LINE_RE = re.compile(r"^\s*case\s+(\d+)\s*:")
 _WP_READS_NOTHING_RE = re.compile(r"No definition for '([^']+)' interpreted as reads nothing")
+_EVA_CRASH_RE = re.compile(
+    r"(?:Fatal error:|Unexpected error|AbortFatal|Assert_failure|Current source was|Stack overflow|Out of memory|SIGSEGV|SIGABRT)",
+    re.IGNORECASE,
+)
+_ANY_USER_ERROR_RE = re.compile(r"\[(?P<plugin>[^\]]+)\]\s*(?:(?P<loc>[^:\s]+:\d+):\s*)?User Error:\s*(?P<msg>.*)")
+_EVA_INVALID_ASSERT_RE = re.compile(
+    r"\[eva(?::[^\]]+)?\]\s*(?P<file>[^:\s]+):(?P<line>\d+):\s*(?:Warning:\s*)?"
+    r"(?P<msg>.*?\b(?:assertion|check)\b.*?\bgot\s+status\s+invalid\b.*)",
+    re.IGNORECASE,
+)
+
+
+def parse_checks(raw: str) -> list[str]:
+    """Parse and validate comma-separated check names."""
+    checks: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        item = part.strip().lower()
+        if not item:
+            continue
+        if item not in VALID_CHECKS:
+            allowed = ",".join(sorted(VALID_CHECKS))
+            raise ValueError(f"Unknown check '{item}'; expected a subset of: {allowed}")
+        if item not in seen:
+            seen.add(item)
+            checks.append(item)
+    if not checks:
+        raise ValueError("At least one check must be specified in --checks")
+    return checks
+
+
+def parse_machdeps(raw: str) -> list[str]:
+    """Parse comma-separated Frama-C machdep names preserving order."""
+    machdeps: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        if item not in seen:
+            seen.add(item)
+            machdeps.append(item)
+    if not machdeps:
+        raise ValueError("At least one machdep must be specified in --machdeps")
+    return machdeps
+
+
+def build_audit_plan(headers: list[str], machdeps: list[str]) -> list[tuple[str, str]]:
+    """Build ordered `(machdep, header)` work items across all requested machdeps."""
+    return [(machdep, header) for machdep in machdeps for header in headers]
+
+
+def _iter_eva_diagnostic_lines(output: str) -> list[str]:
+    """Join 2-space indented continuation lines onto their preceding `[...]` diagnostic line."""
+    joined: list[str] = []
+    for raw in output.splitlines():
+        if raw.startswith("  ") and joined and joined[-1].lstrip().startswith("["):
+            joined[-1] = joined[-1].rstrip() + " " + raw.strip()
+        else:
+            joined.append(raw)
+    return joined
 
 
 def _write_text_lf(path: Path, text: str) -> None:
@@ -95,10 +170,17 @@ class LibcFinding:
     behavior: str = "default"
     prover: str | None = None
     allowlisted: bool = False
+    machdep: str = DEFAULT_MACHDEP
+
+    @property
+    def base_key(self) -> str:
+        return f"{self.kind}:{self.header}:{self.symbol}"
 
     @property
     def key(self) -> str:
-        return f"{self.kind}:{self.header}:{self.symbol}"
+        if self.machdep and self.machdep != DEFAULT_MACHDEP:
+            return f"{self.base_key}@{self.machdep}"
+        return self.base_key
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,6 +189,7 @@ class LibcFinding:
             "header": self.header,
             "symbol": self.symbol,
             "behavior": self.behavior,
+            "machdep": self.machdep,
             "loc": self.loc,
             "detail": self.detail,
             "prover": self.prover,
@@ -120,18 +203,21 @@ class HeaderResult:
     header: str
     status: Literal["ok", "skipped", "error"] = "ok"
     reason: str | None = None
+    machdep: str = DEFAULT_MACHDEP
     functions_total: int = 0
     functions_specified: int = 0
     wp_wrappers: int = 0
     eva_cases: int = 0
     wp_status: str = "skipped"
     eva_status: str = "skipped"
+    builtins_status: str = "skipped"
     wall_s: float = 0.0
     findings: list[LibcFinding] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "header": self.header,
+            "machdep": self.machdep,
             "status": self.status,
             "reason": self.reason,
             "functions_total": self.functions_total,
@@ -140,6 +226,7 @@ class HeaderResult:
             "eva_cases": self.eva_cases,
             "wp_status": self.wp_status,
             "eva_status": self.eva_status,
+            "builtins_status": self.builtins_status,
             "wall_s": round(self.wall_s, 3),
             "findings_count": len(self.findings),
         }
@@ -148,8 +235,10 @@ class HeaderResult:
 @dataclass
 class LibcAuditReport:
     schema_version: int = 1
+    tool: str = "share_libc_audit"
     frama_c_version: str = ""
     checks: list[str] = field(default_factory=list)
+    machdeps: list[str] = field(default_factory=lambda: [DEFAULT_MACHDEP])
     wp_provers: str = "qed,alt-ergo,z3"
     wp_timeout_s: int = 2
     wall_s: float = 0.0
@@ -164,14 +253,17 @@ class LibcAuditReport:
     unexpected_errors: int = 0
     allowlisted_errors: int = 0
     advisory_findings: int = 0
+    stale_allowlist: list[str] = field(default_factory=list)
     headers: list[HeaderResult] = field(default_factory=list)
     findings: list[LibcFinding] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
+            "tool": self.tool,
             "frama_c_version": self.frama_c_version,
             "checks": self.checks,
+            "machdeps": self.machdeps,
             "wp_provers": self.wp_provers,
             "wp_timeout_s": self.wp_timeout_s,
             "wall_s": round(self.wall_s, 3),
@@ -186,6 +278,7 @@ class LibcAuditReport:
             "unexpected_errors": self.unexpected_errors,
             "allowlisted_errors": self.allowlisted_errors,
             "advisory_findings": self.advisory_findings,
+            "stale_allowlist": self.stale_allowlist,
             "headers": [h.to_dict() for h in self.headers],
             "findings": [f.to_dict() for f in self.findings],
         }
@@ -203,12 +296,24 @@ def load_allowlist(path: Path | None) -> set[str]:
     raise ValueError(f"Invalid libc allowlist JSON in {path}")
 
 
+def matched_allowlist_entries(finding: LibcFinding, allowlist: set[str]) -> set[str]:
+    """Return all allowlist patterns that match `finding`."""
+    if not allowlist:
+        return set()
+    candidates = {
+        finding.key,
+        finding.base_key,
+        f"{finding.base_key}@{finding.machdep}",
+        f"{finding.kind}:{finding.symbol}",
+        f"{finding.kind}:{finding.symbol}@{finding.machdep}",
+        f"{finding.kind}:{finding.header}:*",
+        f"{finding.kind}:{finding.header}:*@{finding.machdep}",
+    }
+    return candidates & allowlist
+
+
 def is_allowlisted(finding: LibcFinding, allowlist: set[str]) -> bool:
-    return (
-        finding.key in allowlist
-        or f"{finding.kind}:{finding.symbol}" in allowlist
-        or f"{finding.kind}:{finding.header}:*" in allowlist
-    )
+    return bool(matched_allowlist_entries(finding, allowlist))
 
 
 def _frama_c_version_local() -> str:
@@ -274,6 +379,7 @@ def parse_wp_vacuity_report(
     header: str,
     wp_json_data: list[dict[str, Any]],
     wrapper_map: dict[str, dict[str, str]],
+    machdep: str = DEFAULT_MACHDEP,
 ) -> list[LibcFinding]:
     """Classify WP check_pre_unsat / check_post_unsat verdicts into vacuity findings."""
     by_wrapper: dict[str, dict[str, dict[str, Any]]] = {}
@@ -320,6 +426,7 @@ def parse_wp_vacuity_report(
                     loc=meta["loc"],
                     detail=detail,
                     prover=prover,
+                    machdep=machdep,
                 )
             )
         elif post_valid:
@@ -339,6 +446,7 @@ def parse_wp_vacuity_report(
                     loc=meta["loc"],
                     detail=detail,
                     prover=prover,
+                    machdep=machdep,
                 )
             )
     return findings
@@ -350,6 +458,7 @@ def parse_eva_feasibility_output(
     eva_output: str,
     eva_c_text: str,
     eva_cases: list[dict[str, Any]],
+    machdep: str = DEFAULT_MACHDEP,
 ) -> list[LibcFinding]:
     """Classify Eva `[eva:ensures-false]`, unexpected dead post-calls, and dead reentrant out-pointers."""
     case_by_id = {int(c["case_id"]): c for c in eva_cases}
@@ -416,6 +525,7 @@ def parse_eva_feasibility_output(
                         behavior=variant,
                         loc=loc,
                         detail=f"Eva emitted [eva:ensures-false] on `{sym}` ({variant}): {full_msg}",
+                        machdep=machdep,
                     )
                 )
 
@@ -440,6 +550,7 @@ def parse_eva_feasibility_output(
                         f"Eva marked post-call statement unreachable for `{func}` ({variant}) "
                         "despite zero invalid precondition alarms"
                     ),
+                    machdep=machdep,
                 )
             )
         elif bool(meta.get("has_outptr_match")) and func.endswith("_r") and cid not in outptr_matched_ids:
@@ -455,8 +566,183 @@ def parse_eva_feasibility_output(
                         f"Reentrant `{func}` ({variant}) returned normally in Eva, yet `*result == buf` "
                         "was eliminated as dead (check assigns \\from on output pointer)"
                     ),
+                    machdep=machdep,
                 )
             )
+
+    return findings
+
+
+def _extract_user_errors(output: str) -> list[tuple[str, str]]:
+    errors: list[tuple[str, str]] = []
+    for line in _iter_eva_diagnostic_lines(output):
+        m = _ANY_USER_ERROR_RE.search(line)
+        if m:
+            loc = (m.group("loc") or "").strip()
+            msg = m.group("msg").strip()
+            errors.append((loc, msg))
+    return errors
+
+
+def _extract_invalid_assertions(output: str) -> list[tuple[str, int, str]]:
+    hits: list[tuple[str, int, str]] = []
+    for line in _iter_eva_diagnostic_lines(output):
+        m = _EVA_INVALID_ASSERT_RE.search(line)
+        if m:
+            hits.append((m.group("file").strip(), int(m.group("line")), m.group("msg").strip()))
+    return hits
+
+
+def parse_eva_builtins_comparison(
+    *,
+    header: str,
+    no_builtins_rc: int,
+    no_builtins_output: str,
+    with_builtins_rc: int,
+    with_builtins_output: str,
+    eva_c_text: str,
+    eva_cases: list[dict[str, Any]],
+    machdep: str = DEFAULT_MACHDEP,
+) -> list[LibcFinding]:
+    """Compare `-eva-builtins-auto` against `-eva-no-builtins-auto` on the Eva harness.
+
+    Flags:
+      - `eva_builtin_crash`: internal/fatal crash or non-zero exit without User Error under builtins.
+      - `eva_builtin_error`: new User Error emitted under `-eva-builtins-auto`.
+      - `eva_builtin_invalid_assertion`: assertion newly proved Invalid under builtins on a case
+        that spec-only (`-eva-no-builtins-auto`) kept reachable.
+      - `eva_builtin_dead_post_call`: post-call point reachable under spec-only became dead under
+        `-eva-builtins-auto`.
+    """
+    case_by_id = {int(c["case_id"]): c for c in eva_cases}
+    line_to_case = _build_line_to_case_map(eva_c_text)
+    findings: list[LibcFinding] = []
+
+    no_user_errors = set(_extract_user_errors(no_builtins_output))
+    with_user_errors = _extract_user_errors(with_builtins_output)
+    new_user_errors = [err for err in with_user_errors if err not in no_user_errors]
+
+    has_crash_banner = bool(_EVA_CRASH_RE.search(with_builtins_output))
+    if has_crash_banner or (with_builtins_rc != 0 and not with_user_errors):
+        crash_lines = [ln.strip() for ln in with_builtins_output.splitlines() if _EVA_CRASH_RE.search(ln)]
+        if crash_lines:
+            excerpt = "; ".join(crash_lines[:2])[:220]
+        else:
+            tail = [ln.strip() for ln in with_builtins_output.splitlines() if ln.strip()][-3:]
+            excerpt = "; ".join(tail)[:220] or f"exit code {with_builtins_rc}"
+        findings.append(
+            LibcFinding(
+                kind="eva_builtin_crash",
+                severity="error",
+                header=header,
+                symbol=header,
+                behavior="builtins",
+                loc=header,
+                detail=f"Eva with -eva-builtins-auto crashed (rc={with_builtins_rc}): {excerpt}",
+                machdep=machdep,
+            )
+        )
+        return findings
+
+    seen_uerr: set[tuple[str, str]] = set()
+    for err_loc, err_msg in new_user_errors:
+        dedup = (err_loc, err_msg)
+        if dedup in seen_uerr:
+            continue
+        seen_uerr.add(dedup)
+        sym = header
+        if err_loc and ":" in err_loc:
+            file_part, line_part = err_loc.rsplit(":", 1)
+            if file_part.endswith("eva.c") and line_part.isdigit():
+                cid = line_to_case.get(int(line_part))
+                meta = case_by_id.get(cid) if cid is not None else None
+                if meta is not None:
+                    sym = str(meta["func"])
+        if sym == header:
+            m_fn = _EVA_FN_NAME_RE.search(err_msg)
+            if m_fn:
+                sym = m_fn.group(1)
+        findings.append(
+            LibcFinding(
+                kind="eva_builtin_error",
+                severity="error",
+                header=header,
+                symbol=sym,
+                behavior="builtins",
+                loc=err_loc or header,
+                detail=f"Eva with -eva-builtins-auto emitted User Error ({err_loc or header}): {err_msg}",
+                machdep=machdep,
+            )
+        )
+
+    if (with_builtins_rc != 0 and new_user_errors) or no_builtins_rc != 0:
+        return findings
+
+    no_reached = {int(m.group(1)) for m in _SHOW_REACHED_RE.finditer(no_builtins_output)}
+    with_reached = {int(m.group(1)) for m in _SHOW_REACHED_RE.finditer(with_builtins_output)}
+
+    no_invalid_set = set(_extract_invalid_assertions(no_builtins_output))
+    no_invalid_cases = {line_to_case[ln] for f, ln, _ in no_invalid_set if f.endswith("eva.c") and ln in line_to_case}
+    invalid_assert_cases: set[int] = set()
+    seen_invalid: set[tuple[str, int, str]] = set()
+
+    for file_s, ln, msg in _extract_invalid_assertions(with_builtins_output):
+        key_tuple = (file_s, ln, msg)
+        if key_tuple in no_invalid_set or key_tuple in seen_invalid:
+            continue
+        cid = line_to_case.get(ln) if file_s.endswith("eva.c") else None
+        if cid is not None:
+            if cid not in no_reached or cid in no_invalid_cases:
+                continue
+            meta = case_by_id.get(cid)
+            sym = str(meta["func"]) if meta is not None else f"case_{cid}"
+            variant = str(meta["variant"]) if meta is not None else "builtins"
+            loc = str(meta["loc"]) if meta is not None else f"{file_s}:{ln}"
+            invalid_assert_cases.add(cid)
+        else:
+            m_fn = _EVA_FN_NAME_RE.search(msg)
+            sym = m_fn.group(1) if m_fn else header
+            variant = "builtins"
+            loc = f"{file_s}:{ln}"
+        seen_invalid.add(key_tuple)
+        findings.append(
+            LibcFinding(
+                kind="eva_builtin_invalid_assertion",
+                severity="error",
+                header=header,
+                symbol=sym,
+                behavior=variant,
+                loc=loc,
+                detail=(
+                    f"Eva with -eva-builtins-auto proved assertion Invalid for `{sym}` ({variant}) "
+                    f"while spec-only kept it reachable: {msg}"
+                ),
+                machdep=machdep,
+            )
+        )
+
+    for cid in sorted(no_reached - with_reached):
+        if cid in invalid_assert_cases:
+            continue
+        meta = case_by_id.get(cid)
+        sym = str(meta["func"]) if meta is not None else f"case_{cid}"
+        variant = str(meta["variant"]) if meta is not None else "builtins"
+        loc = str(meta["loc"]) if meta is not None else f"eva.c:case_{cid}"
+        findings.append(
+            LibcFinding(
+                kind="eva_builtin_dead_post_call",
+                severity="error",
+                header=header,
+                symbol=sym,
+                behavior=variant,
+                loc=loc,
+                detail=(
+                    f"Enabling -eva-builtins-auto marked reachable post-call point dead for `{sym}` ({variant}) "
+                    "while spec-only (-eva-no-builtins-auto) reached it"
+                ),
+                machdep=machdep,
+            )
+        )
 
     return findings
 
@@ -469,9 +755,14 @@ def audit_single_header(
     wp_provers: str,
     wp_timeout_s: int,
     save_harnesses_dir: Path | None,
+    machdep: str = DEFAULT_MACHDEP,
 ) -> HeaderResult:
     t0 = time.monotonic()
-    res = HeaderResult(header=header)
+    res = HeaderResult(header=header, machdep=machdep)
+    safe_h = header.replace("/", "__").replace(".", "_")
+    if machdep != DEFAULT_MACHDEP:
+        safe_h = f"{safe_h}__{machdep}"
+
     with tempfile.TemporaryDirectory(prefix="fc_libc_hdr_") as tmp_s:
         tmp = Path(tmp_s)
         stub_c = tmp / "stub.c"
@@ -488,6 +779,8 @@ def audit_single_header(
 
         probe_cmd = [
             "frama-c",
+            "-machdep",
+            machdep,
             "-no-autoload-plugins",
             "-no-unicode",
             "-keep-unused-functions",
@@ -536,6 +829,7 @@ def audit_single_header(
                         symbol=sym,
                         loc=str(sf["loc"]),
                         detail=detail,
+                        machdep=machdep,
                     )
                 )
 
@@ -544,6 +838,8 @@ def audit_single_header(
             wp_report_json = tmp / "wp_report.json"
             wp_cmd = [
                 "frama-c",
+                "-machdep",
+                machdep,
                 "-wp",
                 "-wp-cache",
                 "none",
@@ -589,28 +885,31 @@ def audit_single_header(
                                     symbol=header,
                                     loc=err_loc,
                                     detail=f"WP rejected share/libc contract at {err_loc}: {err_msg}",
+                                    machdep=machdep,
                                 )
                             )
                     else:
                         res.wp_status = "parse_error"
                     if save_harnesses_dir is not None:
-                        safe_h = header.replace("/", "__").replace(".", "_")
                         _write_text_lf(save_harnesses_dir / f"err_wp_{safe_h}.c", wp_c.read_text(encoding="utf-8"))
                         _write_text_lf(save_harnesses_dir / f"err_wp_{safe_h}.log", wp_log)
                 else:
                     res.wp_status = "ok"
                     wrapper_map = {str(w["wrapper"]): w for w in wp_wrappers}
                     wp_data = json.loads(wp_report_json.read_text(encoding="utf-8"))
-                    wp_findings = parse_wp_vacuity_report(header=header, wp_json_data=wp_data, wrapper_map=wrapper_map)
+                    wp_findings = parse_wp_vacuity_report(
+                        header=header, wp_json_data=wp_data, wrapper_map=wrapper_map, machdep=machdep
+                    )
                     res.findings.extend(wp_findings)
                     if wp_findings and save_harnesses_dir is not None:
-                        safe_h = header.replace("/", "__").replace(".", "_")
                         _write_text_lf(save_harnesses_dir / f"wp_{safe_h}.c", wp_c.read_text(encoding="utf-8"))
 
         # 3. Eva feasibility & ensures-false checks
         if "eva" in checks and eva_cases:
             eva_cmd = [
                 "frama-c",
+                "-machdep",
+                machdep,
                 "-eva",
                 "-eva-warn-key",
                 "ensures-false=active",
@@ -645,24 +944,77 @@ def audit_single_header(
                                 symbol=err_loc.split("/")[-1],
                                 loc=err_loc,
                                 detail=f"Eva User Error on share/libc contract at {err_loc}: {err_msg}",
+                                machdep=machdep,
                             )
                         )
                 if eva_proc.returncode != 0 and not eva_spec_errs:
                     res.eva_status = "parse_error"
                     if save_harnesses_dir is not None:
-                        safe_h = header.replace("/", "__").replace(".", "_")
                         _write_text_lf(save_harnesses_dir / f"err_eva_{safe_h}.c", eva_c.read_text(encoding="utf-8"))
                         _write_text_lf(save_harnesses_dir / f"err_eva_{safe_h}.log", eva_log)
                 else:
                     res.eva_status = "spec_error" if eva_spec_errs else "ok"
                     eva_c_text = eva_c.read_text(encoding="utf-8")
                     eva_findings = parse_eva_feasibility_output(
-                        header=header, eva_output=eva_log, eva_c_text=eva_c_text, eva_cases=eva_cases
+                        header=header, eva_output=eva_log, eva_c_text=eva_c_text, eva_cases=eva_cases, machdep=machdep
                     )
                     res.findings.extend(eva_findings)
                     if (eva_findings or eva_spec_errs) and save_harnesses_dir is not None:
-                        safe_h = header.replace("/", "__").replace(".", "_")
                         _write_text_lf(save_harnesses_dir / f"eva_{safe_h}.c", eva_c_text)
+
+        # 4. Eva builtins consistency checks (-eva-builtins-auto vs -eva-no-builtins-auto)
+        if "builtins" in checks and header in BUILTIN_BACKED_HEADERS and eva_cases:
+            base_eva_cmd = [
+                "frama-c",
+                "-machdep",
+                machdep,
+                "-eva",
+                "-eva-warn-key",
+                "ensures-false=active",
+                "-eva-warn-key",
+                "garbled-mix=inactive",
+            ]
+            no_b_cmd = [*base_eva_cmd, "-eva-no-builtins-auto", str(eva_c)]
+            with_b_cmd = [*base_eva_cmd, "-eva-builtins-auto", str(eva_c)]
+            try:
+                no_b_proc = subprocess.run(
+                    no_b_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90
+                )
+                with_b_proc = subprocess.run(
+                    with_b_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90
+                )
+            except subprocess.TimeoutExpired:
+                res.builtins_status = "timeout"
+            else:
+                no_b_log = no_b_proc.stdout + "\n" + no_b_proc.stderr
+                with_b_log = with_b_proc.stdout + "\n" + with_b_proc.stderr
+                eva_c_text = eva_c.read_text(encoding="utf-8")
+                builtins_findings = parse_eva_builtins_comparison(
+                    header=header,
+                    no_builtins_rc=no_b_proc.returncode,
+                    no_builtins_output=no_b_log,
+                    with_builtins_rc=with_b_proc.returncode,
+                    with_builtins_output=with_b_log,
+                    eva_c_text=eva_c_text,
+                    eva_cases=eva_cases,
+                    machdep=machdep,
+                )
+                res.findings.extend(builtins_findings)
+                finding_kinds = {f.kind for f in builtins_findings}
+                if "eva_builtin_crash" in finding_kinds:
+                    res.builtins_status = "crash"
+                elif "eva_builtin_error" in finding_kinds:
+                    res.builtins_status = "error"
+                elif no_b_proc.returncode != 0:
+                    res.builtins_status = "baseline_error"
+                elif builtins_findings:
+                    res.builtins_status = "regression"
+                else:
+                    res.builtins_status = "ok"
+                if (builtins_findings or no_b_proc.returncode != 0) and save_harnesses_dir is not None:
+                    _write_text_lf(save_harnesses_dir / f"builtins_{safe_h}.c", eva_c_text)
+                    _write_text_lf(save_harnesses_dir / f"builtins_no_{safe_h}.log", no_b_log)
+                    _write_text_lf(save_harnesses_dir / f"builtins_with_{safe_h}.log", with_b_log)
 
     res.wall_s = time.monotonic() - t0
     return res
@@ -677,15 +1029,30 @@ def finalize_report(
     wp_timeout_s: int,
     wall_s: float,
     allowlist: set[str],
+    machdeps: list[str] | None = None,
 ) -> LibcAuditReport:
+    resolved_machdeps: list[str] = []
+    if machdeps:
+        resolved_machdeps = list(machdeps)
+    else:
+        seen_md: set[str] = set()
+        for hr in header_results:
+            if hr.machdep not in seen_md:
+                seen_md.add(hr.machdep)
+                resolved_machdeps.append(hr.machdep)
+        if not resolved_machdeps:
+            resolved_machdeps = [DEFAULT_MACHDEP]
+
     report = LibcAuditReport(
         frama_c_version=frama_c_version,
         checks=checks,
+        machdeps=resolved_machdeps,
         wp_provers=wp_provers,
         wp_timeout_s=wp_timeout_s,
         wall_s=wall_s,
     )
-    for hr in sorted(header_results, key=lambda r: r.header):
+    matched_entries: set[str] = set()
+    for hr in sorted(header_results, key=lambda r: (r.machdep, r.header)):
         report.headers.append(hr)
         report.headers_scanned += 1
         if hr.status == "ok":
@@ -700,7 +1067,9 @@ def finalize_report(
         report.eva_cases_total += hr.eva_cases
 
         for f in hr.findings:
-            al = is_allowlisted(f, allowlist)
+            hits = matched_allowlist_entries(f, allowlist)
+            matched_entries.update(hits)
+            al = bool(hits)
             ff = LibcFinding(
                 kind=f.kind,
                 severity=f.severity,
@@ -711,6 +1080,7 @@ def finalize_report(
                 behavior=f.behavior,
                 prover=f.prover,
                 allowlisted=al,
+                machdep=f.machdep,
             )
             report.findings.append(ff)
             if ff.severity == "error":
@@ -721,40 +1091,76 @@ def finalize_report(
             else:
                 report.advisory_findings += 1
 
-    report.findings.sort(key=lambda f: (0 if f.severity == "error" else 1, f.allowlisted, f.kind, f.header, f.symbol))
+    report.stale_allowlist = sorted(allowlist - matched_entries)
+    report.findings.sort(
+        key=lambda f: (0 if f.severity == "error" else 1, f.allowlisted, f.kind, f.machdep, f.header, f.symbol)
+    )
     return report
 
 
-def render_summary_markdown(report: LibcAuditReport) -> str:
-    verdict = "PASS" if (report.unexpected_errors == 0 and report.headers_error == 0) else "FAIL"
+def render_summary_markdown(report: LibcAuditReport, *, fail_on_stale_allowlist: bool = False) -> str:
+    stale_failed = fail_on_stale_allowlist and bool(report.stale_allowlist)
+    verdict = "PASS" if (report.unexpected_errors == 0 and report.headers_error == 0 and not stale_failed) else "FAIL"
+    multi_machdep = len(report.machdeps) > 1 or any(h.machdep != DEFAULT_MACHDEP for h in report.headers)
     lines = [
         f"# Frama-C `share/libc` Vacuity & Contract-Consistency Report ({verdict})",
         "",
+        f"- **Tool:** `{report.tool}`",
         f"- **Frama-C:** `{report.frama_c_version}`",
+        f"- **Machdeps:** `{','.join(report.machdeps)}`",
         f"- **Checks / WP provers:** `{','.join(report.checks)}` / `{report.wp_provers}` (`{report.wp_timeout_s}s` timeout)",
         f"- **Wall time:** `{report.wall_s:.2f}s`",
         f"- **Coverage:** `{report.headers_ok}/{report.headers_scanned}` headers audited (`{report.headers_skipped}` skipped), "
         f"`{report.functions_specified}/{report.functions_total}` functions specified, "
         f"`{report.wp_wrappers_total}` WP vacuity wrappers, `{report.eva_cases_total}` Eva call cases",
         f"- **Findings:** `{report.unexpected_errors}` unexpected soundness/consistency errors, "
-        f"`{report.allowlisted_errors}` allowlisted errors, `{report.advisory_findings}` advisory findings",
+        f"`{report.allowlisted_errors}` allowlisted errors, `{report.advisory_findings}` advisory findings, "
+        f"`{len(report.stale_allowlist)}` stale allowlist entries",
         "",
     ]
 
     err_findings = [f for f in report.findings if f.severity == "error"]
     if err_findings:
+        show_md_col = multi_machdep or any(f.machdep != DEFAULT_MACHDEP for f in err_findings)
+        lines.append("## High-Confidence Soundness & Consistency Findings")
+        lines.append("")
+        if show_md_col:
+            lines.extend(
+                [
+                    "| Kind | Machdep | Header | Symbol | Behavior/Variant | Allowlisted | Detail |",
+                    "| :--- | :--- | :--- | :--- | :--- | :---: | :--- |",
+                ]
+            )
+            for f in err_findings:
+                al = "yes" if f.allowlisted else "no"
+                det = f.detail[:130].replace("|", "/")
+                lines.append(
+                    f"| `{f.kind}` | `{f.machdep}` | `{f.header}` | `{f.symbol}` | `{f.behavior}` | {al} | {det} |"
+                )
+        else:
+            lines.extend(
+                [
+                    "| Kind | Header | Symbol | Behavior/Variant | Allowlisted | Detail |",
+                    "| :--- | :--- | :--- | :--- | :---: | :--- |",
+                ]
+            )
+            for f in err_findings:
+                al = "yes" if f.allowlisted else "no"
+                det = f.detail[:130].replace("|", "/")
+                lines.append(f"| `{f.kind}` | `{f.header}` | `{f.symbol}` | `{f.behavior}` | {al} | {det} |")
+        lines.append("")
+
+    if report.stale_allowlist:
         lines.extend(
             [
-                "## High-Confidence Soundness & Consistency Findings",
+                "## Stale Allowlist Entries",
                 "",
-                "| Kind | Header | Symbol | Behavior/Variant | Allowlisted | Detail |",
-                "| :--- | :--- | :--- | :--- | :---: | :--- |",
+                "The following allowlist entries had 0 hits in this run (prune if fixed upstream):",
+                "",
             ]
         )
-        for f in err_findings:
-            al = "yes" if f.allowlisted else "no"
-            det = f.detail[:130].replace("|", "/")
-            lines.append(f"| `{f.kind}` | `{f.header}` | `{f.symbol}` | `{f.behavior}` | {al} | {det} |")
+        for entry in report.stale_allowlist:
+            lines.append(f"- `{entry}`")
         lines.append("")
 
     adv_by_kind: dict[str, list[LibcFinding]] = {}
@@ -775,27 +1181,48 @@ def render_summary_markdown(report: LibcAuditReport) -> str:
             lines.append(f"| `{kind}` | {len(items)} | {samples} |")
         lines.append("")
 
-    parse_issues = [h for h in report.headers if h.wp_status == "parse_error" or h.eva_status == "parse_error"]
+    parse_issues = [
+        h
+        for h in report.headers
+        if h.wp_status == "parse_error"
+        or h.eva_status == "parse_error"
+        or h.builtins_status in {"baseline_error", "crash", "timeout"}
+    ]
     if parse_issues:
-        lines.extend(
-            [
-                "## Harness Parse Diagnostics",
-                "",
-                "| Header | WP Status | Eva Status |",
-                "| :--- | :--- | :--- |",
-            ]
-        )
-        for h in parse_issues:
-            lines.append(f"| `{h.header}` | `{h.wp_status}` | `{h.eva_status}` |")
+        lines.append("## Harness Parse Diagnostics")
+        lines.append("")
+        if multi_machdep:
+            lines.extend(
+                [
+                    "| Machdep | Header | WP Status | Eva Status | Builtins Status |",
+                    "| :--- | :--- | :--- | :--- | :--- |",
+                ]
+            )
+            for h in parse_issues:
+                lines.append(
+                    f"| `{h.machdep}` | `{h.header}` | `{h.wp_status}` | `{h.eva_status}` | `{h.builtins_status}` |"
+                )
+        else:
+            lines.extend(
+                [
+                    "| Header | WP Status | Eva Status | Builtins Status |",
+                    "| :--- | :--- | :--- | :--- |",
+                ]
+            )
+            for h in parse_issues:
+                lines.append(f"| `{h.header}` | `{h.wp_status}` | `{h.eva_status}` | `{h.builtins_status}` |")
         lines.append("")
 
     return "\n".join(lines) + "\n"
 
 
-def write_report_artifacts(report: LibcAuditReport, out_dir: Path) -> None:
+def write_report_artifacts(report: LibcAuditReport, out_dir: Path, *, fail_on_stale_allowlist: bool = False) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_text_lf(out_dir / "report.json", json.dumps(report.to_dict(), indent=2) + "\n")
-    _write_text_lf(out_dir / "summary.md", render_summary_markdown(report))
+    _write_text_lf(
+        out_dir / "summary.md",
+        render_summary_markdown(report, fail_on_stale_allowlist=fail_on_stale_allowlist),
+    )
     if report.findings:
         _write_text_lf(
             out_dir / "findings.jsonl",
@@ -809,8 +1236,9 @@ def run_local(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     harnesses_dir = out_dir / "harnesses" if args.save_harnesses else None
 
-    checks = [c.strip() for c in args.checks.split(",") if c.strip()]
+    checks = parse_checks(args.checks)
     check_set = set(checks)
+    machdeps = parse_machdeps(args.machdeps)
     allowlist = load_allowlist(Path(args.allowlist).resolve() if args.allowlist else None)
     fc_version = _frama_c_version_local()
 
@@ -819,12 +1247,14 @@ def run_local(args: argparse.Namespace) -> int:
     else:
         headers = [h.strip() for h in args.headers.split(",") if h.strip()]
 
+    plan = build_audit_plan(headers, machdeps)
+
     header_results: list[HeaderResult] = []
     with tempfile.TemporaryDirectory(prefix="fc_libc_probe_") as tmp_s:
         cmxs = compile_libc_probe_local(Path(args.probe_ml).resolve(), Path(tmp_s))
         workers = max(1, int(args.workers))
-        if workers == 1 or len(headers) <= 1:
-            for hdr in headers:
+        if workers == 1 or len(plan) <= 1:
+            for machdep, hdr in plan:
                 header_results.append(
                     audit_single_header(
                         header=hdr,
@@ -833,6 +1263,7 @@ def run_local(args: argparse.Namespace) -> int:
                         wp_provers=args.wp_provers,
                         wp_timeout_s=args.wp_timeout,
                         save_harnesses_dir=harnesses_dir,
+                        machdep=machdep,
                     )
                 )
         else:
@@ -846,29 +1277,34 @@ def run_local(args: argparse.Namespace) -> int:
                         wp_provers=args.wp_provers,
                         wp_timeout_s=args.wp_timeout,
                         save_harnesses_dir=harnesses_dir,
+                        machdep=machdep,
                     )
-                    for hdr in headers
+                    for machdep, hdr in plan
                 ]
                 for fut in as_completed(futs):
                     header_results.append(fut.result())
 
+    fail_on_stale = bool(args.fail_on_stale_allowlist)
     report = finalize_report(
         header_results,
         frama_c_version=fc_version,
         checks=checks,
+        machdeps=machdeps,
         wp_provers=args.wp_provers,
         wp_timeout_s=args.wp_timeout,
         wall_s=time.monotonic() - t0,
         allowlist=allowlist,
     )
-    write_report_artifacts(report, out_dir)
-    print(render_summary_markdown(report))
+    write_report_artifacts(report, out_dir, fail_on_stale_allowlist=fail_on_stale)
+    print(render_summary_markdown(report, fail_on_stale_allowlist=fail_on_stale))
 
     if report.headers_error > 0:
         return 2
     if report.unexpected_errors > 0:
         return 1
     if args.strict_advisory and report.advisory_findings > 0:
+        return 1
+    if fail_on_stale and report.stale_allowlist:
         return 1
     return 0
 
@@ -904,6 +1340,8 @@ def build_docker_command(args: argparse.Namespace) -> list[str]:
         args.headers,
         "--checks",
         args.checks,
+        "--machdeps",
+        args.machdeps,
         "--wp-provers",
         args.wp_provers,
         "--wp-timeout",
@@ -915,6 +1353,8 @@ def build_docker_command(args: argparse.Namespace) -> list[str]:
         inner_args.append("--save-harnesses")
     if args.strict_advisory:
         inner_args.append("--strict-advisory")
+    if args.fail_on_stale_allowlist:
+        inner_args.append("--fail-on-stale-allowlist")
     if args.allowlist:
         allow_path = Path(args.allowlist).resolve()
         cmd.extend(["-v", f"{allow_path.as_posix()}:/libc_allowlist.json:ro"])
@@ -933,22 +1373,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--probe-ml", default=str(LIBC_PROBE_SRC), help="Path to libc_probe.ml")
     p.add_argument("--out", required=True, help="Output directory for report.json, summary.md, findings.jsonl")
     p.add_argument("--headers", default="all", help="Comma-separated header list (e.g. stdio.h,signal.h) or 'all'")
-    p.add_argument("--checks", default="static,wp,eva", help="Comma-separated checks: static,wp,eva")
+    p.add_argument("--checks", default="static,wp,eva", help="Comma-separated checks: static,wp,eva,builtins")
+    p.add_argument(
+        "--machdeps",
+        default=DEFAULT_MACHDEP,
+        help="Comma-separated Frama-C machdeps (e.g. gcc_x86_64,gcc_x86_32,ppc_32)",
+    )
     p.add_argument("--wp-provers", default="qed,z3", help="WP prover list for vacuity checks")
     p.add_argument("--wp-timeout", type=int, default=1, help="Per-goal WP timeout in seconds")
     p.add_argument("--workers", type=int, default=4, help="Parallel header workers")
     p.add_argument("--allowlist", default=None, help="Optional JSON allowlist of known open upstream findings")
     p.add_argument(
+        "--fail-on-stale-allowlist",
+        action="store_true",
+        help="Exit 1 if any allowlist entry had 0 hits during this run",
+    )
+    p.add_argument(
         "--save-harnesses", action="store_true", help="Save generated WP/Eva C harnesses for findings/errors"
     )
     p.add_argument("--strict-advisory", action="store_true", help="Also exit 1 on advisory findings")
-    p.add_argument("--dry-run", action="store_true", help="Print container command without executing")
+    p.add_argument("--dry-run", action="store_true", help="Print planned command without executing")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    try:
+        checks = parse_checks(args.checks)
+        machdeps = parse_machdeps(args.machdeps)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     mode: RunMode = args.mode
     if mode == "auto":
@@ -963,7 +1419,10 @@ def main(argv: list[str] | None = None) -> int:
         return proc.returncode
 
     if args.dry_run:
-        print(f"[dry-run local] out={args.out} headers={args.headers} checks={args.checks}")
+        print(
+            f"[dry-run local] out={args.out} headers={args.headers} checks={','.join(checks)} "
+            f"machdeps={','.join(machdeps)} fail_on_stale_allowlist={args.fail_on_stale_allowlist}"
+        )
         return 0
     return run_local(args)
 

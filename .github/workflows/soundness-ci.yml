@@ -1,20 +1,24 @@
-name: Soundness CI (Prototype 1)
+name: Soundness CI (Prototypes 1-4)
 
 on:
   push:
     branches:
       - main
     paths:
+      - ".dockerignore"
       - ".github/workflows/soundness-ci.yml"
       - "Dockerfile"
+      - "docs/upstream/frama-c/repro/**"
       - "opam/**"
       - "prototypes/soundness-ci/**"
   pull_request:
     branches:
       - main
     paths:
+      - ".dockerignore"
       - ".github/workflows/soundness-ci.yml"
       - "Dockerfile"
+      - "docs/upstream/frama-c/repro/**"
       - "opam/**"
       - "prototypes/soundness-ci/**"
   schedule:
@@ -31,12 +35,12 @@ on:
           - full
           - fuzz
       budget_seconds:
-        description: "Per-shard fuzzing budget in seconds (max safe ~19200 = 5h20m under GitHub's 6h job limit)"
+        description: "Per-shard fuzzing budget in seconds (clamped to max 18000 = 5h under GitHub's 6h job limit)"
         required: false
-        default: "19200"
+        default: "18000"
         type: string
       shards:
-        description: "Parallel independent fuzzing shards (each uses 4 workers and a fresh seed)"
+        description: "Parallel independent fuzzing shards (each uses runner nproc workers and a fresh seed)"
         required: false
         default: "4"
         type: choice
@@ -60,6 +64,31 @@ on:
         required: false
         default: true
         type: boolean
+      domains:
+        description: "Comma-separated transfer-function SMT domains or 'all'"
+        required: false
+        default: "all"
+        type: string
+      generators:
+        description: "Comma-separated diff-fuzz generators (gen_a..gen_f) or 'all'"
+        required: false
+        default: "all"
+        type: string
+      eva_configs:
+        description: "Eva configuration preset (pr-matrix, full-matrix) or comma-separated configs"
+        required: false
+        default: "pr-matrix"
+        type: string
+      run_repro_gate:
+        description: "Run upstream reproducer and patch-queue regression gate"
+        required: false
+        default: true
+        type: boolean
+      run_api_probe:
+        description: "Run fast OCaml kernel and Eva domain API property probe"
+        required: false
+        default: true
+        type: boolean
 
 # Default to zero permissions at the workflow level; each job grants only what it requires.
 permissions: {}
@@ -75,7 +104,7 @@ env:
 
 jobs:
   unit-tests:
-    name: Prototype 1 Unit Tests & Lint
+    name: Soundness CI Unit Tests & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -96,13 +125,33 @@ jobs:
       - name: Install dev tools
         run: python -m pip install --upgrade "pytest>=8.0,<10.0" "pytest-xdist" "ruff" "mypy"
 
-      - name: Lint, format check, and typecheck Prototype 1
+      - name: Lint, format check, and typecheck Soundness CI prototypes
         run: |
           python -m ruff check prototypes/soundness-ci/src prototypes/soundness-ci/tests
           python -m ruff format --check prototypes/soundness-ci/src prototypes/soundness-ci/tests
           python -m mypy prototypes/soundness-ci/src prototypes/soundness-ci/tests
 
-      - name: Run Prototype 1 unit tests
+      - name: Check generated text guardrails on prototypes/soundness-ci
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t proto_files < <(find prototypes/soundness-ci -type f \( -name '*.py' -o -name '*.md' -o -name '*.sh' -o -name '*.c' -o -name '*.h' \) | sort)
+          if [[ "${#proto_files[@]}" -gt 0 ]]; then
+            python tools/check_generated_text.py "${proto_files[@]}"
+          fi
+
+      - name: Validate JSON allowlists
+        run: |
+          python -c 'import glob, json, pathlib
+          files = sorted(glob.glob("prototypes/soundness-ci/*allowlist*.json"))
+          assert files, "No allowlist JSON files found"
+          for f in files:
+              data = json.loads(pathlib.Path(f).read_text(encoding="utf-8"))
+              assert isinstance(data, dict), f"{f}: expected top-level JSON object"
+              print(f"OK: {f}")
+          '
+
+      - name: Run Soundness CI unit tests
         run: python -m pytest prototypes/soundness-ci/tests -n auto
 
       - name: Compute parallel shard plan
@@ -114,10 +163,222 @@ jobs:
         run: |
           python -c 'import json, os; ev = os.environ.get("EVENT_NAME", ""); n = max(1, min(8, int(os.environ.get("INPUT_SHARDS") or "4"))) if ev == "workflow_dispatch" else (4 if ev == "schedule" else 1); print("shard_matrix=" + json.dumps(list(range(1, n + 1))))' >> "${GITHUB_OUTPUT}"
 
+  prepare-image:
+    name: Prepare Analysis Container Image Cache
+    needs:
+      - unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Build framac-analysis once and warm GHA cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          target: framac-analysis
+          load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  reproducer-regression:
+    name: Prototype 4 Upstream Reproducer Regression Gate
+    needs:
+      - unit-tests
+      - prepare-image
+    if: github.event_name != 'workflow_dispatch' || inputs.run_repro_gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Load cached analysis image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          target: framac-analysis
+          load: true
+          tags: framac-analysis:latest
+          cache-from: type=gha
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run upstream reproducer regression gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          OUT_DIR: ${{ runner.temp }}/soundness-ci-repro-gate
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "${OUT_DIR}"
+          WORKERS="$(nproc)"
+          if [[ "${EVENT_NAME}" == "schedule" || "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            SCOPE="all"
+          else
+            SCOPE="applied"
+          fi
+          ARGS=(
+            --mode container
+            --image framac-analysis:latest
+            --scope "${SCOPE}"
+            --workers "${WORKERS}"
+            --out "${OUT_DIR}"
+          )
+          set +e
+          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.repro_gate "${ARGS[@]}"
+          rc=$?
+          set -e
+          if [[ -f "${OUT_DIR}/summary.md" ]]; then
+            cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${rc}"
+
+      - name: Upload reproducer regression artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundness-repro-gate
+          path: ${{ runner.temp }}/soundness-ci-repro-gate
+          if-no-files-found: warn
+          retention-days: 14
+
+  domain-api-probe:
+    name: Prototype 1b OCaml Kernel & Eva Domain API Probe
+    needs:
+      - unit-tests
+      - prepare-image
+    if: github.event_name != 'workflow_dispatch' || inputs.run_api_probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Load cached analysis image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          target: framac-analysis
+          load: true
+          tags: framac-analysis:latest
+          cache-from: type=gha
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run OCaml domain API property probe
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_SEED: ${{ inputs.seed }}
+          USE_ALLOWLIST: ${{ github.event_name != 'workflow_dispatch' || inputs.use_allowlist }}
+          OUT_DIR: ${{ runner.temp }}/soundness-ci-api-probe
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "${OUT_DIR}"
+          if [[ "${EVENT_NAME}" == "schedule" ]]; then
+            PROFILE="full"
+            SEED="auto"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            PROFILE="${INPUT_PROFILE:-quick}"
+            SEED="${INPUT_SEED:-42}"
+          else
+            PROFILE="quick"
+            SEED="42"
+          fi
+          ARGS=(
+            --mode container
+            --image framac-analysis:latest
+            --profile "${PROFILE}"
+            --groups all
+            --seed "${SEED}"
+            --out "${OUT_DIR}"
+          )
+          if [[ "${USE_ALLOWLIST}" == "true" ]]; then
+            ARGS+=(--allowlist prototypes/soundness-ci/api_probe_allowlist.json)
+            if [[ "${EVENT_NAME}" != "schedule" && "${EVENT_NAME}" != "workflow_dispatch" ]]; then
+              ARGS+=(--fail-on-stale-allowlist)
+            fi
+          fi
+          set +e
+          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.api_probe "${ARGS[@]}"
+          rc=$?
+          set -e
+          if [[ -f "${OUT_DIR}/summary.md" ]]; then
+            cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${rc}"
+
+      - name: Upload domain API probe artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundness-api-probe
+          path: ${{ runner.temp }}/soundness-ci-api-probe
+          if-no-files-found: warn
+          retention-days: 14
+
   transfer-function-smt:
     name: Kernel Transfer-Function SMT Gate (shard ${{ matrix.shard }})
     needs:
       - unit-tests
+      - prepare-image
     runs-on: ubuntu-latest
     timeout-minutes: 355
     permissions:
@@ -143,7 +404,7 @@ jobs:
         with:
           driver: docker-container
 
-      - name: Build analysis image
+      - name: Load cached analysis image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -151,7 +412,7 @@ jobs:
           target: framac-analysis
           load: true
           tags: framac-analysis:latest
-          cache-from: type=gha,scope=framac-analysis
+          cache-from: type=gha
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -166,39 +427,43 @@ jobs:
           INPUT_BUDGET: ${{ inputs.budget_seconds }}
           INPUT_SEED: ${{ inputs.seed }}
           INPUT_FUZZ_ONLY: ${{ inputs.fuzz_only }}
+          INPUT_DOMAINS: ${{ inputs.domains }}
           USE_ALLOWLIST: ${{ github.event_name != 'workflow_dispatch' || inputs.use_allowlist }}
+          OUT_DIR: ${{ runner.temp }}/soundness-ci-smt-shard-${{ matrix.shard }}
         shell: bash
         run: |
           set -uo pipefail
-          OUT_DIR="${RUNNER_TEMP}/soundness-ci-shard-${SHARD_ID}"
           mkdir -p "${OUT_DIR}"
 
           WORKERS="$(nproc)"
           PROFILE="${INPUT_PROFILE:-quick}"
           FUZZ_ONLY="${INPUT_FUZZ_ONLY:-false}"
+          DOMAINS="${INPUT_DOMAINS:-all}"
 
           if [[ "${EVENT_NAME}" == "schedule" ]]; then
-            BUDGET="18000"
+            RAW_BUDGET="18000"
             SEED="auto"
             if [[ "${SHARD_ID}" != "1" ]]; then
               FUZZ_ONLY="true"
             fi
           elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            BUDGET="${INPUT_BUDGET:-19200}"
+            RAW_BUDGET="${INPUT_BUDGET:-18000}"
             SEED="${INPUT_SEED:-auto}"
             # Shard 1 keeps the baseline grid unless fuzz_only=true; extra shards jump straight into fuzzing.
             if [[ "${SHARD_ID}" != "1" ]]; then
               FUZZ_ONLY="true"
             fi
           else
-            BUDGET="0"
+            RAW_BUDGET="0"
             SEED="42"
           fi
+          BUDGET="$(RAW_BUDGET="${RAW_BUDGET}" python -c 'import os; v = int(float(os.environ.get("RAW_BUDGET") or "0")); print(max(0, min(18000, v)))')"
 
           ARGS=(
             --mode container
             --image framac-analysis:latest
             --profile "${PROFILE}"
+            --domains "${DOMAINS}"
             --budget-seconds "${BUDGET}"
             --workers "${WORKERS}"
             --timeout-ms 2000
@@ -212,6 +477,9 @@ jobs:
           fi
           if [[ "${USE_ALLOWLIST}" == "true" ]]; then
             ARGS+=(--allowlist prototypes/soundness-ci/allowlist.json)
+            if [[ "${EVENT_NAME}" != "schedule" && "${EVENT_NAME}" != "workflow_dispatch" && "${FUZZ_ONLY}" != "true" ]]; then
+              ARGS+=(--fail-on-stale-allowlist)
+            fi
           fi
 
           set +e
@@ -220,19 +488,29 @@ jobs:
           set -e
           if [[ -f "${OUT_DIR}/summary.md" ]]; then
             {
-              echo "### Shard ${SHARD_ID} (workers=${WORKERS}, budget=${BUDGET}s, fuzz_only=${FUZZ_ONLY})"
+              echo "### Shard ${SHARD_ID} (workers=${WORKERS}, budget=${BUDGET}s, domains=${DOMAINS}, fuzz_only=${FUZZ_ONLY})"
               echo ""
               cat "${OUT_DIR}/summary.md"
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
           exit "${rc}"
 
+      - name: Upload transfer-function SMT artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundness-smt-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/soundness-ci-smt-shard-${{ matrix.shard }}
+          if-no-files-found: warn
+          retention-days: 14
+
   share-libc-audit:
     name: Prototype 2 share/libc Vacuity & Consistency Audit
     needs:
       - unit-tests
+      - prepare-image
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -252,7 +530,7 @@ jobs:
         with:
           driver: docker-container
 
-      - name: Build analysis image
+      - name: Load cached analysis image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -260,7 +538,7 @@ jobs:
           target: framac-analysis
           load: true
           tags: framac-analysis:latest
-          cache-from: type=gha,scope=framac-analysis
+          cache-from: type=gha
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -269,25 +547,39 @@ jobs:
 
       - name: Run share/libc vacuity and consistency audit
         env:
+          EVENT_NAME: ${{ github.event_name }}
           USE_ALLOWLIST: ${{ github.event_name != 'workflow_dispatch' || inputs.use_allowlist }}
+          OUT_DIR: ${{ runner.temp }}/soundness-ci-libc
         shell: bash
         run: |
           set -uo pipefail
-          OUT_DIR="${RUNNER_TEMP}/soundness-ci-libc"
           mkdir -p "${OUT_DIR}"
           WORKERS="$(nproc)"
+          if [[ "${EVENT_NAME}" == "schedule" ]]; then
+            WP_PROVERS="qed,z3,alt-ergo"
+            WP_TIMEOUT="3"
+            MACHDEPS="gcc_x86_64,gcc_x86_32,ppc_32"
+          else
+            WP_PROVERS="qed,z3"
+            WP_TIMEOUT="1"
+            MACHDEPS="gcc_x86_64"
+          fi
           ARGS=(
             --mode container
             --image framac-analysis:latest
             --headers all
-            --checks static,wp,eva
-            --wp-provers qed,z3
-            --wp-timeout 1
+            --checks static,wp,eva,builtins
+            --wp-provers "${WP_PROVERS}"
+            --wp-timeout "${WP_TIMEOUT}"
+            --machdeps "${MACHDEPS}"
             --workers "${WORKERS}"
             --out "${OUT_DIR}"
           )
           if [[ "${USE_ALLOWLIST}" == "true" ]]; then
             ARGS+=(--allowlist prototypes/soundness-ci/libc_allowlist.json)
+            if [[ "${EVENT_NAME}" != "schedule" && "${EVENT_NAME}" != "workflow_dispatch" ]]; then
+              ARGS+=(--fail-on-stale-allowlist)
+            fi
           fi
           set +e
           PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.libc_audit "${ARGS[@]}"
@@ -297,3 +589,211 @@ jobs:
             cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
           fi
           exit "${rc}"
+
+      - name: Upload share/libc audit artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundness-libc-audit
+          path: ${{ runner.temp }}/soundness-ci-libc
+          if-no-files-found: warn
+          retention-days: 14
+
+  diff-fuzz:
+    name: Prototype 3 Cross-Oracle Differential Fuzzer (shard ${{ matrix.shard }})
+    needs:
+      - unit-tests
+      - prepare-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.unit-tests.outputs.shard_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Load cached analysis image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          target: framac-analysis
+          load: true
+          tags: framac-analysis:latest
+          cache-from: type=gha
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run cross-oracle differential fuzzer
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SHARD_ID: ${{ matrix.shard }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_BUDGET: ${{ inputs.budget_seconds }}
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_FUZZ_ONLY: ${{ inputs.fuzz_only }}
+          INPUT_GENERATORS: ${{ inputs.generators }}
+          INPUT_EVA_CONFIGS: ${{ inputs.eva_configs }}
+          USE_ALLOWLIST: ${{ github.event_name != 'workflow_dispatch' || inputs.use_allowlist }}
+          OUT_DIR: ${{ runner.temp }}/soundness-ci-diff-shard-${{ matrix.shard }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "${OUT_DIR}"
+
+          WORKERS="$(nproc)"
+          PROFILE="${INPUT_PROFILE:-quick}"
+          FUZZ_ONLY="${INPUT_FUZZ_ONLY:-false}"
+          GENERATORS="${INPUT_GENERATORS:-all}"
+
+          if [[ "${EVENT_NAME}" == "schedule" ]]; then
+            RAW_BUDGET="18000"
+            SEED="auto"
+            EVA_CONFIGS="full-matrix"
+            if [[ "${SHARD_ID}" != "1" ]]; then
+              FUZZ_ONLY="true"
+            fi
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            RAW_BUDGET="${INPUT_BUDGET:-18000}"
+            SEED="${INPUT_SEED:-auto}"
+            EVA_CONFIGS="${INPUT_EVA_CONFIGS:-pr-matrix}"
+            if [[ "${SHARD_ID}" != "1" ]]; then
+              FUZZ_ONLY="true"
+            fi
+          else
+            RAW_BUDGET="0"
+            SEED="42"
+            EVA_CONFIGS="pr-matrix"
+          fi
+          BUDGET="$(RAW_BUDGET="${RAW_BUDGET}" python -c 'import os; v = int(float(os.environ.get("RAW_BUDGET") or "0")); print(max(0, min(18000, v)))')"
+
+          ARGS=(
+            --mode container
+            --image framac-analysis:latest
+            --profile "${PROFILE}"
+            --generators "${GENERATORS}"
+            --eva-configs "${EVA_CONFIGS}"
+            --native-asan
+            --budget-seconds "${BUDGET}"
+            --workers "${WORKERS}"
+            --wp-timeout 1
+            --out "${OUT_DIR}"
+          )
+          if [[ -n "${SEED}" ]]; then
+            ARGS+=(--seed "${SEED}")
+          fi
+          if [[ "${FUZZ_ONLY}" == "true" ]]; then
+            ARGS+=(--fuzz-only)
+          fi
+          if [[ "${BUDGET}" != "0" ]]; then
+            ARGS+=(--minimize --max-minimize 10)
+          fi
+          if [[ "${USE_ALLOWLIST}" == "true" ]]; then
+            ARGS+=(--allowlist prototypes/soundness-ci/diff_allowlist.json)
+            if [[ "${EVENT_NAME}" != "schedule" && "${EVENT_NAME}" != "workflow_dispatch" && "${FUZZ_ONLY}" != "true" ]]; then
+              ARGS+=(--fail-on-stale-allowlist)
+            fi
+          fi
+
+          set +e
+          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.diff_fuzz "${ARGS[@]}"
+          rc=$?
+          set -e
+          if [[ -f "${OUT_DIR}/summary.md" ]]; then
+            {
+              echo "### Diff-Fuzz Shard ${SHARD_ID} (workers=${WORKERS}, budget=${BUDGET}s, generators=${GENERATORS}, eva_configs=${EVA_CONFIGS}, fuzz_only=${FUZZ_ONLY})"
+              echo ""
+              cat "${OUT_DIR}/summary.md"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          exit "${rc}"
+
+      - name: Upload differential fuzzer artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundness-diff-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/soundness-ci-diff-shard-${{ matrix.shard }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  aggregate-report:
+    name: Aggregate Soundness CI Reports
+    needs:
+      - reproducer-regression
+      - domain-api-probe
+      - transfer-function-smt
+      - share-libc-audit
+      - diff-fuzz
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Prepare aggregate directories
+        shell: bash
+        run: |
+          mkdir -p "${{ runner.temp }}/soundness-artifacts" "${{ runner.temp }}/soundness-aggregate"
+
+      - name: Download Soundness CI job artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: soundness-*
+          path: ${{ runner.temp }}/soundness-artifacts
+          merge-multiple: false
+
+      - name: Aggregate reports and publish summary
+        env:
+          IN_DIR: ${{ runner.temp }}/soundness-artifacts
+          OUT_DIR: ${{ runner.temp }}/soundness-aggregate
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.aggregate \
+            --inputs "${IN_DIR}" \
+            --out "${OUT_DIR}" \
+            --title "Soundness CI Aggregate Report"
+          if [[ -f "${OUT_DIR}/summary.md" ]]; then
+            cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload aggregated report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundness-aggregate-report
+          path: ${{ runner.temp }}/soundness-aggregate
+          if-no-files-found: warn
+          retention-days: 30

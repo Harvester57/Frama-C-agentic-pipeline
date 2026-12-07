@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "frama_c_baseline": "34.0~beta (Selenium) + local opam patch queue",
+  "allowlisted": [
+    "print:print_runtime_mismatch:enum_typing",
+    "constfold:constfold_runtime_mismatch:enum_typing",
+    "eva:eva_dead_reached:enum_typing",
+    "eacsl:eacsl_false_abort:enum_typing",
+    "eacsl:eacsl_missed_violation:enum_typing",
+    "eacsl:eacsl_crash:hex_dec_float_literals",
+    "eacsl:eacsl_false_abort:guarded_at_old_deref",
+    "eacsl:eacsl_runtime_crash:float_special",
+    "eva:eva_dead_reached:logic_bitnot_bool_float_cast",
+    "eva:eva_unsound_valid:logic_bitnot_bool_float_cast",
+    "eva:eva_dead_reached:set_valid_block_length"
+  ],
+  "notes": {
+    "enum_typing": "Known open upstream bug (repro 63 / N1): Frama-C kernel types anonymous enum constants and enum expressions as unsigned int instead of int (C11 6.7.2.2p3), flipping signed comparisons (i < LIM) across -print, -constfold -print, -eva, and e-acsl.",
+    "eacsl:eacsl_crash:hex_dec_float_literals": "Discovered by Prototype 3: e-acsl-gcc crashes internally with E_ACSL__Rtl.Symbols.Unregistered(\"__e_acsl_assert_register__Float32\") when instrumenting _Float32 variables.",
+    "eacsl:eacsl_false_abort:guarded_at_old_deref": "Discovered by Prototype 3: E-ACSL hoists \\old(*p) unconditionally to function entry before evaluating the p != \\null ==> guard in ensures, causing a false E-ACSL RTE abort (\\valid_read(p)) on valid NULL calls.",
+    "eacsl:eacsl_runtime_crash:float_special": "Discovered by Prototype 3 fuzzing: E-ACSL promotes comparisons against real literals (d > 1.0e300) via __gmpq_set_d, triggering SIGFPE (rc=-8) inside GMP when d is +INFINITY.",
+    "eva:eva_dead_reached:logic_bitnot_bool_float_cast": "Known open upstream Eva LogicEval_core bugs: Eva evaluates ACSL ~x on unsigned integer terms with finite unsigned modular semantics instead of mathematical integers, and drops normalization on (_Bool) casts of narrow unsigned variables (e.g. uint8_t u = 4; (_Bool)u == 1).",
+    "eva:eva_unsound_valid:logic_bitnot_bool_float_cast": "Same upstream Eva LogicEval_core root cause: Eva unsoundly proves runtime-false (~x >= 0) Valid for unsigned uint32_t x = 5u (whereas ACSL mathematical ~x == -6 < 0, proved Valid by WP).",
+    "eva:eva_dead_reached:set_valid_block_length": "Known open upstream Eva LogicEval_core bug: Eva rejects \\valid(p + (1 .. 0)) on a const int* pointer as Invalid even though the range is empty (WP proves it Valid)."
+  }
+}

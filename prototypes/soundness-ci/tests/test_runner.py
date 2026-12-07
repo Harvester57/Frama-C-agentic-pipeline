@@ -319,6 +319,15 @@ def test_workflow_preserves_summary_on_nonzero_exit() -> None:
     text = wf.read_text(encoding="utf-8")
     assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.runner" in text
     assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.libc_audit" in text
+    assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.repro_gate" in text
+    assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.api_probe" in text
+    assert "set +e\n          PYTHONPATH=prototypes/soundness-ci/src python -m soundness_ci.diff_fuzz" in text
+    assert "scope=framac-analysis" not in text
+    assert "prepare-image:" in text
+    assert "aggregate-report:" in text
+    assert "actions/upload-artifact@" in text
+    assert "actions/download-artifact@" in text
+    assert "tools/check_generated_text.py" in text
 
 
 @pytest.mark.unit
@@ -460,8 +469,150 @@ def test_budgeted_fuzz_wave_loop_compiles_once_and_emits_replay(
     assert executed_waves[0][1] != executed_waves[1][1]
 
     rep = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+    assert rep["tool"] == "transfer_function_smt"
+    assert rep["stale_allowlist"] == []
     assert rep["waves_completed"] == 2
     assert rep["totals"]["unsound"] == 1
     summary = (out_dir / "summary.md").read_text(encoding="utf-8")
     assert "Replay Command for First New Fuzz Counterexample" in summary
     assert f"--seed {executed_waves[1][1]}" in summary
+
+
+@pytest.mark.unit
+def test_build_docker_command_forwards_fail_on_stale_allowlist(tmp_path: Path) -> None:
+    parser = runner.build_arg_parser()
+    args = parser.parse_args(
+        [
+            "--mode",
+            "container",
+            "--out",
+            str(tmp_path / "out"),
+            "--fail-on-stale-allowlist",
+        ]
+    )
+    cmd = runner.build_docker_command(args)
+    assert "--fail-on-stale-allowlist" in cmd[-1]
+
+
+@pytest.mark.unit
+def test_stale_allowlist_detection_and_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    jsonl = tmp_path / "probe.jsonl"
+    _sample_jsonl(jsonl)
+
+    def fake_verify(items, **_kwargs):
+        out: list[tuple[CheckResult, EncodedQuery]] = []
+        for rec, q in items:
+            if rec.op == "ival_backward_mult_int_left":
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="unsound",
+                    pretty=rec.pretty,
+                    elapsed_ms=1.0,
+                    logic=q.logic,
+                    witness="((x 1) (y 2))",
+                )
+            else:
+                res = CheckResult(
+                    record_id=rec.record_id,
+                    domain=rec.domain,
+                    op=rec.op,
+                    status="sound",
+                    pretty=rec.pretty,
+                    elapsed_ms=0.5,
+                    logic=q.logic,
+                )
+            out.append((res, q))
+        return out
+
+    monkeypatch.setattr(runner, "verify_queries", fake_verify)
+
+    allow = tmp_path / "allow.json"
+    allow.write_text(
+        json.dumps(
+            {
+                "allowlisted_ops": ["ival_backward_mult_int_left", "stale_op_fixed"],
+                "allowlisted_crash_ops": ["stale_crash_fixed"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Without --fail-on-stale-allowlist: exits 0, still records stale entries in report.json and summary.md.
+    out_warn = tmp_path / "stale_warn"
+    rc_warn = runner.main(
+        ["--mode", "local", "--input-jsonl", str(jsonl), "--allowlist", str(allow), "--out", str(out_warn)]
+    )
+    assert rc_warn == 0
+    rep_warn = json.loads((out_warn / "report.json").read_text(encoding="utf-8"))
+    assert rep_warn["tool"] == "transfer_function_smt"
+    assert rep_warn["stale_allowlist"] == ["stale_op_fixed", "crash:stale_crash_fixed"]
+    sum_warn = (out_warn / "summary.md").read_text(encoding="utf-8")
+    assert "PASS" in sum_warn
+    assert "stale_op_fixed" in sum_warn
+    assert "crash:stale_crash_fixed" in sum_warn
+
+    # With --fail-on-stale-allowlist on deterministic run: exits 1 and marks summary FAIL.
+    out_fail = tmp_path / "stale_fail"
+    rc_fail = runner.main(
+        [
+            "--mode",
+            "local",
+            "--input-jsonl",
+            str(jsonl),
+            "--allowlist",
+            str(allow),
+            "--fail-on-stale-allowlist",
+            "--out",
+            str(out_fail),
+        ]
+    )
+    assert rc_fail == 1
+    rep_fail = json.loads((out_fail / "report.json").read_text(encoding="utf-8"))
+    assert rep_fail["stale_allowlist"] == ["stale_op_fixed", "crash:stale_crash_fixed"]
+    assert "FAIL" in (out_fail / "summary.md").read_text(encoding="utf-8")
+
+    # When all allowlisted entries hit: exits 0 even with --fail-on-stale-allowlist.
+    tight_allow = tmp_path / "tight_allow.json"
+    tight_allow.write_text(
+        json.dumps({"allowlisted_ops": ["ival_backward_mult_int_left"], "allowlisted_crash_ops": []}),
+        encoding="utf-8",
+    )
+    out_clean = tmp_path / "stale_clean"
+    rc_clean = runner.main(
+        [
+            "--mode",
+            "local",
+            "--input-jsonl",
+            str(jsonl),
+            "--allowlist",
+            str(tight_allow),
+            "--fail-on-stale-allowlist",
+            "--out",
+            str(out_clean),
+        ]
+    )
+    assert rc_clean == 0
+    rep_clean = json.loads((out_clean / "report.json").read_text(encoding="utf-8"))
+    assert rep_clean["stale_allowlist"] == []
+
+    # On --fuzz-only runs, stale allowlist tracking is disabled so --fail-on-stale-allowlist does not fail.
+    out_fuzz = tmp_path / "stale_fuzz_only"
+    rc_fuzz = runner.main(
+        [
+            "--mode",
+            "local",
+            "--input-jsonl",
+            str(jsonl),
+            "--fuzz-only",
+            "--allowlist",
+            str(allow),
+            "--fail-on-stale-allowlist",
+            "--out",
+            str(out_fuzz),
+        ]
+    )
+    assert rc_fuzz == 0
+    rep_fuzz = json.loads((out_fuzz / "report.json").read_text(encoding="utf-8"))
+    assert rep_fuzz["stale_allowlist"] == []
