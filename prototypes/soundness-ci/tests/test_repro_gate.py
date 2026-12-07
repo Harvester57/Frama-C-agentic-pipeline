@@ -727,6 +727,21 @@ def test_summary_markdown_handles_unmatched_only_and_clean_pass(tmp_path: Path) 
 
 
 @pytest.mark.unit
+def test_resolve_roots_handles_shallow_container_mount_paths() -> None:
+    container_mod = Path("/soundness-ci/src/soundness_ci/repro_gate.py")
+    assert repro_gate._resolve_prototype_root(container_mod) == Path("/soundness-ci")
+    assert repro_gate._resolve_repo_root(container_mod) == Path("/soundness-ci")
+
+    shallow_mod = Path("/repro_gate.py")
+    assert repro_gate._resolve_prototype_root(shallow_mod) == Path("/")
+    assert repro_gate._resolve_repo_root(shallow_mod) == Path("/")
+
+    repo_mod = Path("/work/repo/prototypes/soundness-ci/src/soundness_ci/repro_gate.py")
+    assert repro_gate._resolve_prototype_root(repo_mod) == Path("/work/repo/prototypes/soundness-ci")
+    assert repro_gate._resolve_repo_root(repo_mod) == Path("/work/repo")
+
+
+@pytest.mark.unit
 def test_real_repo_manifest_and_repro_dir_discovery() -> None:
     manifest_path = repro_gate.REPO_ROOT / repro_gate.DEFAULT_MANIFEST
     repro_dir = repro_gate.REPO_ROOT / repro_gate.DEFAULT_REPRO_DIR

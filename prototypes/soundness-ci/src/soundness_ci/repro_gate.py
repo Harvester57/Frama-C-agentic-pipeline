@@ -50,8 +50,31 @@ CaseStatus = Literal[
     "error",
 ]
 
-PROTOTYPE_ROOT = Path(__file__).resolve().parents[2]
-REPO_ROOT = Path(__file__).resolve().parents[4]
+
+def _resolve_prototype_root(module_file: Path) -> Path:
+    """Resolve the ``prototypes/soundness-ci`` root from ``module_file`` safely."""
+    parents = module_file.parents
+    if len(parents) > 2:
+        return parents[2]
+    return parents[-1] if parents else module_file.parent
+
+
+def _resolve_repo_root(module_file: Path) -> Path:
+    """Resolve the repository root from ``module_file``, tolerating shallow container mounts.
+
+    Inside ``--mode container``, ``prototypes/soundness-ci`` is mounted at ``/soundness-ci``,
+    so ``Path('/soundness-ci/src/soundness_ci/repro_gate.py').parents`` has length 4 and
+    indexing ``parents[4]`` directly would raise ``IndexError`` on import.
+    """
+    parents = module_file.parents
+    if len(parents) > 4:
+        return parents[4]
+    return _resolve_prototype_root(module_file)
+
+
+_MODULE_FILE = Path(__file__).resolve()
+PROTOTYPE_ROOT = _resolve_prototype_root(_MODULE_FILE)
+REPO_ROOT = _resolve_repo_root(_MODULE_FILE)
 
 DEFAULT_MANIFEST = "opam/patches-manifest.json"
 DEFAULT_REPRO_DIR = "docs/upstream/frama-c/repro"
