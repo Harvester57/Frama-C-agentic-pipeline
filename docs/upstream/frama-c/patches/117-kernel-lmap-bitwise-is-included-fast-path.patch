@@ -1,0 +1,131 @@
+From 5550e922e916f80279079d234e3ce464b4bee758 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:52:24 +0000
+Subject: [PATCH] [kernel] Lmap_bitwise.is_included: no empty-map shortcut
+ unless default is bottom
+
+Lmap_bitwise.is_included_map always used Hptmap's
+decide_fast_inclusion, which answers that an empty map is included in
+any map. This only holds when V.default_is_bottom: otherwise the bases
+that are not bound stand for LOffset.default, which need not be
+included in the value bound in the other map. With a value whose
+default is top, is_included empty m was true for a map m bound to a
+smaller value, in contradiction with find and with decide_fst.
+
+- Use the shortcut only when V.default_is_bottom, as join_on_map
+  already does; otherwise only physically equal maps are decided fast.
+- Add regression test tests/misc/lmap_bitwise_is_included_default.i.
+---
+ .../services/abstract_interp/lmap_bitwise.ml  | 10 +++-
+ tests/misc/lmap_bitwise_is_included_default.i |  5 ++
+ .../misc/lmap_bitwise_is_included_default.ml  | 48 +++++++++++++++++++
+ ...p_bitwise_is_included_default.0.res.oracle |  8 ++++
+ 4 files changed, 69 insertions(+), 2 deletions(-)
+ create mode 100644 tests/misc/lmap_bitwise_is_included_default.i
+ create mode 100644 tests/misc/lmap_bitwise_is_included_default.ml
+ create mode 100644 tests/misc/oracle/lmap_bitwise_is_included_default.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/lmap_bitwise.ml b/src/kernel/services/abstract_interp/lmap_bitwise.ml
+index 9ec99253..d0fcca79 100644
+--- a/src/kernel/services/abstract_interp/lmap_bitwise.ml
++++ b/src/kernel/services/abstract_interp/lmap_bitwise.ml
+@@ -325,9 +325,15 @@ struct
+     let decide_fst b offs1 = LOffset.is_included offs1 (LOffset.default b) in
+     let decide_snd b offs2 = LOffset.is_included (LOffset.default b) offs2 in
+     let decide_both _ offs1 offs2 = LOffset.is_included offs1 offs2 in
++    (* An empty map is included in any other map only when the bases that are
++       not bound are bound to [bottom] by default. *)
++    let decide_fast =
++      if V.default_is_bottom
++      then LBase.decide_fast_inclusion
++      else fun m1 m2 -> if m1 == m2 then LBase.PTrue else LBase.PUnknown
++    in
+     LBase.binary_predicate (Hptmap_sig.PersistentCache name) LBase.UniversalPredicate
+-      ~decide_fast:LBase.decide_fast_inclusion
+-      ~decide_fst ~decide_snd ~decide_both
++      ~decide_fast ~decide_fst ~decide_snd ~decide_both
+ 
+   let is_included m1 m2 =
+     match m1, m2 with
+diff --git a/tests/misc/lmap_bitwise_is_included_default.i b/tests/misc/lmap_bitwise_is_included_default.i
+new file mode 100644
+index 00000000..cee9fdbd
+--- /dev/null
++++ b/tests/misc/lmap_bitwise_is_included_default.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Lmap_bitwise.is_included when unbound bases are not bound to bottom: the empty map is not included in every map.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/lmap_bitwise_is_included_default.ml b/tests/misc/lmap_bitwise_is_included_default.ml
+new file mode 100644
+index 00000000..40296c9b
+--- /dev/null
++++ b/tests/misc/lmap_bitwise_is_included_default.ml
+@@ -0,0 +1,48 @@
++(* Booleans ordered by implication. The default value is [true], the top of
++   the lattice: an unbound base means "every bit is true". *)
++module Bool_default_top = struct
++  include Datatype.Bool
++  let name = "is_included_fast_path_bool"
++  let datatype_name = name
++  let join = ( || )
++  let is_included a b = (not a) || b
++  let top = true
++  let default = true
++  let default_is_bottom = false
++end
++
++module M = Lmap_bitwise.Make_bitwise (Bool_default_top)
++
++let z = Z.of_int
++
++let g = Base.of_varinfo (Cil.makeGlobalVar "is_included_g" Cil_const.intType)
++let l = Base.of_varinfo (Cil.makeGlobalVar "is_included_l" Cil_const.intType)
++
++let whole b = Memory_zone.inject b (Int_Intervals.inject_bounds Z.zero (z 31))
++
++let find m b =
++  match M.find m (whole b) with
++  | `Bottom -> "bottom"
++  | `Value v -> string_of_bool v
++
++let check label m1 m2 expected =
++  let res = M.is_included m1 m2 in
++  Format.printf "%s: is_included = %b expected=%b (ok: %b)@."
++    label res expected (res = expected)
++
++let run () =
++  let g_false = M.add_binding ~exact:true M.empty (whole g) false in
++  let l_true = M.add_binding ~exact:true M.empty (whole l) true in
++  let g_true = M.add_binding ~exact:true M.empty (whole g) true in
++  Format.printf "find empty g = %s; find g_false g = %s@."
++    (find M.empty g) (find g_false g);
++  (* g reads true in the left map and false in the right one. *)
++  check "empty_in_g_false" M.empty g_false false;
++  check "l_true_in_g_false" l_true g_false false;
++  (* Unchanged cases. *)
++  check "g_false_in_empty" g_false M.empty true;
++  check "empty_in_g_true" M.empty g_true true;
++  check "empty_in_empty" M.empty M.empty true;
++  check "g_false_in_g_false" g_false g_false true
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/lmap_bitwise_is_included_default.0.res.oracle b/tests/misc/oracle/lmap_bitwise_is_included_default.0.res.oracle
+new file mode 100644
+index 00000000..cc823eab
+--- /dev/null
++++ b/tests/misc/oracle/lmap_bitwise_is_included_default.0.res.oracle
+@@ -0,0 +1,8 @@
++[kernel] Parsing lmap_bitwise_is_included_default.i (no preprocessing)
++find empty g = true; find g_false g = false
++empty_in_g_false: is_included = false expected=false (ok: true)
++l_true_in_g_false: is_included = false expected=false (ok: true)
++g_false_in_empty: is_included = true expected=true (ok: true)
++empty_in_g_true: is_included = true expected=true (ok: true)
++empty_in_empty: is_included = true expected=true (ok: true)
++g_false_in_g_false: is_included = true expected=true (ok: true)
+-- 
+2.47.3
+

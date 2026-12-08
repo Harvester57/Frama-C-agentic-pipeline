@@ -1,0 +1,541 @@
+From 337fc8f1d72608bc2d7fc52a13d0ff3eab733fb4 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 21:05:56 +0000
+Subject: [PATCH] [eva] builtins: round up offset bound in
+ Builtins_string.read_exact_char
+
+read_exact_char restricted offset with backward_comp_left Rle offset min, truncating periodic offsets strictly above max(from) and dropping valid strlen/strnlen/strchr/memchr results when a search starting near max(from) reaches the next matching offset above min.
+
+In addition, the length cap for non-singleton offsets used Rlt with max start_length modu, which excluded start_length itself when start_length >= modu.
+
+Round min up to the smallest congruent offset via Z.round_up_to_r (guarded by is_singleton_int so singleton 0 avoids modu = 0) and cap non-singleton lengths with Rle and max start_length (Z.pred modu).
+
+Add regression test plugins/eva/tests/builtins/string_periodic.c.
+---
+ .../eva/src/domains/cvalue/builtins_string.ml |  14 +-
+ .../oracle/string_periodic.0.res.oracle       | 125 ++++++++++++++
+ .../oracle/string_periodic.1.res.oracle       | 125 ++++++++++++++
+ .../oracle/string_periodic.2.res.oracle       | 153 ++++++++++++++++++
+ plugins/eva/tests/builtins/string_periodic.c  |  56 +++++++
+ 5 files changed, 469 insertions(+), 4 deletions(-)
+ create mode 100644 plugins/eva/tests/builtins/oracle/string_periodic.0.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle/string_periodic.1.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle/string_periodic.2.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/string_periodic.c
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins_string.ml b/plugins/eva/src/domains/cvalue/builtins_string.ml
+index efdeba89..202ddc98 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_string.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_string.ml
+@@ -64,15 +64,21 @@ let break ~offset ~from read =
+    the last offset in which the search may start. The maximal length is the
+    length for the first offset or the period of [offset]. *)
+ let read_exact_char ~offset ~from =
+-  let min = Z.max (the_max_int from) (pos_min_int offset) in
+-  let offset = backward_comp_left Rle offset min in
++  let offset =
++    if Ival.is_singleton_int offset then offset
++    else
++      let min = Z.max (the_max_int from) (pos_min_int offset) in
++      let _, _, rem, modu = Ival.min_max_r_mod offset in
++      let max = Z.round_up_to_r ~min ~r:rem ~modu in
++      backward_comp_left Rle offset max
++  in
+   let length = Ival.sub_int offset from in
+   if not (Ival.is_singleton_int offset)
+   then
+     let _, _, _, modu = Ival.min_max_r_mod offset in
+     let start_length = Z.sub (pos_min_int offset) (pos_min_int from) in
+-    let max_length = Z.max start_length modu in
+-    let length = backward_comp_left Rlt length max_length in
++    let max_length = Z.max start_length (Z.pred modu) in
++    let length = backward_comp_left Rle length max_length in
+     offset, length
+   else offset, length
+ 
+diff --git a/plugins/eva/tests/builtins/oracle/string_periodic.0.res.oracle b/plugins/eva/tests/builtins/oracle/string_periodic.0.res.oracle
+new file mode 100644
+index 00000000..7d32793a
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/string_periodic.0.res.oracle
+@@ -0,0 +1,125 @@
++[kernel] Parsing string_periodic.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  res_strlen_a ∈ {0}
++  res_strnlen_a ∈ {0}
++  res_strchr_a ∈ {0}
++  res_memchr_a ∈ {0}
++  res_strlen_b ∈ {0}
++  res_strnlen_b ∈ {0}
++  res_strlen_c ∈ {0}
++  v ∈ [--..--]
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:29.
++[eva] using specification for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:29: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:30: Call to builtin strlen
++[eva:progress] string_periodic.c:30: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:31: Call to builtin strnlen
++[eva:progress] string_periodic.c:31: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:32: Call to builtin strchr
++[eva:progress] string_periodic.c:32: 
++  function strchr: precondition 'valid_string_s' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:218: 
++  cannot evaluate ACSL term, unsupported logic var p
++[eva:progress] string_periodic.c:33: Call to builtin memchr
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'valid' got status valid.
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'initialization' got status valid.
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'danglingness' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:78: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:86: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:35.
++[eva:progress] string_periodic.c:35: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:36: Call to builtin strlen
++[eva:progress] string_periodic.c:36: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:37: Call to builtin strnlen
++[eva:progress] string_periodic.c:37: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:38: check got status valid.
++[eva:alarm] string_periodic.c:39: Warning: check got status unknown.
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:42.
++[eva:progress] string_periodic.c:42: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:43: Call to builtin strlen
++[eva:progress] string_periodic.c:43: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++  res_strlen_a ∈ {0; 1; 2; 3}
++  res_strnlen_a ∈ [0..10]
++  res_strchr_a ∈ {{ (char *)&a{[0], [1], [2], [3]} }}
++  res_memchr_a ∈ {{ NULL ; (void *)&a{[0], [1], [2], [3]} }}
++  res_strlen_b ∈ {0; 1; 2; 3}
++  res_strnlen_b ∈ {0; 1; 2; 3}
++  res_strlen_c ∈ [0..8]
++  a[0..4] ∈ {16909056}
++  i ∈ [0..10]
++  j ∈ {8; 9; 10; 11}
++  c[0..1] ∈ {16909060}
++   [2..4] ∈ {16909056}
++  k ∈ [0..13]
++[from] Computing for function main
++[from] Computing for function Frama_C_size_t_interval <-main
++[from] Done for function Frama_C_size_t_interval
++[from] Computing for function strlen <-main
++[from] Done for function strlen
++[from] Computing for function strnlen <-main
++[from] Done for function strnlen
++[from] Computing for function strchr <-main
++[from] Done for function strchr
++[from] Computing for function memchr <-main
++[from] Done for function memchr
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_size_t_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function memchr:
++  \result FROM s; c; a[0..4]
++[from] Function strchr:
++  \result FROM s; c; a{[0..2]; [3][bits 0 to 15]}
++[from] Function strlen:
++  \result FROM a[0..4]; c[0..4]
++[from] Function strnlen:
++  \result FROM n; a[0..4]
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  res_strlen_a FROM \nothing
++  res_strnlen_a FROM \nothing
++  res_strchr_a FROM Frama_C_entropy_source
++  res_memchr_a FROM Frama_C_entropy_source
++  res_strlen_b FROM \nothing
++  res_strnlen_b FROM \nothing
++  res_strlen_c FROM \nothing
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source; res_strlen_a; res_strnlen_a; res_strchr_a;
++    res_memchr_a; res_strlen_b; res_strnlen_b; res_strlen_c; a[0..4]; i; 
++    j; c[0..4]; k; tmp_2
++[inout] Inputs for function main:
++    Frama_C_entropy_source; res_strlen_a; res_strlen_c; v
+diff --git a/plugins/eva/tests/builtins/oracle/string_periodic.1.res.oracle b/plugins/eva/tests/builtins/oracle/string_periodic.1.res.oracle
+new file mode 100644
+index 00000000..3e589763
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/string_periodic.1.res.oracle
+@@ -0,0 +1,125 @@
++[kernel] Parsing string_periodic.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  res_strlen_a ∈ {0}
++  res_strnlen_a ∈ {0}
++  res_strchr_a ∈ {0}
++  res_memchr_a ∈ {0}
++  res_strlen_b ∈ {0}
++  res_strnlen_b ∈ {0}
++  res_strlen_c ∈ {0}
++  v ∈ [--..--]
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:29.
++[eva] using specification for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:29: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:30: Call to builtin strlen
++[eva:progress] string_periodic.c:30: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:31: Call to builtin strnlen
++[eva:progress] string_periodic.c:31: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:32: Call to builtin strchr
++[eva:progress] string_periodic.c:32: 
++  function strchr: precondition 'valid_string_s' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:218: 
++  cannot evaluate ACSL term, unsupported logic var p
++[eva:progress] string_periodic.c:33: Call to builtin memchr
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'valid' got status valid.
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'initialization' got status valid.
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'danglingness' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:78: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:86: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:35.
++[eva:progress] string_periodic.c:35: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:36: Call to builtin strlen
++[eva:progress] string_periodic.c:36: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:37: Call to builtin strnlen
++[eva:progress] string_periodic.c:37: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:38: check got status valid.
++[eva:alarm] string_periodic.c:39: Warning: check got status unknown.
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:42.
++[eva:progress] string_periodic.c:42: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:43: Call to builtin strlen
++[eva:progress] string_periodic.c:43: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++  res_strlen_a ∈ [0..3]
++  res_strnlen_a ∈ [0..10]
++  res_strchr_a ∈ {{ &a + [0..12],0%4 }}
++  res_memchr_a ∈ {{ NULL ; &a + [0..12],0%4 }}
++  res_strlen_b ∈ [0..3]
++  res_strnlen_b ∈ [0..3]
++  res_strlen_c ∈ [0..8]
++  a[0..4] ∈ {16909056}
++  i ∈ [0..10]
++  j ∈ [8..11]
++  c[0..1] ∈ {16909060}
++   [2..4] ∈ {16909056}
++  k ∈ [0..13]
++[from] Computing for function main
++[from] Computing for function Frama_C_size_t_interval <-main
++[from] Done for function Frama_C_size_t_interval
++[from] Computing for function strlen <-main
++[from] Done for function strlen
++[from] Computing for function strnlen <-main
++[from] Done for function strnlen
++[from] Computing for function strchr <-main
++[from] Done for function strchr
++[from] Computing for function memchr <-main
++[from] Done for function memchr
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_size_t_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function memchr:
++  \result FROM s; c; a[0..4]
++[from] Function strchr:
++  \result FROM s; c; a{[0..2]; [3][bits 0 to 15]}
++[from] Function strlen:
++  \result FROM a[0..4]; c[0..4]
++[from] Function strnlen:
++  \result FROM n; a[0..4]
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  res_strlen_a FROM \nothing
++  res_strnlen_a FROM \nothing
++  res_strchr_a FROM Frama_C_entropy_source
++  res_memchr_a FROM Frama_C_entropy_source
++  res_strlen_b FROM \nothing
++  res_strnlen_b FROM \nothing
++  res_strlen_c FROM \nothing
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source; res_strlen_a; res_strnlen_a; res_strchr_a;
++    res_memchr_a; res_strlen_b; res_strnlen_b; res_strlen_c; a[0..4]; i; 
++    j; c[0..4]; k; tmp_2
++[inout] Inputs for function main:
++    Frama_C_entropy_source; res_strlen_a; res_strlen_c; v
+diff --git a/plugins/eva/tests/builtins/oracle/string_periodic.2.res.oracle b/plugins/eva/tests/builtins/oracle/string_periodic.2.res.oracle
+new file mode 100644
+index 00000000..aab9b5d2
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/string_periodic.2.res.oracle
+@@ -0,0 +1,153 @@
++[kernel] Parsing string_periodic.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  res_strlen_a ∈ {0}
++  res_strnlen_a ∈ {0}
++  res_strchr_a ∈ {0}
++  res_memchr_a ∈ {0}
++  res_strlen_b ∈ {0}
++  res_strnlen_b ∈ {0}
++  res_strlen_c ∈ {0}
++  res_strlen_128 ∈ {0}
++  res_strnlen_128 ∈ {0}
++  res_strchr_128 ∈ {0}
++  v ∈ [--..--]
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:29.
++[eva] using specification for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:29: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:30: Call to builtin strlen
++[eva:progress] string_periodic.c:30: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:31: Call to builtin strnlen
++[eva:progress] string_periodic.c:31: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:32: Call to builtin strchr
++[eva:progress] string_periodic.c:32: 
++  function strchr: precondition 'valid_string_s' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:218: 
++  cannot evaluate ACSL term, unsupported logic var p
++[eva:progress] string_periodic.c:33: Call to builtin memchr
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'valid' got status valid.
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'initialization' got status valid.
++[eva:progress] string_periodic.c:33: 
++  function memchr: precondition 'danglingness' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:78: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:86: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:35.
++[eva:progress] string_periodic.c:35: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:36: Call to builtin strlen
++[eva:progress] string_periodic.c:36: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:37: Call to builtin strnlen
++[eva:progress] string_periodic.c:37: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:38: check got status valid.
++[eva:alarm] string_periodic.c:39: Warning: check got status unknown.
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:42.
++[eva:progress] string_periodic.c:42: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:43: Call to builtin strlen
++[eva:progress] string_periodic.c:43: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from string_periodic.c:49.
++[eva:progress] string_periodic.c:49: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] string_periodic.c:50: Call to builtin strlen
++[eva:progress] string_periodic.c:50: 
++  function strlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:51: Call to builtin strnlen
++[eva:progress] string_periodic.c:51: 
++  function strnlen: precondition 'valid_string_s' got status valid.
++[eva:progress] string_periodic.c:52: Call to builtin strchr
++[eva:progress] string_periodic.c:52: 
++  function strchr: precondition 'valid_string_s' got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++  res_strlen_a ∈ [0..3]
++  res_strnlen_a ∈ [0..10]
++  res_strchr_a ∈ {{ &a + [0..12],0%4 }}
++  res_memchr_a ∈ {{ NULL ; &a + [0..12],0%4 }}
++  res_strlen_b ∈ [0..3]
++  res_strnlen_b ∈ [0..3]
++  res_strlen_c ∈ [0..8]
++  res_strlen_128 ∈ [0..15]
++  res_strnlen_128 ∈ [0..20]
++  res_strchr_128 ∈ {{ (char *)&d{[1], [2]} }}
++  a[0..4] ∈ {16909056}
++  i ∈ [0..10]
++  j ∈ [8..11]
++  c[0..1] ∈ {16909060}
++   [2..4] ∈ {16909056}
++  k ∈ [0..13]
++  w ∈ {1339673755198158348465859924523878144}
++  d[0..3] ∈ {1339673755198158348465859924523878144}
++  m ∈ [16..25]
++[from] Computing for function main
++[from] Computing for function Frama_C_size_t_interval <-main
++[from] Done for function Frama_C_size_t_interval
++[from] Computing for function strlen <-main
++[from] Done for function strlen
++[from] Computing for function strnlen <-main
++[from] Done for function strnlen
++[from] Computing for function strchr <-main
++[from] Done for function strchr
++[from] Computing for function memchr <-main
++[from] Done for function memchr
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_size_t_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function memchr:
++  \result FROM s; c; a[0..4]
++[from] Function strchr:
++  \result FROM s; c; a[0..4]; d[1..3]
++[from] Function strlen:
++  \result FROM a[0..4]; c[0..4]; d[1..3]
++[from] Function strnlen:
++  \result FROM n; a[0..4]; d{[1]; [2][bits 0 to 103]}
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  res_strlen_a FROM \nothing
++  res_strnlen_a FROM \nothing
++  res_strchr_a FROM Frama_C_entropy_source
++  res_memchr_a FROM Frama_C_entropy_source
++  res_strlen_b FROM \nothing
++  res_strnlen_b FROM \nothing
++  res_strlen_c FROM \nothing
++  res_strlen_128 FROM \nothing
++  res_strnlen_128 FROM \nothing
++  res_strchr_128 FROM Frama_C_entropy_source
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source; res_strlen_a; res_strnlen_a; res_strchr_a;
++    res_memchr_a; res_strlen_b; res_strnlen_b; res_strlen_c; res_strlen_128;
++    res_strnlen_128; res_strchr_128; a[0..4]; i; j; c[0..4]; k; w; d[0..3]; 
++    m; tmp_3
++[inout] Inputs for function main:
++    Frama_C_entropy_source; res_strlen_a; res_strlen_c; v
+diff --git a/plugins/eva/tests/builtins/string_periodic.c b/plugins/eva/tests/builtins/string_periodic.c
+new file mode 100644
+index 00000000..e86fc079
+--- /dev/null
++++ b/plugins/eva/tests/builtins/string_periodic.c
+@@ -0,0 +1,56 @@
++/* run.config*
++   STDOPT: +""
++   STDOPT: +"-eva-ilevel 2"
++   STDOPT: +"-machdep gcc_x86_64 -cpp-extra-args=-DTEST_INT128 -eva-ilevel 2"
++*/
++#include <string.h>
++#include <__fc_builtin.h>
++
++size_t res_strlen_a;
++size_t res_strnlen_a;
++char *res_strchr_a;
++void *res_memchr_a;
++
++size_t res_strlen_b;
++size_t res_strnlen_b;
++
++size_t res_strlen_c;
++
++#ifdef TEST_INT128
++size_t res_strlen_128;
++size_t res_strnlen_128;
++char *res_strchr_128;
++#endif
++
++volatile int v;
++
++int main(void) {
++  int a[5] = {0x01020300, 0x01020300, 0x01020300, 0x01020300, 0x01020300};
++  size_t i = Frama_C_size_t_interval(0, 10);
++  res_strlen_a = strlen((char *)a + i);
++  res_strnlen_a = strnlen((char *)a + i, 10);
++  res_strchr_a = strchr((char *)a + i, 0);
++  res_memchr_a = memchr((char *)a + i, 0, 10);
++
++  size_t j = Frama_C_size_t_interval(8, 11);
++  res_strlen_b = strlen((char *)a + j);
++  res_strnlen_b = strnlen((char *)a + j, 10);
++  /*@ check strlen((char *)a + j) <= 3; */
++  /*@ check strlen((char *)a + j) == 0; */
++
++  int c[5] = {0x01020304, 0x01020304, 0x01020300, 0x01020300, 0x01020300};
++  size_t k = Frama_C_size_t_interval(0, 13);
++  res_strlen_c = strlen((char *)c + k);
++
++#ifdef TEST_INT128
++  unsigned __int128 w =
++    ((unsigned __int128)0x0102030405060708ULL << 64) | 0x0102030405060700ULL;
++  unsigned __int128 d[4] = {w, w, w, w};
++  size_t m = Frama_C_size_t_interval(16, 25);
++  res_strlen_128 = strlen((char *)d + m);
++  res_strnlen_128 = strnlen((char *)d + m, 20);
++  res_strchr_128 = strchr((char *)d + m, 0);
++#endif
++
++  return v ? (int)res_strlen_a : (int)res_strlen_c;
++}
+-- 
+2.47.3
+

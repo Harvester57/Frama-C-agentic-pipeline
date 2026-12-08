@@ -1,0 +1,179 @@
+From c9ad8925680ea082d70245fab99eb2ee6051ac77 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:40:20 +0000
+Subject: [PATCH] [eva] multidim: check inner array bounds in
+ Abstract_offset.add_index
+
+Abstract_offset.add_index shifted the innermost Index bounds by the pointer index expression without checking whether the resulting index stayed within the inner array bounds. Indexing a byte pointer past an inner subarray (for example p[5] on unsigned char m[2][4]) therefore updated the wrong abstract cell and left m[1][1] at 0, causing Eva to intersect to bottom without alarms and report main as non-terminating.
+
+- Pass base_typ from Cell_location.append_offset to Abstract_offset.add_index and verify the shifted index range with assert_valid_index, returning Top when out of bounds.
+- Add regression test plugins/eva/tests/value/multidim_pointer_index_range.c.
+---
+ .../src/domains/multidim/abstract_offset.ml   | 52 ++++++++++++-------
+ .../src/domains/multidim/abstract_offset.mli  |  3 +-
+ .../eva/src/domains/multidim/cell_location.ml |  6 +--
+ .../value/multidim_pointer_index_range.c      | 12 +++++
+ .../multidim_pointer_index_range.0.res.oracle | 26 ++++++++++
+ 5 files changed, 75 insertions(+), 24 deletions(-)
+ create mode 100644 plugins/eva/tests/value/multidim_pointer_index_range.c
+ create mode 100644 plugins/eva/tests/value/oracle/multidim_pointer_index_range.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/multidim/abstract_offset.ml b/plugins/eva/src/domains/multidim/abstract_offset.ml
+index 90870417..465e8ef4 100644
+--- a/plugins/eva/src/domains/multidim/abstract_offset.ml
++++ b/plugins/eva/src/domains/multidim/abstract_offset.ml
+@@ -93,26 +93,6 @@ let rec append o1 o2 =
+   | Field (fi, s) -> Field (fi, append s o2)
+   | Index (l, u, t, s) -> Index (l, u, t, append s o2)
+ 
+-let add_index ~oracle base exp =
+-  let rec aux = function
+-    | NoOffset _ as o ->
+-      let idx = oracle exp in
+-      if Int_val.is_zero idx
+-      then `Value o
+-      else `Top (* Can't add index if not an array *)
+-    | Field (fi, sub) ->
+-      let+ sub' = aux sub in
+-      Field (fi, sub')
+-    | Index (l, u, t, (NoOffset _ as sub)) ->
+-      let l' = Eva_ast.Build.add l exp
+-      and u' = Eva_ast.Build.add u exp in
+-      (* TODO: is the new range inside bounds ? *)
+-      `Value (Index (l', u', t, sub))
+-    | Index (l, u, t, sub) ->
+-      let+ sub' = aux sub in
+-      Index (l, u, t, sub')
+-  in
+-  aux base
+ 
+ (* Unused function. *)
+ let rec _join o1 o2 =
+@@ -152,6 +132,38 @@ let assert_valid_index idx size =
+   | Some range when Int_val.is_included idx range -> `Value ()
+   | _ -> `Top
+ 
++let add_index ~oracle ~base_typ base exp =
++  let rec aux base_typ = function
++    | NoOffset _ as o ->
++      let idx = oracle exp in
++      if Int_val.is_zero idx
++      then `Value o
++      else `Top (* Can't add index if not an array *)
++    | Field (fi, sub) ->
++      let+ sub' = aux fi.ftype sub in
++      Field (fi, sub')
++    | Index (l, u, t, (NoOffset _ as sub)) ->
++      begin match Ast_types.C.unroll_node base_typ with
++        | TArray (_elem_typ, array_size) ->
++          let idx =
++            Int_val.add (Int_val.join (oracle l) (oracle u)) (oracle exp)
++          in
++          let+ () = assert_valid_index idx array_size in
++          let l' = Eva_ast.Build.add l exp
++          and u' = Eva_ast.Build.add u exp in
++          Index (l', u', t, sub)
++        | _ -> `Top
++      end
++    | Index (l, u, t, sub) ->
++      begin match Ast_types.C.unroll_node base_typ with
++        | TArray (elem_typ, _array_size) ->
++          let+ sub' = aux elem_typ sub in
++          Index (l, u, t, sub')
++        | _ -> `Top
++      end
++  in
++  aux base_typ base
++
+ let of_var_address vi =
+   NoOffset vi.Cil_types.vtype
+ 
+diff --git a/plugins/eva/src/domains/multidim/abstract_offset.mli b/plugins/eva/src/domains/multidim/abstract_offset.mli
+index f9b65c0b..34962406 100644
+--- a/plugins/eva/src/domains/multidim/abstract_offset.mli
++++ b/plugins/eva/src/domains/multidim/abstract_offset.mli
+@@ -30,4 +30,5 @@ val references : t -> Cil_datatype.Varinfo.Set.t (* variables referenced in the
+ 
+ val append : t -> t -> t (* Does not check that the appended offset fits *)
+ (* val join : t -> t -> t or_top *)
+-val add_index : oracle:(Eva_ast.exp -> Int_val.t) -> t -> Eva_ast.exp -> t or_top
++val add_index : oracle:(Eva_ast.exp -> Int_val.t) ->
++  base_typ:Cil_types.typ -> t -> Eva_ast.exp -> t or_top
+diff --git a/plugins/eva/src/domains/multidim/cell_location.ml b/plugins/eva/src/domains/multidim/cell_location.ml
+index 314a7e7e..36ffc9ee 100644
+--- a/plugins/eva/src/domains/multidim/cell_location.ml
++++ b/plugins/eva/src/domains/multidim/cell_location.ml
+@@ -55,17 +55,17 @@ let references (loc : t) =
+ let of_var vi =
+   singleton (Base.of_varinfo vi) (Offset.of_var_address vi)
+ 
+-let add_index ~oracle index offset =
++let add_index ~oracle ~base_typ index offset =
+   match index with
+   | None -> `Value offset
+-  | Some exp -> Offset.add_index ~oracle offset exp
++  | Some exp -> Offset.add_index ~oracle ~base_typ offset exp
+ 
+ let append_offset ~oracle (exp : exp) index offset base ival =
+   let open Top.Operators in
+   let* base_typ = Base.typeof base |> Top.of_option in
+   let typ = Ast_types.C.direct_pointed exp.typ in
+   let* base_offset = Offset.of_ival ~base_typ ~typ ival in
+-  let* base_offset = add_index ~oracle index base_offset in
++  let* base_offset = add_index ~oracle ~base_typ index base_offset in
+   let+ offset in Offset.append base_offset offset
+ 
+ let extract_index (exp : exp) =
+diff --git a/plugins/eva/tests/value/multidim_pointer_index_range.c b/plugins/eva/tests/value/multidim_pointer_index_range.c
+new file mode 100644
+index 00000000..171e761e
+--- /dev/null
++++ b/plugins/eva/tests/value/multidim_pointer_index_range.c
+@@ -0,0 +1,12 @@
++/* run.config*
++   STDOPT: +"-eva-domains multidim -eva-warn-key experimental=inactive"
++*/
++int main(void) {
++  unsigned char m[2][4] = {{0}};
++  unsigned char *p = (unsigned char *)&m;
++  p[5] = 7;
++  if (m[1][1] == 7) {
++    return 0;
++  }
++  return 1;
++}
+diff --git a/plugins/eva/tests/value/oracle/multidim_pointer_index_range.0.res.oracle b/plugins/eva/tests/value/oracle/multidim_pointer_index_range.0.res.oracle
+new file mode 100644
+index 00000000..eaae7a87
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/multidim_pointer_index_range.0.res.oracle
+@@ -0,0 +1,26 @@
++[kernel] Parsing multidim_pointer_index_range.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  m{[0][0..3]; [1][0]} ∈ {0}
++   [1][1] ∈ {7}
++   [1][2..3] ∈ {0}
++  p ∈ {{ &m[0][0] }}
++  __retres ∈ {0}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM \nothing
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    m[0..1][0..3]; p; __retres
++[inout] Inputs for function main:
++    \nothing
+-- 
+2.47.3
+

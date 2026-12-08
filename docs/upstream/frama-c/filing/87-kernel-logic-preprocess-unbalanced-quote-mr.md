@@ -1,7 +1,7 @@
 # [kernel] avoid fatal error when logic preprocessing aborts on malformed input
 
 - Source branch: `fix/kernel-logic-preprocess-unbalanced-quote` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/87-kernel-logic-preprocess-unbalanced-quote.patch`](../patches/87-kernel-logic-preprocess-unbalanced-quote.patch)
+- Based on: `438c6df4`. Patch: [`../patches/87-kernel-logic-preprocess-unbalanced-quote.patch`](../patches/87-kernel-logic-preprocess-unbalanced-quote.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,50 +11,52 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
-When `Logic_preprocess` (`src/kernel/internals/parsing/logic_preprocess.mll`) encountered an
-unbalanced `"` or `'` inside an ACSL annotation (such as `//@ check o5: "abc == 1;`,
-`//@ check c23: 1'000 == 1000;`, or `//@ check ch: 'a == 1;`), `char` / `string` scanned to `eof`
-and called `abort_preprocess` (a non-fatal `Kernel.error`) without writing a matching `annot_end`
-marker to `preprocess_buffer`. `preprocess_annots` then ran `cpp` and `next_preprocessed`, hitting
-`End_of_file` and aborting Frama-C with `Kernel.fatal "too few annotations in result file while
-preprocessing annotations"` (exit code 4).
+When `Logic_preprocess` (`src/kernel/internals/parsing/logic_preprocess.mll`) encountered an unbalanced quote or a C23 digit separator (`1'000`) inside an ACSL annotation, the character or string lexer scanned to EOF and called `abort_preprocess` without writing a closing annotation marker. `preprocess_annots` then ran `cpp` and hit end-of-file, aborting Frama-C with an internal error (`too few annotations in result file while preprocessing annotations`, exit 4).
+
+## Reproducer
+
+Reproduces identically on master (438c6df4) and 34.0~beta:
+
+```c
+/* unbalanced_str.c */
+void f(void) {
+  //@ check o5: "abc == 1;
+}
+```
+
+```c
+/* c23_sep.c */
+void f(void) {
+  //@ check c23: 1'000 == 1000;
+}
+```
+
+```sh
+frama-c -no-autoload-plugins unbalanced_str.c
+frama-c -no-autoload-plugins c23_sep.c
+```
+
+- **Before:** prints a user error and then aborts with exit 4 (`Frama-C aborted: internal error (too few annotations in result file while preprocessing annotations)`).
+- **Expected / after:** reports the user error cleanly and exits 1 (`invalid user input`) without triggering an internal error.
 
 ## Change
 
-`src/kernel/internals/parsing/logic_preprocess.mll`:
-
-- Track `in_annot` (set in `process_annot_start`, cleared on every `annot_end*` transition) and
-  `aborted` (set in `abort_preprocess`), both reset in `reset ()`.
-- In `abort_preprocess`, close an open annotation in `preprocess_buffer` with `annot_end` when
-  `!in_annot` is true, and strip surrounding double quotes from `!curr_file` before
-  `Filepath.of_string` so diagnostic paths normalize cleanly.
-- Add `| eof { abort_preprocess "eof while parsing annotation" }` to `annot`.
-- In `preprocess_annots`, skip invoking `cpp` and fall back directly to `ppname` when `!aborted` is
-  true, keeping annotations as is without hitting `Kernel.fatal`.
-
-New regression test `tests/spec/pp_unbalanced_quote.c` (+ oracles) covering unbalanced string, C23
-digit separator (`1'000`), and unbalanced char in ACSL annotations. No existing oracle changes.
+- In `src/kernel/internals/parsing/logic_preprocess.mll`: track in-annotation and aborted state (reset on each file), close any open annotation and strip surrounding quotes from the current filename inside `abort_preprocess`. Handle EOF in `annot`, and skip invoking `cpp` when aborted so preprocessing falls back directly to the unpreprocessed file.
+- Added regression test `tests/spec/pp_unbalanced_quote.c` (plus 6 oracles covering unbalanced string, C23 digit separator, and unbalanced char). No existing oracle changes.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5, gcc 14.2.0), upstream `master` at `189053d4a2`:
+All on Debian GNU/Linux 13 (trixie; OCaml 5.5, glibc 2.41, gcc 14.2.0), verified on upstream master (438c6df4, originally drafted on 189053d4a2):
 
-- **Standalone reproducer (`unbalanced_str`, `c23_sep`, `unbalanced_char`):**
-  - Before (`master` `189053d4a2` and `34.0~beta`): all 3 cases abort with exit 4 (`Failure: too
-    few annotations in result file while preprocessing annotations`, `RESULT: bug present (3 of 3
-    cases fail)`).
-  - After (installed patched `master`): all 3 cases exit 1 cleanly with `User Error` and zero
-    internal errors (`RESULT: fixed`).
-- **New test on unpatched `master`:** `tests/spec/pp_unbalanced_quote.c` fails (exit 4 instead of
-  1); passes with the patch.
-- **ptests, default configuration:** `./dev/test.sh -p tests/spec -- -j 2` passes with zero diffs
-  on any existing oracle.
-- **`./dev/check-files.sh -p HEAD~1`:** passes (`Lint 8 file(s)`).
-- **Not run:** suites outside `tests/spec` (the change is local to `logic_preprocess.mll`).
+- **ptests on master (438c6df4):** `./dev/test.sh -p tests/spec/pp_unbalanced_quote.c` passes cleanly.
+- **New test on unpatched master:** aborts with exit 4 instead of exiting 1; passes with the patch.
+- **ptests suites:** `tests/spec` passes with zero diffs on existing oracles.
+- **Standalone reproducer (3 cases):** flips from 3 of 3 aborting with exit 4 to 3 of 3 exiting 1 with clean user errors.
+- **Lint:** `./dev/check-files.sh -p HEAD~1` is clean (8 files).
+- **Not run:** suites outside `tests/spec`.
 
-The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and
-tests described above.
+The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and tests described above.

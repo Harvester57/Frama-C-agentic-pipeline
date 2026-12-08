@@ -1,0 +1,101 @@
+From 8835db75af72dffbe03422610f6cf4cef38aca66 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 12:40:58 +0000
+Subject: [PATCH] [eva] octagon: evaluate Ne comparisons through octagons
+
+In Rewriting.evaluate_through_octagons, integral and pointer comparisons
+matched Lt, Gt, Le, Ge, and Eq but omitted Ne. As a result, when an octagon
+proved x - y = -1 or x - z = 0, Eva proved x == y to be 0 (or x == z to be 1)
+yet left x != y and x != z as {0; 1}.
+
+- Handle BinOp (Ne, e1, e2, _) in Rewriting.evaluate_through_octagons by
+  returning 1 when 0 is not in the interval of e1 - e2 and 0 when it is {0}.
+- Add regression test plugins/eva/tests/value/octagon_eval_ne.c.
+---
+ plugins/eva/src/domains/octagons.ml           |  7 +++++
+ plugins/eva/tests/value/octagon_eval_ne.c     | 18 ++++++++++++
+ .../value/oracle/octagon_eval_ne.0.res.oracle | 29 +++++++++++++++++++
+ 3 files changed, 54 insertions(+)
+ create mode 100644 plugins/eva/tests/value/octagon_eval_ne.c
+ create mode 100644 plugins/eva/tests/value/oracle/octagon_eval_ne.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/octagons.ml b/plugins/eva/src/domains/octagons.ml
+index 5b185bb7..700717e8 100644
+--- a/plugins/eva/src/domains/octagons.ml
++++ b/plugins/eva/src/domains/octagons.ml
+@@ -527,6 +527,13 @@ module Rewriting = struct
+       if Ival.is_included ival range then Ival.one, Alarmset.all
+       else if not (Ival.intersects ival range)
+       then Ival.zero, Alarmset.all else default
++    | BinOp (Ne, e1, e2, _typ)
++      when Ast_types.C.is_integral_or_pointer e1.typ ->
++      let octagons = rewrite_binop eval env e1 Sub e2 in
++      let ival = evaluate_octagons octagons in
++      if not (Ival.contains_zero ival) then Ival.one, Alarmset.all
++      else if Ival.is_zero ival then Ival.zero, Alarmset.all
++      else default
+     | _ -> default
+ 
+ end
+diff --git a/plugins/eva/tests/value/octagon_eval_ne.c b/plugins/eva/tests/value/octagon_eval_ne.c
+new file mode 100644
+index 00000000..447ef824
+--- /dev/null
++++ b/plugins/eva/tests/value/octagon_eval_ne.c
+@@ -0,0 +1,18 @@
++/* run.config*
++   ENV: FRAMAC_DETERMINISTIC yes
++   STDOPT: +"-eva-domains octagon"
++*/
++
++volatile int vx;
++
++int main(void) {
++  int x = vx;
++  if (x < 0 || x > 10) return 0;
++  int y = x + 1;
++  int z = x;
++  int ne_true = (x != y);
++  int ne_false = (x != z);
++  /*@ check ne_true == 1; */
++  /*@ check ne_false == 0; */
++  return ne_true + ne_false;
++}
+diff --git a/plugins/eva/tests/value/oracle/octagon_eval_ne.0.res.oracle b/plugins/eva/tests/value/oracle/octagon_eval_ne.0.res.oracle
+new file mode 100644
+index 00000000..d4e4c79e
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/octagon_eval_ne.0.res.oracle
+@@ -0,0 +1,29 @@
++[kernel] Parsing octagon_eval_ne.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  vx ∈ [--..--]
++[eva:progress] octagon_eval_ne.c:15: check got status valid.
++[eva:progress] octagon_eval_ne.c:16: check got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  x ∈ [--..--]
++  y ∈ [1..11] or UNINITIALIZED
++  z ∈ [0..10] or UNINITIALIZED
++  ne_true ∈ {1} or UNINITIALIZED
++  ne_false ∈ {0} or UNINITIALIZED
++  __retres ∈ {0; 1}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM vx
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    x; y; z; ne_true; ne_false; __retres
++[inout] Inputs for function main:
++    vx
+-- 
+2.47.3
+

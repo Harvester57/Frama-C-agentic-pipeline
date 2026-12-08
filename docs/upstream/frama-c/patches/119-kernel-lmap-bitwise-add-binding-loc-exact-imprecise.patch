@@ -1,0 +1,149 @@
+From adedc0fc843d6c489e64f6051fc613799eb74921 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:52:44 +0000
+Subject: [PATCH] [kernel] Lmap_bitwise.add_binding_loc: no strong update on an
+ imprecise location
+
+Lmap_bitwise.add_binding_loc passed ~exact unchanged to
+LOffset.add_binding_ival for each base of the location. With
+~exact:true and a location that spans several bases or several offsets,
+each candidate destination was overwritten and the previous value of
+the destinations that are not written was lost.
+
+- Perform a strong update only when Locations.cardinal_zero_or_one
+  holds for the location.
+- Add regression test tests/misc/lmap_bitwise_add_binding_loc_exact.i.
+---
+ .../services/abstract_interp/lmap_bitwise.ml  |  2 +
+ .../misc/lmap_bitwise_add_binding_loc_exact.i |  5 ++
+ .../lmap_bitwise_add_binding_loc_exact.ml     | 77 +++++++++++++++++++
+ ...bitwise_add_binding_loc_exact.0.res.oracle |  8 ++
+ 4 files changed, 92 insertions(+)
+ create mode 100644 tests/misc/lmap_bitwise_add_binding_loc_exact.i
+ create mode 100644 tests/misc/lmap_bitwise_add_binding_loc_exact.ml
+ create mode 100644 tests/misc/oracle/lmap_bitwise_add_binding_loc_exact.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/lmap_bitwise.ml b/src/kernel/services/abstract_interp/lmap_bitwise.ml
+index 9ec99253..27742397 100644
+--- a/src/kernel/services/abstract_interp/lmap_bitwise.ml
++++ b/src/kernel/services/abstract_interp/lmap_bitwise.ml
+@@ -267,6 +267,8 @@ struct
+     | _, Map m -> Map (Memory_zone.fold_topset_ok aux_base_offset loc m)
+ 
+   let add_binding_loc ~exact m (loc: Locations.t) v =
++    (* A strong update is only possible on a single location. *)
++    let exact = exact && Locations.cardinal_zero_or_one loc in
+     let size = loc.size in
+     let add ~validity = LOffset.add_binding_ival ~validity ~exact ~size in
+     let aux_base_offset = add_base_offset add v in
+diff --git a/tests/misc/lmap_bitwise_add_binding_loc_exact.i b/tests/misc/lmap_bitwise_add_binding_loc_exact.i
+new file mode 100644
+index 00000000..98835e8e
+--- /dev/null
++++ b/tests/misc/lmap_bitwise_add_binding_loc_exact.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Lmap_bitwise.add_binding_loc ~exact:true on a location that is not a single location must be a weak update.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/lmap_bitwise_add_binding_loc_exact.ml b/tests/misc/lmap_bitwise_add_binding_loc_exact.ml
+new file mode 100644
+index 00000000..4ae961e8
+--- /dev/null
++++ b/tests/misc/lmap_bitwise_add_binding_loc_exact.ml
+@@ -0,0 +1,77 @@
++(* Booleans ordered by implication, default value [false] (bottom). The map
++   records which bits may still hold their initial value [true]. *)
++module Bool_default_bottom = struct
++  include Datatype.Bool
++  let name = "add_binding_loc_exact_bool"
++  let datatype_name = name
++  let join = ( || )
++  let is_included a b = (not a) || b
++  let top = true
++  let default = false
++  let default_is_bottom = true
++end
++
++module M = Lmap_bitwise.Make_bitwise (Bool_default_bottom)
++module Bits = Addresses.Bits
++
++let z = Z.of_int
++
++let g32 =
++  Base.of_varinfo (Cil.makeGlobalVar "add_binding_loc_g32" Cil_const.intType)
++let g64 =
++  Base.of_varinfo
++    (Cil.makeGlobalVar "add_binding_loc_g64" Cil_const.longLongType)
++
++let bits b lo hi =
++  Memory_zone.inject b (Int_Intervals.inject_bounds (z lo) (z hi))
++
++(* Every bit of both variables is bound to [true]. *)
++let initial =
++  let m = M.add_binding ~exact:true M.empty (bits g64 0 63) true in
++  M.add_binding ~exact:true m (bits g32 0 31) true
++
++let bit m b i =
++  match M.find m (bits b i i) with
++  | `Bottom -> false
++  | `Value v -> v
++
++let check label ok = Format.printf "%s (ok: %b)@." label ok
++
++let run () =
++  (* Writing [false] through a location that denotes several possible
++     memory zones: each bit listed below is left untouched by at least one
++     of the possible writes, so it must still read [true]. *)
++  let range =
++    Locations.make
++      (Bits.inject g64 (Ival.inject_range (Some Z.zero) (Some (z 32))))
++      (`Value (z 32))
++  in
++  let m = M.add_binding_loc ~exact:true initial range false in
++  check "range_g64_bit0" (bit m g64 0);
++  let two_bases =
++    Locations.make
++      (Bits.join (Bits.inject g32 Ival.zero) (Bits.inject g64 Ival.zero))
++      (`Value (z 8))
++  in
++  let m = M.add_binding_loc ~exact:true initial two_bases false in
++  check "two_bases_g32_bit0" (bit m g32 0);
++  check "two_bases_g64_bit0" (bit m g64 0);
++  let two_offsets =
++    let offsets =
++      Ival.inject_interval
++        ~min:(Some Z.zero) ~max:(Some (z 32)) ~rem:Z.zero ~modu:(z 32)
++    in
++    Locations.make (Bits.inject g64 offsets) (`Value (z 8))
++  in
++  let m = M.add_binding_loc ~exact:true initial two_offsets false in
++  check "two_offsets_g64_bit0" (bit m g64 0);
++  check "two_offsets_g64_bit32" (bit m g64 32);
++  (* A precise location is still updated strongly. *)
++  let precise =
++    Locations.make (Bits.inject g64 Ival.zero) (`Value (z 8))
++  in
++  let m = M.add_binding_loc ~exact:true initial precise false in
++  check "precise_g64_bit0_cleared" (not (bit m g64 0));
++  check "precise_g64_bit8_kept" (bit m g64 8)
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/lmap_bitwise_add_binding_loc_exact.0.res.oracle b/tests/misc/oracle/lmap_bitwise_add_binding_loc_exact.0.res.oracle
+new file mode 100644
+index 00000000..a6fcb018
+--- /dev/null
++++ b/tests/misc/oracle/lmap_bitwise_add_binding_loc_exact.0.res.oracle
+@@ -0,0 +1,8 @@
++[kernel] Parsing lmap_bitwise_add_binding_loc_exact.i (no preprocessing)
++range_g64_bit0 (ok: true)
++two_bases_g32_bit0 (ok: true)
++two_bases_g64_bit0 (ok: true)
++two_offsets_g64_bit0 (ok: true)
++two_offsets_g64_bit32 (ok: true)
++precise_g64_bit0_cleared (ok: true)
++precise_g64_bit8_kept (ok: true)
+-- 
+2.47.3
+

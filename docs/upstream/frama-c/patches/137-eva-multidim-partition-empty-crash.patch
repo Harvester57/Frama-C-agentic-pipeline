@@ -1,0 +1,132 @@
+From 5d93a99757dfb7bdbbf79c6d687e6d3242794153 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:41:30 +0000
+Subject: [PATCH] [eva] multidim: require strictly ordered bounds in
+ array_partition
+
+In Typed_memory.ProtoMemory.add_segmentation_bounds, applying an array_partition hint to a Raw array called Segmentation.single on the first two bounds without verifying that the lower bound was strictly less than the upper bound. When the bounds were equal (for example array_partition a, 0, i with i == 0), this built a single empty segment; the next call to remove_empty_segments emptied the segment list and triggered Assert_failure at segmentation.ml:517.
+
+- Expose Bound.lt in Segmentation and search the hint bounds for a strictly ordered pair before calling Segmentation.single, leaving the Raw memory unchanged if no such pair exists.
+- Add regression test plugins/eva/tests/value/multidim_partition_empty_crash.c.
+---
+ .../eva/src/domains/multidim/segmentation.ml  |  3 +++
+ .../eva/src/domains/multidim/segmentation.mli |  1 +
+ .../eva/src/domains/multidim/typed_memory.ml  | 23 ++++++++++++++++---
+ .../value/multidim_partition_empty_crash.c    | 11 +++++++++
+ ...ultidim_partition_empty_crash.0.res.oracle | 23 +++++++++++++++++++
+ 5 files changed, 58 insertions(+), 3 deletions(-)
+ create mode 100644 plugins/eva/tests/value/multidim_partition_empty_crash.c
+ create mode 100644 plugins/eva/tests/value/oracle/multidim_partition_empty_crash.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/multidim/segmentation.ml b/plugins/eva/src/domains/multidim/segmentation.ml
+index 292e3e99..c886137e 100644
+--- a/plugins/eva/src/domains/multidim/segmentation.ml
++++ b/plugins/eva/src/domains/multidim/segmentation.ml
+@@ -273,6 +273,9 @@ struct
+   let eq ?(oracle=no_oracle) b1 b2 =
+     cmp ~oracle b1 b2 = Equal
+ 
++  let lt ?(oracle=no_oracle) b1 b2 =
++    cmp ~oracle b1 b2 = Lower
++
+   let missing_bound kind b =
+     (* Do not warn when -eva-multidim-fast-imprecise is set, as it is expected
+        that bounds cannot be retrieved in this case. *)
+diff --git a/plugins/eva/src/domains/multidim/segmentation.mli b/plugins/eva/src/domains/multidim/segmentation.mli
+index 704ec629..fbe4c647 100644
+--- a/plugins/eva/src/domains/multidim/segmentation.mli
++++ b/plugins/eva/src/domains/multidim/segmentation.mli
+@@ -23,6 +23,7 @@ sig
+   val of_exp : Eva_ast.exp -> t
+   val of_integer : Z.t -> t
+   val succ : t -> t
++  val lt : ?oracle:oracle -> t -> t -> bool
+ end
+ 
+ module type Segmentation =
+diff --git a/plugins/eva/src/domains/multidim/typed_memory.ml b/plugins/eva/src/domains/multidim/typed_memory.ml
+index fe1aa7f1..34e42c02 100644
+--- a/plugins/eva/src/domains/multidim/typed_memory.ml
++++ b/plugins/eva/src/domains/multidim/typed_memory.ml
+@@ -529,12 +529,29 @@ struct
+       let bounds = List.filter_map convert_bound bounds in
+       function
+       | (Raw b as m) ->
+-        begin match bounds with
+-          | l :: u :: t ->
++        let rec find_pair prev = function
++          | [] -> None
++          | l :: rest ->
++            let rec pick acc = function
++              | [] -> None
++              | u :: t ->
++                if Bound.lt ~oracle l u then
++                  Some (l, u, List.rev_append prev (List.rev_append acc t))
++                else if Bound.lt ~oracle u l then
++                  Some (u, l, List.rev_append prev (List.rev_append acc t))
++                else
++                  pick (u :: acc) t
++            in
++            match pick [] rest with
++            | Some _ as res -> res
++            | None -> find_pair (l :: prev) rest
++        in
++        begin match find_pair [] bounds with
++          | Some (l, u, t) ->
+             let array_value = A.single b l u m in
+             let array_value = A.add_segmentation_bounds ~oracle t array_value in
+             Array { array_cell_type = typ ; array_value }
+-          | _ -> m (* Can't build a segmentation with only one bound *)
++          | None -> m (* Can't build a non-empty segmentation from these bounds *)
+         end
+       | Array a ->
+         let array_value = A.add_segmentation_bounds ~oracle bounds a.array_value
+diff --git a/plugins/eva/tests/value/multidim_partition_empty_crash.c b/plugins/eva/tests/value/multidim_partition_empty_crash.c
+new file mode 100644
+index 00000000..f4d0314d
+--- /dev/null
++++ b/plugins/eva/tests/value/multidim_partition_empty_crash.c
+@@ -0,0 +1,11 @@
++/* run.config*
++   STDOPT: +"-eva-domains multidim -eva-warn-key experimental=inactive"
++*/
++int a[8];
++
++int main(void) {
++  int i = 0;
++  /*@ array_partition a, 0, i; */
++  i = 1;
++  return a[i];
++}
+diff --git a/plugins/eva/tests/value/oracle/multidim_partition_empty_crash.0.res.oracle b/plugins/eva/tests/value/oracle/multidim_partition_empty_crash.0.res.oracle
+new file mode 100644
+index 00000000..8bd02f1a
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/multidim_partition_empty_crash.0.res.oracle
+@@ -0,0 +1,23 @@
++[kernel] Parsing multidim_partition_empty_crash.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  a[0..7] ∈ {0}
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  i ∈ {1}
++  __retres ∈ {0}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM a[1]
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    i; __retres
++[inout] Inputs for function main:
++    a[1]
+-- 
+2.47.3
+

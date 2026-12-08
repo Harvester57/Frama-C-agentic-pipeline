@@ -1,0 +1,226 @@
+From 60662c31765fc8f4d27ed7eb911d300a454b5837 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:39:30 +0000
+Subject: [PATCH] [eva] equality: track and rewrite lvalues inside AddrOf and
+ StartOf
+
+Hcexprs.syntactic_lvalues recorded AddrOf lv and StartOf lv only in
+lvalues.addr, without recursing into Mem host expressions or Index
+offset expressions of lv. Because Equality.Set.remove only invalidates
+addr_deps on Deleted kills, modifying an index i or base pointer ptr
+left equalities involving &a[i], &ptr->y, or StartOf m[i] stale,
+causing Eva with -eva-domains equality to prove valid checks invalid
+or derive bottom without alarms.
+
+- Recurse into Mem hosts and Index offsets in Hcexprs.syntactic_lvalues
+  so lvalues read to compute an address are tracked in lvalues.read.
+- In Hcexprs.E.replace, rewrite subexpressions inside AddrOf and StartOf
+  unless kind = Deleted and the lvalue itself is being removed.
+- Add regression test plugins/eva/tests/value/equality_addrof_kill.c.
+---
+ plugins/eva/src/domains/hcexprs.ml            | 24 ++++-
+ .../eva/tests/value/equality_addrof_kill.c    | 44 +++++++++
+ .../oracle/equality_addrof_kill.0.res.oracle  | 95 +++++++++++++++++++
+ 3 files changed, 159 insertions(+), 4 deletions(-)
+ create mode 100644 plugins/eva/tests/value/equality_addrof_kill.c
+ create mode 100644 plugins/eva/tests/value/oracle/equality_addrof_kill.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/hcexprs.ml b/plugins/eva/src/domains/hcexprs.ml
+index 5aec79b5..90a50d32 100644
+--- a/plugins/eva/src/domains/hcexprs.ml
++++ b/plugins/eva/src/domains/hcexprs.ml
+@@ -62,9 +62,9 @@ module E = struct
+       | Lval lval ->
+         if Lval.equal lval late then heir else exp
+       | StartOf lval | AddrOf lval ->
+-        if kind = Modified
+-        then exp
+-        else if Lval.equal lval late then raise NonExchangeable else exp
++        if kind = Deleted && Lval.equal lval late
++        then raise NonExchangeable
++        else default.rewrite_exp ~visitor exp
+       | _ -> default.rewrite_exp ~visitor exp
+     in
+     let rewriter = { default with rewrite_exp } in
+@@ -134,10 +134,26 @@ let syntactic_lvalues expr =
+     | Lval lv ->
+       { lvalues with read = HCESet.add (HCE.of_lval lv) lvalues.read }
+     | AddrOf lv | StartOf lv ->
+-      { lvalues with addr = HCESet.add (HCE.of_lval lv) lvalues.addr }
++      let lvalues =
++        { lvalues with addr = HCESet.add (HCE.of_lval lv) lvalues.addr }
++      in
++      gather_lval lv lvalues
+     | UnOp (_, e, _) | CastE (_, e) -> gather e lvalues
+     | BinOp (_, e1, e2, _) -> gather e1 (gather e2 lvalues)
+     | _ -> lvalues
++  and gather_lval (lv : Eva_ast.lval) lvalues =
++    let lhost, offset = lv.node in
++    let lvalues =
++      match lhost with
++      | Var _ -> lvalues
++      | Mem e -> gather e lvalues
++    in
++    gather_offset offset lvalues
++  and gather_offset (offset : Eva_ast.offset) lvalues =
++    match offset with
++    | NoOffset -> lvalues
++    | Field (_, o) -> gather_offset o lvalues
++    | Index (e, o) -> gather e (gather_offset o lvalues)
+   in
+   gather expr empty_lvalues
+ 
+diff --git a/plugins/eva/tests/value/equality_addrof_kill.c b/plugins/eva/tests/value/equality_addrof_kill.c
+new file mode 100644
+index 00000000..21100bd1
+--- /dev/null
++++ b/plugins/eva/tests/value/equality_addrof_kill.c
+@@ -0,0 +1,44 @@
++/* run.config*
++   STDOPT: +"-eva-domains equality"
++*/
++struct S { int x; int y; };
++volatile int v;
++
++int test_addr_index(void) {
++  int a[4] = {10, 20, 30, 40};
++  int i = v ? 0 : 1;
++  int *p = &a[i];
++  i = i + 1;
++  int *q = &a[i];
++  int eq = (p == q);
++  /*@ check eq == 0; */
++  return eq;
++}
++
++int test_addr_field(void) {
++  struct S s1 = {1, 2}, s2 = {3, 4}, s3 = {5, 6};
++  struct S *ptr = v ? &s1 : &s2;
++  int *p = &ptr->y;
++  ptr = &s3;
++  int *q = &ptr->y;
++  int eq = (p == q);
++  /*@ check eq == 0; */
++  return eq;
++}
++
++int test_startof(void) {
++  int m[3][2] = {{1, 2}, {3, 4}, {5, 6}};
++  int i = v ? 0 : 1;
++  int *p = m[i];
++  i = i + 1;
++  int *q = m[i];
++  int eq = (p == q);
++  /*@ check eq == 0; */
++  return eq;
++}
++
++int main(void) {
++  if (v == 0) return test_addr_index();
++  if (v == 1) return test_addr_field();
++  return test_startof();
++}
+diff --git a/plugins/eva/tests/value/oracle/equality_addrof_kill.0.res.oracle b/plugins/eva/tests/value/oracle/equality_addrof_kill.0.res.oracle
+new file mode 100644
+index 00000000..837053db
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/equality_addrof_kill.0.res.oracle
+@@ -0,0 +1,95 @@
++[kernel] Parsing equality_addrof_kill.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++[eva:progress] 
++  computing for function test_addr_index <- main.
++  Called from equality_addrof_kill.c:41.
++[eva:alarm] equality_addrof_kill.c:14: Warning: check got status unknown.
++[eva:progress] Recording results for test_addr_index
++[eva:progress] Done for function test_addr_index
++[eva:progress] 
++  computing for function test_addr_field <- main.
++  Called from equality_addrof_kill.c:42.
++[eva:progress] equality_addrof_kill.c:25: check got status valid.
++[eva:progress] Recording results for test_addr_field
++[eva:progress] Done for function test_addr_field
++[eva:progress] 
++  computing for function test_startof <- main.
++  Called from equality_addrof_kill.c:43.
++[eva:alarm] equality_addrof_kill.c:36: Warning: check got status unknown.
++[eva:progress] Recording results for test_startof
++[eva:progress] Done for function test_startof
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_addr_field:
++  s1.x ∈ {1}
++    .y ∈ {2}
++  s2.x ∈ {3}
++    .y ∈ {4}
++  s3.x ∈ {5}
++    .y ∈ {6}
++  ptr ∈ {{ &s3 }}
++  p ∈ {{ &s1.y ; &s2.y }}
++  q ∈ {{ &s3.y }}
++  eq ∈ {0}
++[eva:final-states] Values at end of function test_addr_index:
++  a[0] ∈ {10}
++   [1] ∈ {20}
++   [2] ∈ {30}
++   [3] ∈ {40}
++  i ∈ {1; 2}
++  p ∈ {{ &a{[0], [1]} }}
++  q ∈ {{ &a{[1], [2]} }}
++  eq ∈ {0; 1}
++[eva:final-states] Values at end of function test_startof:
++  m[0][0] ∈ {1}
++   [0][1] ∈ {2}
++   [1][0] ∈ {3}
++   [1][1] ∈ {4}
++   [2][0] ∈ {5}
++   [2][1] ∈ {6}
++  i ∈ {1; 2}
++  p ∈ {{ &m{[0][0], [1][0]} }}
++  q ∈ {{ &m{[1][0], [2][0]} }}
++  eq ∈ {0; 1}
++[eva:final-states] Values at end of function main:
++  __retres ∈ {0; 1}
++[from] Computing for function test_addr_field
++[from] Done for function test_addr_field
++[from] Computing for function test_addr_index
++[from] Done for function test_addr_index
++[from] Computing for function test_startof
++[from] Done for function test_startof
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function test_addr_field:
++  \result FROM v
++[from] Function test_addr_index:
++  \result FROM v
++[from] Function test_startof:
++  \result FROM v
++[from] Function main:
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_addr_field:
++    s1; s2; s3; ptr; tmp; p; q; eq
++[inout] Inputs for function test_addr_field:
++    v
++[inout] Out (internal) for function test_addr_index:
++    a[0..3]; i; tmp; p; q; eq
++[inout] Inputs for function test_addr_index:
++    v
++[inout] Out (internal) for function test_startof:
++    m[0..2][0..1]; i; tmp; p; q; eq
++[inout] Inputs for function test_startof:
++    v
++[inout] Out (internal) for function main:
++    tmp; tmp_0; tmp_1; __retres
++[inout] Inputs for function main:
++    v
+-- 
+2.47.3
+

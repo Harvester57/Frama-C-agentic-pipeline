@@ -1,0 +1,346 @@
+From 75119a317f59324410ec1847743d9303a72caa15 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:37:43 +0000
+Subject: [PATCH] [eva] multidim: check for integer wraparound in symbolic
+ bounds
+
+In the multidim domain, Bound.of_exp normalized C expressions x + c,
+c + x, and x - c into mathematical bounds Exp (x, c) without checking
+whether the operation could wrap around modulo 2^N, Bound.linearity
+treated wrapping addition/subtraction/negation as mathematically linear,
+and Cell_memory.Model.update_var_references rewrote bounds on i = i + c
+without checking whether the increment could wrap. On unsigned wraparound
+(such as a[i + 4294967295u] with i == 1, or i-- at i == 0), multidim
+disagreed with cvalue and reduced a valid array read to bottom with zero
+alarms.
+
+- Add Bound.may_overflow (respecting -warn-unsigned-overflow and
+  -warn-signed-overflow) and guard normalization in Bound.of_exp.
+- Reject wrapping integer operators in Bound.linearity when the
+  subexpression depends on the target variable.
+- Guard bound rewriting in Cell_memory.Model.update_var_references with
+  Bound.may_overflow on both the operation type and the destination
+  variable type.
+- Add regression test plugins/eva/tests/value/multidim_unsigned_wrap.c.
+---
+ .../eva/src/domains/multidim/cell_memory.ml   | 26 +++++---
+ .../eva/src/domains/multidim/segmentation.ml  | 58 +++++++++++++----
+ .../eva/src/domains/multidim/segmentation.mli |  3 +-
+ .../eva/src/domains/multidim/typed_memory.ml  |  6 +-
+ .../eva/tests/value/multidim_unsigned_wrap.c  | 33 ++++++++++
+ .../multidim_unsigned_wrap.0.res.oracle       | 62 +++++++++++++++++++
+ 6 files changed, 163 insertions(+), 25 deletions(-)
+ create mode 100644 plugins/eva/tests/value/multidim_unsigned_wrap.c
+ create mode 100644 plugins/eva/tests/value/oracle/multidim_unsigned_wrap.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/multidim/cell_memory.ml b/plugins/eva/src/domains/multidim/cell_memory.ml
+index 3bf37ed6..496293ec 100644
+--- a/plugins/eva/src/domains/multidim/cell_memory.ml
++++ b/plugins/eva/src/domains/multidim/cell_memory.ml
+@@ -231,6 +231,7 @@ struct
+ 
+   let update_var_references ~oracle (dst : Cil_types.varinfo)
+       (src : Eva_ast.exp option) (base_map,tracked : t) =
++    let int_oracle = convert_oracle oracle in
+     let incr =
+       let open Option.Operators in
+       let* expr = src in
+@@ -238,13 +239,23 @@ struct
+         | Lval { node = Var v, NoOffset } -> Cil_datatype.Varinfo.equal dst v
+         | _ -> false
+       in
++      let check_no_wrap typ e delta =
++        let v = Int_val.add_singleton delta (int_oracle e) in
++        if Segmentation.Bound.may_overflow typ v ||
++           Segmentation.Bound.may_overflow dst.vtype v
++        then None
++        else Some delta
++      in
+       match expr.node with
+-      | BinOp ((PlusA|PlusPI), e1, e2, _typ) when is_dst e1 ->
+-        Eva_ast.fold_to_integer e2
+-      | BinOp ((PlusA|PlusPI), e1, e2, _typ) when is_dst e2 ->
+-        Eva_ast.fold_to_integer e1
+-      | BinOp ((MinusA|MinusPI), e1, e2, _typ) when is_dst e1 ->
+-        Option.map Z.neg (Eva_ast.fold_to_integer e2)
++      | BinOp ((PlusA|PlusPI), e1, e2, typ) when is_dst e1 ->
++        let* c = Eva_ast.fold_to_integer e2 in
++        check_no_wrap typ e1 c
++      | BinOp ((PlusA|PlusPI), e1, e2, typ) when is_dst e2 ->
++        let* c = Eva_ast.fold_to_integer e1 in
++        check_no_wrap typ e2 c
++      | BinOp ((MinusA|MinusPI), e1, e2, typ) when is_dst e1 ->
++        let* c = Eva_ast.fold_to_integer e2 in
++        check_no_wrap typ e1 (Z.neg c)
+       | _ -> None
+     in
+     (* [oracle] must be the oracle before the (non-invertible)
+@@ -253,8 +264,7 @@ struct
+     let referers = snd (MemoryMap.find_or_top base_map (Base.of_varinfo dst)) in
+     let update_ref base base_map =
+       let update (memory, refs) =
+-        let oracle = convert_oracle oracle in
+-        BaseModel.incr_bound ~oracle dst incr memory, refs
++        BaseModel.incr_bound ~oracle:int_oracle dst incr memory, refs
+       in
+       MemoryMap.replace (Option.map update) base base_map
+     in
+diff --git a/plugins/eva/src/domains/multidim/segmentation.ml b/plugins/eva/src/domains/multidim/segmentation.ml
+index 292e3e99..5c2c8861 100644
+--- a/plugins/eva/src/domains/multidim/segmentation.ml
++++ b/plugins/eva/src/domains/multidim/segmentation.ml
+@@ -133,6 +133,30 @@ struct
+   exception UnsupportedBoundExpression
+   exception NonLinear
+ 
++  let can_overflow typ =
++    match Eval_typ.integer_range ~ptr:false typ with
++    | None -> false
++    | Some ir ->
++      if ir.i_signed
++      then not (Kernel.SignedOverflow.get ())
++      else not (Kernel.UnsignedOverflow.get ())
++
++  let may_overflow typ int_val =
++    match Eval_typ.integer_range ~ptr:false typ with
++    | None -> false
++    | Some ir ->
++      let alarm =
++        if ir.i_signed
++        then Kernel.SignedOverflow.get ()
++        else Kernel.UnsignedOverflow.get ()
++      in
++      if alarm then false
++      else
++        let min = Eval_typ.range_lower_bound ir in
++        let max = Eval_typ.range_upper_bound ir in
++        let range = Int_val.inject_range (Some min) (Some max) in
++        not (Int_val.is_included int_val range)
++
+   (* Find a coefficient before vi in exp *)
+   let rec linearity vi (exp : Eva_ast.exp) =
+     match exp.node with
+@@ -143,17 +167,20 @@ struct
+       then Z.one
+       else Z.zero
+     | Lval _ -> raise UnsupportedBoundExpression
+-    | UnOp (Neg, e, _typ) ->
+-      Z.neg (linearity vi e)
++    | UnOp (Neg, e, typ) ->
++      let l = linearity vi e in
++      if Z.is_zero l then Z.zero
++      else if can_overflow typ then raise NonLinear
++      else Z.neg l
+     | UnOp (_, e, _typ) | CastE (_typ, e) ->
+       if Z.is_zero (linearity vi e)
+       then Z.zero
+       else raise NonLinear
+-    | BinOp (op, e1, e2, _typ) ->
++    | BinOp (op, e1, e2, typ) ->
+       let l1 = linearity vi e1 and l2 = linearity vi e2 in
+       match op with
+-      | PlusA|PlusPI -> Z.add l1 l2
+-      | MinusA|MinusPI -> Z.sub l1 l2
++      | PlusA|PlusPI when not (can_overflow typ) -> Z.add l1 l2
++      | MinusA|MinusPI when not (can_overflow typ) -> Z.sub l1 l2
+       | _ ->
+         if Z.(is_zero l1 && is_zero l2)
+         then Z.zero
+@@ -163,29 +190,34 @@ struct
+     (* Check that the linearity of any variable is not hidden into a mem access *)
+     ignore (linearity Var.dummy exp)
+ 
+-  let of_exp (exp : Eva_ast.exp) =
++  let of_exp ~oracle (exp : Eva_ast.exp) =
+     check_support exp;
+-    (* Normalizes x + c, c + x and x - c *)
++    (* Normalizes x + c, c + x and x - c when the operation cannot wrap *)
+     match Eva_ast.fold_to_integer exp with
+     | Some i -> Const i
+     | None ->
++      let normalize typ e c =
++        if may_overflow typ (Int_val.add_singleton c (oracle e))
++        then Exp (exp, Z.zero)
++        else Exp (e, c)
++      in
+       match exp.node with
+-      | BinOp ((PlusA|PlusPI), e1, e2, _typ) ->
++      | BinOp ((PlusA|PlusPI), e1, e2, typ) ->
+         begin match Eva_ast.(fold_to_integer e1, fold_to_integer e2) with
+-          | None, Some i -> Exp (e1, i)
+-          | Some i, None -> Exp (e2, i)
++          | None, Some i -> normalize typ e1 i
++          | Some i, None -> normalize typ e2 i
+           | _ -> Exp (exp, Z.zero)
+         end
+-      | BinOp ((MinusA|MinusPI), e1, e2, _typ) ->
++      | BinOp ((MinusA|MinusPI), e1, e2, typ) ->
+         begin match Eva_ast.fold_to_integer e2 with
+-          | Some i -> Exp (e1, Z.neg i)
++          | Some i -> normalize typ e1 (Z.neg i)
+           | None -> Exp (exp, Z.zero)
+         end
+       | _ -> Exp (exp, Z.zero)
+ 
+   let _of_ptr ~base_offset e =
+     (* TODO: verify type compatibility between e and base_offset *)
+-    match of_exp e with
++    match of_exp ~oracle:no_oracle e with
+     | Exp (e, c) -> Ptroffset (e, base_offset, c)
+     | Const _ -> assert false (* should not happen ? even with absolute addresses ? *)
+     | Ptroffset _ -> assert false (* Not produced by of_exp *)
+diff --git a/plugins/eva/src/domains/multidim/segmentation.mli b/plugins/eva/src/domains/multidim/segmentation.mli
+index 704ec629..430c283c 100644
+--- a/plugins/eva/src/domains/multidim/segmentation.mli
++++ b/plugins/eva/src/domains/multidim/segmentation.mli
+@@ -20,7 +20,8 @@ module Bound :
+ sig
+   type t
+   exception UnsupportedBoundExpression
+-  val of_exp : Eva_ast.exp -> t
++  val may_overflow : Cil_types.typ -> Int_val.t -> bool
++  val of_exp : oracle:oracle -> Eva_ast.exp -> t
+   val of_integer : Z.t -> t
+   val succ : t -> t
+ end
+diff --git a/plugins/eva/src/domains/multidim/typed_memory.ml b/plugins/eva/src/domains/multidim/typed_memory.ml
+index fe1aa7f1..4a034650 100644
+--- a/plugins/eva/src/domains/multidim/typed_memory.ml
++++ b/plugins/eva/src/domains/multidim/typed_memory.ml
+@@ -425,7 +425,7 @@ struct
+             let open Option.Operators in
+             let+ lb, ub =
+               try
+-                Some (Bound.of_exp l, Bound.of_exp u)
++                Some (Bound.of_exp ~oracle l, Bound.of_exp ~oracle u)
+               with Bound.UnsupportedBoundExpression ->
+                 let+ lv = oracle l |> Int_val.min_int
+                 and+ uv = oracle u |> Int_val.max_int in
+@@ -475,7 +475,7 @@ struct
+             let open TopBottom.Operators in
+             let* lb, ub, weak =
+               try
+-                `Value (Bound.of_exp l, Bound.(succ (of_exp u)), weak)
++                `Value (Bound.of_exp ~oracle l, Bound.(succ (of_exp ~oracle u)), weak)
+               with Bound.UnsupportedBoundExpression ->
+                 let+ lv = oracle l |> Int_val.min_int |> Top.of_option
+                 and+ uv = oracle u |> Int_val.max_int |> Top.of_option in
+@@ -523,7 +523,7 @@ struct
+     let add_segmentation_bounds ~oracle ~typ bounds =
+       let convert_bound exp =
+         try
+-          Some (Bound.of_exp exp)
++          Some (Bound.of_exp ~oracle exp)
+         with Bound.UnsupportedBoundExpression -> None
+       in
+       let bounds = List.filter_map convert_bound bounds in
+diff --git a/plugins/eva/tests/value/multidim_unsigned_wrap.c b/plugins/eva/tests/value/multidim_unsigned_wrap.c
+new file mode 100644
+index 00000000..3bc30353
+--- /dev/null
++++ b/plugins/eva/tests/value/multidim_unsigned_wrap.c
+@@ -0,0 +1,33 @@
++/* run.config*
++   STDOPT: +"-eva-domains multidim"
++*/
++
++volatile int selector;
++
++int test_bound_wrap(void) {
++  int a[10] = {0};
++  unsigned i = 1;
++  a[i + 4294967295u] = 7;
++  /*@ check a[0] == 7; */
++  return a[0];
++}
++
++int test_incr_wrap(void) {
++  int a[10] = {0};
++  unsigned i = 0;
++  a[i] = 7;
++  i--;
++  /*@ check a[0] == 7; */
++  return a[0];
++}
++
++int main(void) {
++  int r1 = 7, r2 = 7;
++  if (selector != 1) {
++    r1 = test_bound_wrap();
++  }
++  if (selector != 2) {
++    r2 = test_incr_wrap();
++  }
++  return (r1 == 7 && r2 == 7) ? 0 : 1;
++}
+diff --git a/plugins/eva/tests/value/oracle/multidim_unsigned_wrap.0.res.oracle b/plugins/eva/tests/value/oracle/multidim_unsigned_wrap.0.res.oracle
+new file mode 100644
+index 00000000..b5e46f65
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/multidim_unsigned_wrap.0.res.oracle
+@@ -0,0 +1,62 @@
++[kernel] Parsing multidim_unsigned_wrap.c (with preprocessing)
++[eva:experimental] Warning: The multidim domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  selector ∈ [--..--]
++[eva:progress] 
++  computing for function test_bound_wrap <- main.
++  Called from multidim_unsigned_wrap.c:27.
++[eva:progress] multidim_unsigned_wrap.c:11: check got status valid.
++[eva:progress] Recording results for test_bound_wrap
++[eva:progress] Done for function test_bound_wrap
++[eva:progress] 
++  computing for function test_incr_wrap <- main.
++  Called from multidim_unsigned_wrap.c:30.
++[eva:progress] multidim_unsigned_wrap.c:20: check got status valid.
++[eva:progress] Recording results for test_incr_wrap
++[eva:progress] Done for function test_incr_wrap
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_bound_wrap:
++  a[0] ∈ {7}
++   [1..9] ∈ {0}
++  i ∈ {1}
++  __retres ∈ {7}
++[eva:final-states] Values at end of function test_incr_wrap:
++  a[0] ∈ {7}
++   [1..9] ∈ {0}
++  i ∈ {4294967295}
++  __retres ∈ {7}
++[eva:final-states] Values at end of function main:
++  r1 ∈ {7}
++  r2 ∈ {7}
++[from] Computing for function test_bound_wrap
++[from] Done for function test_bound_wrap
++[from] Computing for function test_incr_wrap
++[from] Done for function test_incr_wrap
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function test_bound_wrap:
++  \result FROM \nothing
++[from] Function test_incr_wrap:
++  \result FROM \nothing
++[from] Function main:
++  \result FROM selector
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_bound_wrap:
++    a[0..9]; i; __retres
++[inout] Inputs for function test_bound_wrap:
++    \nothing
++[inout] Out (internal) for function test_incr_wrap:
++    a[0..9]; i; __retres
++[inout] Inputs for function test_incr_wrap:
++    \nothing
++[inout] Out (internal) for function main:
++    r1; r2; tmp
++[inout] Inputs for function main:
++    selector
+-- 
+2.47.3
+

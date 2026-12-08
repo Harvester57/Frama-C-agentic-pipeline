@@ -1,0 +1,439 @@
+From bf0329b01c6b77e6cfb25f4babece499eaabc1fb Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Fri, 4 Dec 2026 01:06:46 +0000
+Subject: [PATCH] [e-acsl] map FFloat32 and FFloat64 to float/double in assert
+ registration
+
+Assert.fkind_to_string (plugins/e-acsl/src/code_generator/assert.ml)
+formatted float kinds with Printer.pp_fkind instead of matching fkind
+exhaustively like ikind_to_string does. Since Frama-C 33.0 added
+FFloat32 and FFloat64 (printed as "_Float32" and "_Float64"), any
+_Float32 or _Float64 expression registered in an E-ACSL assertion
+generated an invalid call to __e_acsl_assert_register__Float32 or
+__e_acsl_assert_register__Float64 and crashed with:
+
+  Unexpected error (E_ACSL__Rtl.Symbols.Unregistered("__e_acsl_assert_register__Float32"))
+
+Replace fkind_to_string with an explicit exhaustive match mapping
+FFloat | FFloat32 to "float", FDouble | FFloat64 to "double", and
+FLongDouble to "longdouble" (removing the separate FLongDouble special
+case in add_pending_register_data). Smart_stmt.do_call already casts the
+argument to the RTL parameter type (float or double).
+
+Regression test: plugins/e-acsl/tests/arith/float32_float64.c.
+---
+ plugins/e-acsl/src/code_generator/assert.ml   |   6 +-
+ plugins/e-acsl/tests/arith/float32_float64.c  |  43 +++
+ .../arith/oracle/float32_float64.0.res.oracle |  10 +
+ .../arith/oracle/gen_float32_float64.0.c      | 288 ++++++++++++++++++
+ .../float32_float64.0.e-acsl.err.log          |  12 +
+ 5 files changed, 357 insertions(+), 2 deletions(-)
+ create mode 100644 plugins/e-acsl/tests/arith/float32_float64.c
+ create mode 100644 plugins/e-acsl/tests/arith/oracle/float32_float64.0.res.oracle
+ create mode 100644 plugins/e-acsl/tests/arith/oracle/gen_float32_float64.0.c
+ create mode 100644 plugins/e-acsl/tests/arith/oracle_dev/float32_float64.0.e-acsl.err.log
+
+diff --git a/plugins/e-acsl/src/code_generator/assert.ml b/plugins/e-acsl/src/code_generator/assert.ml
+index 6b3cbdf1..1fb61609 100644
+--- a/plugins/e-acsl/src/code_generator/assert.ml
++++ b/plugins/e-acsl/src/code_generator/assert.ml
+@@ -124,7 +124,10 @@ let ikind_to_string = function
+   | IInt128 -> "int128"
+   | IUInt128 -> "uint128"
+ 
+-let fkind_to_string fk = Format.asprintf "%a" Printer.pp_fkind fk
++let fkind_to_string = function
++  | FFloat | FFloat32 -> "float"
++  | FDouble | FFloat64 -> "double"
++  | FLongDouble -> "longdouble"
+ 
+ let add_pending_register_data ~loc { data_ptr } name e =
+   let ty = Cil.typeOf e in
+@@ -137,7 +140,6 @@ let add_pending_register_data ~loc { data_ptr } name e =
+       let ty = Ast_types.C.unroll ty in
+       match ty.tnode with
+       | TInt ikind -> ikind_to_string ikind, [ Cil.zero ~loc; e ]
+-      | TFloat FLongDouble -> "longdouble", [ e ]
+       | TFloat fk -> fkind_to_string fk, [ e ]
+       | TPtr _ -> "ptr", [ e ]
+       | TArray _ -> "array", [ e ]
+diff --git a/plugins/e-acsl/tests/arith/float32_float64.c b/plugins/e-acsl/tests/arith/float32_float64.c
+new file mode 100644
+index 00000000..9918055a
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/float32_float64.c
+@@ -0,0 +1,43 @@
++/* run.config
++   COMMENT: _Float32 and _Float64 value registration in assertions
++*/
++
++typedef _Float32 f32_t;
++typedef _Float64 f64_t;
++
++struct pair {
++  _Float32 a;
++  _Float64 b;
++};
++
++/*@ requires x >= 0.0f32;
++    ensures \result >= x; */
++_Float32 inc_f32(_Float32 x) {
++  return x + 1.0f32;
++}
++
++/*@ requires y >= 0.0f64;
++    ensures \result >= y; */
++_Float64 inc_f64(_Float64 y) {
++  return y + 1.0f64;
++}
++
++int main(void) {
++  _Float32 f32 = 1.5f32;
++  _Float64 f64 = 2.5f64;
++  f32_t tf32 = 3.5f32;
++  f64_t tf64 = 4.5f64;
++  struct pair p = { 1.0f32, 2.0f64 };
++  //@ assert f32 == 1.5f32;
++  //@ assert f64 == 2.5f64;
++  //@ assert tf32 == 3.5f32;
++  //@ assert tf64 == 4.5f64;
++  //@ assert p.a + p.b == 3.0;
++  _Float32 r32 = inc_f32(f32);
++  _Float64 r64 = inc_f64(f64);
++  //@ assert r32 == 2.5f32;
++  //@ assert r64 == 3.5f64;
++  //@ check f32 == 0.0f32;
++  //@ check f64 == 0.0f64;
++  return 0;
++}
+diff --git a/plugins/e-acsl/tests/arith/oracle/float32_float64.0.res.oracle b/plugins/e-acsl/tests/arith/oracle/float32_float64.0.res.oracle
+new file mode 100644
+index 00000000..802be37b
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/oracle/float32_float64.0.res.oracle
+@@ -0,0 +1,10 @@
++[e-acsl] beginning translation.
++[e-acsl] translation done in project "e-acsl".
++[eva:alarm] float32_float64.c:35: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] float32_float64.c:40: Warning: 
++  function __e_acsl_assert, behavior non_blocking: precondition got status invalid.
++[eva:alarm] float32_float64.c:40: Warning: check got status invalid.
++[eva:alarm] float32_float64.c:41: Warning: 
++  function __e_acsl_assert, behavior non_blocking: precondition got status invalid.
++[eva:alarm] float32_float64.c:41: Warning: check got status invalid.
+diff --git a/plugins/e-acsl/tests/arith/oracle/gen_float32_float64.0.c b/plugins/e-acsl/tests/arith/oracle/gen_float32_float64.0.c
+new file mode 100644
+index 00000000..dceb7bd1
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/oracle/gen_float32_float64.0.c
+@@ -0,0 +1,288 @@
++/* Generated by Frama-C */
++#include "pthread.h"
++#include "stddef.h"
++#include "stdint.h"
++#include "stdio.h"
++#include "time.h"
++extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
++
++typedef _Float32 f32_t;
++typedef _Float64 f64_t;
++struct pair {
++   _Float32 a ;
++   _Float64 b ;
++};
++/*@ requires x >= 0.0f32;
++    ensures \result >= \old(x); */
++_Float32 __gen_e_acsl_inc_f32(_Float32 x);
++
++_Float32 inc_f32(_Float32 x)
++{
++  _Float32 __retres;
++  __retres = x + 1.0f32;
++  return __retres;
++}
++
++/*@ requires y >= 0.0f64;
++    ensures \result >= \old(y); */
++_Float64 __gen_e_acsl_inc_f64(_Float64 y);
++
++_Float64 inc_f64(_Float64 y)
++{
++  _Float64 __retres;
++  __retres = y + 1.0f64;
++  return __retres;
++}
++
++int main(void)
++{
++  int __retres;
++  __e_acsl_memory_init((int *)0,(char ***)0,8UL);
++  _Float32 f32 = 1.5f32;
++  _Float64 f64 = 2.5f64;
++  f32_t tf32 = 3.5f32;
++  f64_t tf64 = 4.5f64;
++  struct pair p = {.a = 1.0f32, .b = 2.0f64};
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data,"f32",
++                                   (float)f32);
++    __gen_e_acsl_assert_data.blocking = 1;
++    __gen_e_acsl_assert_data.kind = "Assertion";
++    __gen_e_acsl_assert_data.pred_txt = "f32 == 1.5f32";
++    __gen_e_acsl_assert_data.file = "float32_float64.c";
++    __gen_e_acsl_assert_data.fct = "main";
++    __gen_e_acsl_assert_data.line = 31;
++    __e_acsl_assert((double)f32 == 1.5,& __gen_e_acsl_assert_data);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
++  }
++  /*@ assert f32 == 1.5f32; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_2,"f64",
++                                    (double)f64);
++    __gen_e_acsl_assert_data_2.blocking = 1;
++    __gen_e_acsl_assert_data_2.kind = "Assertion";
++    __gen_e_acsl_assert_data_2.pred_txt = "f64 == 2.5f64";
++    __gen_e_acsl_assert_data_2.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_2.fct = "main";
++    __gen_e_acsl_assert_data_2.line = 32;
++    __e_acsl_assert(f64 == (_Float64)2.5,& __gen_e_acsl_assert_data_2);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
++  }
++  /*@ assert f64 == 2.5f64; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_3 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_3,"tf32",
++                                   (float)tf32);
++    __gen_e_acsl_assert_data_3.blocking = 1;
++    __gen_e_acsl_assert_data_3.kind = "Assertion";
++    __gen_e_acsl_assert_data_3.pred_txt = "tf32 == 3.5f32";
++    __gen_e_acsl_assert_data_3.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_3.fct = "main";
++    __gen_e_acsl_assert_data_3.line = 33;
++    __e_acsl_assert((double)tf32 == 3.5,& __gen_e_acsl_assert_data_3);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
++  }
++  /*@ assert tf32 == 3.5f32; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_4 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_4,"tf64",
++                                    (double)tf64);
++    __gen_e_acsl_assert_data_4.blocking = 1;
++    __gen_e_acsl_assert_data_4.kind = "Assertion";
++    __gen_e_acsl_assert_data_4.pred_txt = "tf64 == 4.5f64";
++    __gen_e_acsl_assert_data_4.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_4.fct = "main";
++    __gen_e_acsl_assert_data_4.line = 34;
++    __e_acsl_assert(tf64 == (f64_t)4.5,& __gen_e_acsl_assert_data_4);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_4);
++  }
++  /*@ assert tf64 == 4.5f64; */ ;
++  {
++    __e_acsl_mpq_t __gen_e_acsl_p;
++    __e_acsl_mpq_t __gen_e_acsl_p_2;
++    __e_acsl_mpq_t __gen_e_acsl_add;
++    __e_acsl_mpq_t __gen_e_acsl_;
++    int __gen_e_acsl_eq;
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_5 =
++      {.values = (void *)0};
++    __gmpq_init(__gen_e_acsl_p);
++    __gmpq_set_d(__gen_e_acsl_p,(double)p.a);
++    __gmpq_init(__gen_e_acsl_p_2);
++    __gmpq_set_d(__gen_e_acsl_p_2,(double)p.b);
++    __gmpq_init(__gen_e_acsl_add);
++    __gmpq_add(__gen_e_acsl_add,
++               (__e_acsl_mpq_struct const *)(__gen_e_acsl_p),
++               (__e_acsl_mpq_struct const *)(__gen_e_acsl_p_2));
++    __gmpq_init(__gen_e_acsl_);
++    __gmpq_set_d(__gen_e_acsl_,3.);
++    __gen_e_acsl_eq = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_add),
++                                 (__e_acsl_mpq_struct const *)(__gen_e_acsl_));
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_5,"p.a",
++                                   (float)p.a);
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_5,"p.b",
++                                    (double)p.b);
++    __gen_e_acsl_assert_data_5.blocking = 1;
++    __gen_e_acsl_assert_data_5.kind = "Assertion";
++    __gen_e_acsl_assert_data_5.pred_txt = "p.a + p.b == 3.0";
++    __gen_e_acsl_assert_data_5.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_5.fct = "main";
++    __gen_e_acsl_assert_data_5.line = 35;
++    __e_acsl_assert(__gen_e_acsl_eq == 0,& __gen_e_acsl_assert_data_5);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_5);
++    __gmpq_clear(__gen_e_acsl_p);
++    __gmpq_clear(__gen_e_acsl_p_2);
++    __gmpq_clear(__gen_e_acsl_add);
++    __gmpq_clear(__gen_e_acsl_);
++  }
++  /*@ assert p.a + p.b == 3.0; */ ;
++  _Float32 r32 = __gen_e_acsl_inc_f32(f32);
++  _Float64 r64 = __gen_e_acsl_inc_f64(f64);
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_6 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_6,"r32",
++                                   (float)r32);
++    __gen_e_acsl_assert_data_6.blocking = 1;
++    __gen_e_acsl_assert_data_6.kind = "Assertion";
++    __gen_e_acsl_assert_data_6.pred_txt = "r32 == 2.5f32";
++    __gen_e_acsl_assert_data_6.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_6.fct = "main";
++    __gen_e_acsl_assert_data_6.line = 38;
++    __e_acsl_assert((double)r32 == 2.5,& __gen_e_acsl_assert_data_6);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_6);
++  }
++  /*@ assert r32 == 2.5f32; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_7 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_7,"r64",
++                                    (double)r64);
++    __gen_e_acsl_assert_data_7.blocking = 1;
++    __gen_e_acsl_assert_data_7.kind = "Assertion";
++    __gen_e_acsl_assert_data_7.pred_txt = "r64 == 3.5f64";
++    __gen_e_acsl_assert_data_7.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_7.fct = "main";
++    __gen_e_acsl_assert_data_7.line = 39;
++    __e_acsl_assert(r64 == (_Float64)3.5,& __gen_e_acsl_assert_data_7);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
++  }
++  /*@ assert r64 == 3.5f64; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_8 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_8,"f32",
++                                   (float)f32);
++    __gen_e_acsl_assert_data_8.blocking = 0;
++    __gen_e_acsl_assert_data_8.kind = "Assertion";
++    __gen_e_acsl_assert_data_8.pred_txt = "f32 == 0.0f32";
++    __gen_e_acsl_assert_data_8.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_8.fct = "main";
++    __gen_e_acsl_assert_data_8.line = 40;
++    __e_acsl_assert((double)f32 == 0.,& __gen_e_acsl_assert_data_8);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
++  }
++  /*@ check f32 == 0.0f32; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_9 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_9,"f64",
++                                    (double)f64);
++    __gen_e_acsl_assert_data_9.blocking = 0;
++    __gen_e_acsl_assert_data_9.kind = "Assertion";
++    __gen_e_acsl_assert_data_9.pred_txt = "f64 == 0.0f64";
++    __gen_e_acsl_assert_data_9.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_9.fct = "main";
++    __gen_e_acsl_assert_data_9.line = 41;
++    __e_acsl_assert(f64 == (_Float64)0.,& __gen_e_acsl_assert_data_9);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
++  }
++  /*@ check f64 == 0.0f64; */ ;
++  __retres = 0;
++  __e_acsl_memory_clean();
++  return __retres;
++}
++
++/*@ requires y >= 0.0f64;
++    ensures \result >= \old(y); */
++_Float64 __gen_e_acsl_inc_f64(_Float64 y)
++{
++  _Float64 __gen_e_acsl_at;
++  _Float64 __retres;
++  {
++    __gen_e_acsl_at = y;
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data,"y",(double)y);
++    __gen_e_acsl_assert_data.blocking = 1;
++    __gen_e_acsl_assert_data.kind = "Precondition";
++    __gen_e_acsl_assert_data.pred_txt = "y >= 0.0f64";
++    __gen_e_acsl_assert_data.file = "float32_float64.c";
++    __gen_e_acsl_assert_data.fct = "inc_f64";
++    __gen_e_acsl_assert_data.line = 19;
++    __e_acsl_assert(y >= (_Float64)0.,& __gen_e_acsl_assert_data);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
++  }
++  __retres = inc_f64(y);
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_2,"\\result",
++                                    (double)__retres);
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_2,"\\old(y)",
++                                    (double)__gen_e_acsl_at);
++    __gen_e_acsl_assert_data_2.blocking = 1;
++    __gen_e_acsl_assert_data_2.kind = "Postcondition";
++    __gen_e_acsl_assert_data_2.pred_txt = "\\result >= \\old(y)";
++    __gen_e_acsl_assert_data_2.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_2.fct = "inc_f64";
++    __gen_e_acsl_assert_data_2.line = 20;
++    __e_acsl_assert(__retres >= __gen_e_acsl_at,& __gen_e_acsl_assert_data_2);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
++    return __retres;
++  }
++}
++
++/*@ requires x >= 0.0f32;
++    ensures \result >= \old(x); */
++_Float32 __gen_e_acsl_inc_f32(_Float32 x)
++{
++  _Float32 __gen_e_acsl_at;
++  _Float32 __retres;
++  {
++    __gen_e_acsl_at = x;
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data,"x",(float)x);
++    __gen_e_acsl_assert_data.blocking = 1;
++    __gen_e_acsl_assert_data.kind = "Precondition";
++    __gen_e_acsl_assert_data.pred_txt = "x >= 0.0f32";
++    __gen_e_acsl_assert_data.file = "float32_float64.c";
++    __gen_e_acsl_assert_data.fct = "inc_f32";
++    __gen_e_acsl_assert_data.line = 13;
++    __e_acsl_assert((double)x >= 0.,& __gen_e_acsl_assert_data);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
++  }
++  __retres = inc_f32(x);
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
++      {.values = (void *)0};
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_2,"\\result",
++                                   (float)__retres);
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_2,"\\old(x)",
++                                   (float)__gen_e_acsl_at);
++    __gen_e_acsl_assert_data_2.blocking = 1;
++    __gen_e_acsl_assert_data_2.kind = "Postcondition";
++    __gen_e_acsl_assert_data_2.pred_txt = "\\result >= \\old(x)";
++    __gen_e_acsl_assert_data_2.file = "float32_float64.c";
++    __gen_e_acsl_assert_data_2.fct = "inc_f32";
++    __gen_e_acsl_assert_data_2.line = 14;
++    __e_acsl_assert(__retres >= __gen_e_acsl_at,& __gen_e_acsl_assert_data_2);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
++    return __retres;
++  }
++}
++
++
+diff --git a/plugins/e-acsl/tests/arith/oracle_dev/float32_float64.0.e-acsl.err.log b/plugins/e-acsl/tests/arith/oracle_dev/float32_float64.0.e-acsl.err.log
+new file mode 100644
+index 00000000..1998012b
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/oracle_dev/float32_float64.0.e-acsl.err.log
+@@ -0,0 +1,12 @@
++float32_float64.c: In function 'main'
++float32_float64.c:40: Error: Assertion failed:
++	The failing predicate is:
++	f32 ≡ 0.0f32.
++	With values at failure point:
++	- f32: 1.500000e+00
++float32_float64.c: In function 'main'
++float32_float64.c:41: Error: Assertion failed:
++	The failing predicate is:
++	f64 ≡ 0.0f64.
++	With values at failure point:
++	- f64: 2.500000e+00
+-- 
+2.47.3
+

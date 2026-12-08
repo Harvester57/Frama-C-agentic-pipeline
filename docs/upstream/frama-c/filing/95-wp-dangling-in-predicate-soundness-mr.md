@@ -1,7 +1,7 @@
 # [wp] compile predicate and inductive definitions without polarity
 
 - Source branch: `fix/wp-predicate-nopolarity` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/95-wp-dangling-in-predicate-soundness.patch`](../patches/95-wp-dangling-in-predicate-soundness.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/95-wp-dangling-in-predicate-soundness.patch`](../patches/95-wp-dangling-in-predicate-soundness.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -27,6 +27,41 @@ with `false` or `true` and emitted the corrupted formula as an equivalence or in
 result, `non_escaping(s, n)` collapsed to `n <= 0`, both `\allocable(p)` and `!\allocable(p)`
 predicates collapsed to `false`, and inductive cases with unsupported premises became
 unconditionally true, allowing WP to prove `ensures \false;` and unprovable goals as Valid.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`, and out of the box with `#include <string.h>` via `non_escaping(s, n)`):
+
+```c
+/*@
+  predicate non_escaping_like{L}(void *s, integer n) =
+    \forall integer i; 0 <= i < n ==> !\dangling((char *)s + i);
+  predicate is_alloc(void *p) = \allocable(p);
+  predicate not_alloc(void *p) = !\allocable(p);
+  inductive ind_alloc(void *p) {
+    case c_alloc: \forall void *p; \allocable(p) ==> ind_alloc(p);
+  }
+*/
+
+/*@ requires n > 0; requires non_escaping_like(s, n); assigns \nothing; ensures \false; */
+void f_dangling_req(void *s, int n) {}
+
+/*@ requires is_alloc(p); assigns \nothing; ensures \false; */
+void f_alloc_req(void *p) {}
+
+/*@ assigns \nothing; ensures !not_alloc(p); */
+void f_not_alloc_ens(void *p) {}
+
+/*@ assigns \nothing; ensures ind_alloc(p); */
+void f_ind_ens(void *p) {}
+```
+
+```sh
+frama-c -wp -wp-cache none repro.c
+```
+
+- **Before:** WP proves all 4 unsound postconditions Valid (16 / 16 proved goals with Alt-Ergo and Z3).
+- **Expected / after:** all 4 postconditions remain unproved (12 / 16 proved goals: terminating, exit, and assigns only).
 
 ## Change
 
@@ -52,7 +87,9 @@ unconditionally true, allowing WP to prove `ensures \false;` and unprovable goal
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), upstream `master` at `382121def1`:
+All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), verified on upstream `master` at `28dbd8c23b` (originally drafted on `382121def1`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p plugins/wp/tests/wp_acsl` passes cleanly with zero diffs on existing oracles.
 
 - **Standalone reproducer (`95-wp-dangling-in-predicate-soundness.c`, 4 unsound postconditions):**
   - Before (on `master` `382121def1` with Alt-Ergo and Z3 5.4.1, and on 34.0~beta): 16 / 16 goals

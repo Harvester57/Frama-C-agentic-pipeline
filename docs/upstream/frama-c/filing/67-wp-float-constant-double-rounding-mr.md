@@ -1,7 +1,7 @@
 # [wp] avoid double rounding when converting rational constants to float32
 
 - Source branch: `fix/wp-float-constant-double-rounding` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/67-wp-float-constant-double-rounding.patch`](../patches/67-wp-float-constant-double-rounding.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/67-wp-float-constant-double-rounding.patch`](../patches/67-wp-float-constant-double-rounding.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,11 +11,36 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
 `Cfloat.qmake` (`plugins/wp/src/Cfloat.ml:131`) converted exact rationals `Q.t` to `Float32` by computing `fmake Float32 (Q.to_float q)`, rounding first to binary64 `double` and then a second time to binary32 `float`. Constants near a binary32 midpoint (or just below the `FLT_MAX` overflow midpoint) were rounded to the wrong `float`, causing Qed to prove `(float)1.0000000596046447753906250000000000000001 == 1.0` and `(float)1152921573326323713LL == 1152921504606846976.0`, and to refute `(float)340282356779733661637539395458142568447.0 == FLT_MAX`.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+/*@ check lemma dr_acsl:
+      (float)1.0000000596046447753906250000000000000001 == 1.0;
+    check lemma dr_fltmax_true:
+      (float)340282356779733661637539395458142568447.0
+      == 340282346638528859811704183484516925440.0; */
+
+/*@ ensures \result == 1152921504606846976.0; */
+float to_float(void) {
+  long long x = 1152921573326323713LL; /* 2^60 + 2^36 + 1 */
+  return (float)x;
+}
+```
+
+```sh
+frama-c -wp -wp-prover none -wp-print repro.c
+```
+
+- **Before:** Qed proves `dr_acsl` and `to_float`'s wrong postcondition (`Prove: true.`) and refutes `dr_fltmax_true` (`Prove: false.`).
+- **Expected / after:** Qed proves `dr_fltmax_true` (`Prove: true.`) and refutes `dr_acsl` and `to_float` (`Prove: false.`).
 
 ## Change
 
@@ -34,7 +59,9 @@ Interaction with open merge requests:
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5, Zarith 1.14, gcc 14.2.0), upstream `master` at `189053d4a2`:
+All on Debian 13 (OCaml 5.5, Zarith 1.14, gcc 14.2.0), verified on upstream `master` at `28dbd8c23b` (originally drafted on `189053d4a2`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p plugins/wp/tests/wp_acsl` passes cleanly with zero diffs on existing oracles. Stacks cleanly via `git am --3way` with `!59` and `fix/wp-non-finite-float-constant`.
 
 - **Reproducer (6 goals covering ACSL midpoint, `FLT_MAX` threshold, subnormal midpoint, and C `(float)` cast of `2^60 + 2^36 + 1`):**
   - Before (stock `master` `189053d4a2` and stock `34.0~beta`): 6 of 6 goals fail.

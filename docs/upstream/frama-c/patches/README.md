@@ -265,3 +265,300 @@ with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero f
   Z3 5.4.1 `QF_FPBV` (3 lemmas `unsat` across `Float16`/`Float32`/`Float64`), passes
   `./dev/test.sh -p tests/misc` and `plugins/eva/tests/float` with 0 existing oracle diffs, and
   stacks cleanly on top of `91`.
+
+**`100-*` (2026-12-03, not filed; WP feature request)** is one clean `git format-patch` commit
+(`db1c5c46`) on upstream `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`, authored and committed
+with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes
+(all 23 new test/oracle files `100644`):
+
+- **`100` (`100-wp-prover-schedule.patch`):** adds opt-in `-wp-prover-schedule` (`staged`, `fast`,
+  `parallel`/`""`, and explicit `<prover>:<budget>,...`) across 5 OCaml files under
+  `plugins/wp/src/` (`wp_parameters.{mli,ml}`, `ProverTask.{mli,ml}`, `register.ml`, `+165 / -8`
+  lines) plus `plugins/wp/tests/wp_plugin/prover_schedule.i`, `prover_schedule_cache.i`,
+  `prover_schedule_cache.sh`, and 20 oracles. Passes full `./dev/test.sh -p plugins/wp -- -j 8`
+  (`371` test files, 0 existing oracle diffs), new `qualif` tests (`prover_schedule.i` and
+  `prover_schedule_cache.i`), `dune runtest -j 4 plugins/wp/src`, and clean `git am --keep-non-patch`
+  on pristine `382121def1`.
+
+**`101-*` and `102-*` (2026-12-03, not filed; Soundness CI Prototype 2 `share/libc` audit)** are
+two clean `git format-patch` commits on upstream `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`,
+authored and committed with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with
+zero file-mode changes:
+
+- **`101` (`2585fd49`):** adds `reads format[0..strlen(format)];` to `format_length` in
+  `share/libc/stdio.h:228-230` (net 0 line delta, stacking 4-way with `72`, `76`, and `96`), and
+  adds `tests/libc/format_length_wp.c` (+ oracle). Passes `./dev/test.sh -p tests/libc`,
+  `tests/variadic`, `plugins/e-acsl/tests/libc` (0 existing oracle diffs), and
+  `./dev/check-files.sh -p HEAD~1` (`Lint 3 file(s)`).
+- **`102` (`0a619a62`):** adds `reads format[0..];` to `wformat_length` in
+  `share/libc/wchar.h:246` (net 0 line delta), and adds `tests/libc/wformat_length_wp.c` (+ oracle).
+  Passes `./dev/test.sh -p tests/libc`, `tests/variadic`, `plugins/e-acsl/tests/libc` (0 existing
+  oracle diffs), and `./dev/check-files.sh -p HEAD~1` (`Lint 3 file(s)`).
+
+**2026-12-04, upstream `master` at `28dbd8c23b` (23 soundness MRs `!60`–`!82` opened):**
+all 24 Kernel/Eva, WP, and Libc soundness packages (`44`, `56`, `57`, `64`–`68`, `72`–`75`, `89`,
+`91`–`99`, `101`+`102`) were verified on `framac-master-audit:28dbd8c`. `56-*` and `68-*` were
+re-exported on `28dbd8c23b` with refreshed decimal-float warning oracles for upstream commit
+`e2fd4d38`; `94-*` was rebased on `28dbd8c23b` (34 files, passing `tests/libc`,
+`plugins/eva/tests/builtins`, `plugins/wp/tests/wp_acsl`, and `plugins/e-acsl/tests`); and
+`101-102-libc-format-length-reads.patch` (6 files) combines `101` and `102` into one single-commit
+patch for `!70` while keeping the individual `101-*` and `102-*` patches intact for
+`tools/sync_opam_patches.py`. All 23 branches were built with `make_branches.sh`, pushed to
+`Harvester57/frama-c`, and opened as `!60`–`!82` (`Related to #2832`). In addition, a check of
+recent `master` commits up to `28dbd8c23b` showed that `58` (`H7`, `logic_typing.ml`) was
+independently fixed on `master` by commit `261491d1` (`5dfd0ad7` / `!6009`; patch kept only for
+`34.0~beta` in `opam/`), and `55` (`H14`, Eva `numerors` literal parsing) was rebased on `28dbd8c23b` (`26650798fa`, 5 files, on
+top of `9c34e464`, preserving `dr.i` and `parse.i` and passing both `plugins/eva/tests/numerors`
+and `-c numerors plugins/eva/tests/float`) and opened as `!83` (`Related to #2832`).
+
+**`103-*` and `104-*` (2026-12-04, not filed; Soundness CI Prototype 3 differential fuzzer; `105` is
+issue-only)** are two clean `git format-patch` commits on upstream `master`
+`382121def1e508b3c80c6a126d18a0e9cb7f21af`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes:
+
+- **`103` (`bf0329b0`):** replaces `Format.asprintf "%a" Printer.pp_fkind` in `Assert.fkind_to_string`
+  (`plugins/e-acsl/src/code_generator/assert.ml`) with an exhaustive match mapping
+  `FFloat | FFloat32` to `"float"`, `FDouble | FFloat64` to `"double"`, and `FLongDouble` to
+  `"longdouble"`, and adds `plugins/e-acsl/tests/arith/float32_float64.c` (+ 3 oracles). Passes
+  full `./dev/test.sh -p plugins/e-acsl -- -j 8` (0 existing oracle diffs) and `dev` arith tests.
+- **`104` (`5377f4c6`):** adds `__e_acsl_mpq_set_d` in
+  `plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.{h,c}` (checking `isfinite(d)`
+  and calling `private_abort` with a clear diagnostic instead of GMP `SIGFPE`), routes non-constant
+  float/double-to-`mpq_t` assignments in `Gmp.generic_assign`
+  (`plugins/e-acsl/src/code_generator/gmp.ml`) through `__e_acsl_mpq_set_d`, adds
+  `plugins/e-acsl/tests/arith/non_finite_float.c` (+ 3 oracles), and updates 7 existing `gen_*.c`
+  oracles. Passes full `./dev/test.sh -p plugins/e-acsl -- -j 8` and `dev` arith tests.
+
+**2026-12-05, upstream `master` at `438c6df4` and `pub/meta` at `0549954` (29 remaining bug MRs opened: `!84`–`!110`, `pub/meta!2`, `pub/meta!3`):**
+all 27 remaining `pub/frama-c` bug patches (`43`, `50`–`54`, `59`–`62`, `69`–`71`, `76`–`87`, `103`,
+`104`) were verified on `master` `438c6df4` and both `pub/meta` bug patches (`47`, `48`) were
+verified on `pub/meta` `0549954` (default and `fold` configurations of `tests/meta` and
+`tests/meta-wp`). Six `pub/frama-c` patches were rebased or had their oracles refreshed on
+`438c6df4` and re-exported with zero file-mode changes: `51-*` and `80-*` (float warning oracle
+format for `e2fd4d38`), `52-*` (3-way rebase + 5 refreshed E-ACSL oracles, full `plugins/e-acsl`
+passes), `54-*` (rebased `typing.ml` onto `0e0cd12f` + `d7907a77`, confirmed fail-before on
+`438c6df4`, full `plugins/e-acsl` passes), and `60-*` and `82-*` (refreshed oracles for
+`4dcac4ea`). All 27 `pub/frama-c` branches and 2 `pub/meta` branches were built inside Linux
+Docker with the GitLab noreply address (1 commit each, exact file counts, 0 mode changes), pushed
+to `Harvester57/frama-c` and `Harvester57/meta`, and opened as `!84`–`!110` (`Related to #2832.`)
+and `pub/meta!2`, `pub/meta!3` (`Related to pub/frama-c#2832.`).
+
+**`106-*` through `109-*` (2026-12-05, opened as `!111`–`!114`, `Related to #2832.`; Kernel / Eva
+`Offsetmap` & `V_Or_Uninitialized` formal-verification findings)** are four clean `git format-patch`
+commits on upstream `master` `438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes and
+passing `./dev/check-files.sh -p HEAD~1` (with `ocp-indent 1.10.0` and `headache 1.08`):
+
+- **`106` (`!111`, `f3dc2ddfe4`, 4 files):** returns `` `Bottom `` at entry of `Offsetmap.Make.paste_slice`
+  (`src/kernel/services/abstract_interp/offsetmap.ml`) when `validity` is `Base.Invalid` or
+  `Ival.is_bottom offsets` holds, before checking `Z.is_zero size` and calling
+  `Ival.min_max_r_mod`, and adds `tests/misc/offsetmap_paste_slice_bottom.{i,ml}` + oracle. Passes
+  full `tests/misc` and `plugins/eva/tests/value` (0 existing oracle diffs).
+- **`107` (`!112`, `44da3d4d8f`, 4 files):** returns `true` for `Tr_offset.Overlap _` in
+  `Offsetmap.Make.update_aux_tr_offsets_approximates`
+  (`src/kernel/services/abstract_interp/offsetmap.ml`), and adds
+  `tests/misc/offsetmap_update_under_overlap.{i,ml}` + oracle. Passes full `tests/misc` (0 existing
+  oracle diffs).
+- **`108` (`!113`, `6b984cf714`, 4 files):** joins flags via `(get_flags t1) land (get_flags t2)` in
+  `Cvalue.V_Or_Uninitialized.widen` (`src/kernel/services/abstract_interp/cvalue.ml`), and adds
+  `tests/misc/v_or_uninitialized_widen.{i,ml}` + oracle. Passes full `tests/misc` and
+  `plugins/eva/tests/value` (0 existing oracle diffs).
+- **`109` (`!114`, `b201fe3d11`, 6 files):** replaces `size >~ new_node_size` in
+  `Offsetmap.Make.update_itv_with_rem` with `same_write_slot ()` (`Z.ediv (new_offset -~ offset)
+  size = Z.ediv (write_max -~ offset) size`), passes `size = Z.one` alongside the topified value in
+  `update_aux_tr_offsets` when `period mod size <> 0`, and adds
+  `tests/misc/offsetmap_update_itv_isotropic.{i,ml}` and
+  `plugins/eva/tests/value/weak_isotropic_update.c` + oracles. Passes full `tests/misc` and
+  `plugins/eva/tests/value` (0 existing oracle diffs).
+- **Stacking:** `106`, `107`, and `109` all touch `offsetmap.ml` and apply cleanly together via
+  `git am --3way --keep-non-patch` with all 4 regression tests and full `tests/misc` +
+  `plugins/eva/tests/value` passing.
+
+**`112-*` through `114-*` (2026-12-05, not filed; Eva Octagons formal-verification findings)** are
+three clean `git format-patch` commits on upstream `master`
+`438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes and
+passing `./dev/check-files.sh -p HEAD~1`:
+
+- **`112` (`66b7369f1c`, 3 files):** moves `Memory_zone.intersects lvalue_deps.data
+  lvalue_deps.indirect` ahead of `State.sub_delta` and `assign_interval` in
+  `Octagons.Domain.assign_variable` (`plugins/eva/src/domains/octagons.ml`), removing the variable
+  when data and indirect zones overlap, and adds `plugins/eva/tests/value/octagon_self_indirect.c`
+  + oracle.
+- **`113` (3 files):** skips `right_linearized` in `Octagons.Rewriting.rewrite` when pointer
+  element size differs from 1 byte, scales `MinusPP` intervals by `bytesSizeOf (direct_pointed
+  e1.typ)` in `Rewriting.make_octagons` (`plugins/eva/src/domains/octagons.ml`), and adds
+  `plugins/eva/tests/value/octagon_minuspp_scale.c` + oracle.
+- **`114` (`8835db75`, 3 files):** adds a `BinOp (Ne, e1, e2, _)` branch in
+  `Octagons.Rewriting.evaluate_through_octagons` (`plugins/eva/src/domains/octagons.ml`), and adds
+  `plugins/eva/tests/value/octagon_eval_ne.c` + oracle.
+- **Stacking:** `112`, `113`, and `114` all touch `plugins/eva/src/domains/octagons.ml` and apply
+  cleanly together via `git am --3way --keep-non-patch`, passing all existing octagon tests
+  (`octagons.c`, `octagons-pointers-simple.c`, `octagons-pointers-intermediate.c`,
+  `octagons-pointers.c`), all 3 new regression tests, and `./dev/check-files.sh -p HEAD~3`.
+
+**`115-*` through `122-*` and `124-*` through `126-*` (2026-12-05, not filed; Kernel findings of the
+`Engine_core` and `Model_core` differential probes; number `123` is unused)** are eleven clean
+`git format-patch` commits on upstream `master` `438c6df4c2ad8f2de022cf866ed56a30e685117a`,
+authored and committed with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with
+zero file-mode changes and passing `./dev/check-files.sh -p HEAD~1`:
+
+- **`115` (4 files):** hashes `Emitter_with_properties` through `Usable_emitter.hash` in
+  `src/kernel/services/ast_data/property_status.ml`, and adds
+  `plugins/report/tests/report/stale_status_tuning_revert.i` with two configurations + oracles.
+- **`116` (4 files):** asks `Addresses.Bits.overlaps` for a partial overlap only when both sizes
+  are equal, in `Locations.overlaps` (`locations.ml`); test `tests/misc/locations_overlaps_partial_sizes`.
+- **`117` (4 files):** uses `decide_fast_inclusion` only when `V.default_is_bottom` in
+  `Lmap_bitwise.is_included_map` (`lmap_bitwise.ml`); test `tests/misc/lmap_bitwise_is_included_default`.
+- **`118` (4 files):** guards `exact` with `Locations.cardinal_zero_or_one` in `Lmap.add_binding`
+  (`lmap.ml`); test `tests/misc/lmap_add_binding_exact_imprecise`.
+- **`119` (4 files):** the same guard in `Lmap_bitwise.add_binding_loc` (`lmap_bitwise.ml`); test
+  `tests/misc/lmap_bitwise_add_binding_loc_exact`.
+- **`120` (4 files):** returns `Top` when either argument of `Lmap.merge` is `Top` (`lmap.ml`);
+  test `tests/misc/lmap_merge_into_top`.
+- **`121` (4 files):** returns the state unchanged for a size of 0 in the imprecise-destination
+  branch of `Lmap.paste_offsetmap` (`lmap.ml`); test `tests/misc/lmap_paste_zero_size_garbled`.
+- **`122` (4 files):** rounds the bounds to the congruence before comparing them in
+  `Ival.inject_interval` (`ival.ml`); test `tests/misc/ival_inject_interval_empty_congruence`.
+- **`124` (4 files):** uses `size - 1` as upper bound and binds nothing for a base of size 0 in
+  `Memory_zone.of_bases` (`memory_zone.ml`); test `tests/misc/memory_zone_of_bases`.
+- **`125` (4 files):** matches the bottom map before a top zone in `Lmap_bitwise` `find`,
+  `add_binding` and `add_binding_loc` (`lmap_bitwise.ml`); test `tests/misc/lmap_bitwise_bottom_top_zone`.
+- **`126` (4 files):** sets the flag of `Lmap.paste_offsetmap` only when `Offsetmap.paste_slice`
+  returns an offsetmap (`lmap.ml`); test `tests/misc/lmap_paste_all_invalid`.
+- **Tests:** each test of `116` to `126` is a kernel API test (`tests/misc/<name>.i` with
+  `MODULE: @PTEST_NAME@`, `<name>.ml`, one oracle); the `.ml` is the file of `../repro/`.
+- **Stacking:** `118`, `120`, `121` and `126` touch `lmap.ml`, and `117`, `119` and `125` touch
+  `lmap_bitwise.ml`. The eleven patches apply together in numeric order via
+  `git am --3way --keep-non-patch`, with `tests/misc` and `plugins/report/tests` passing and
+  `./dev/check-files.sh -p HEAD~11` passing. The whole default ptests configuration
+  (`./dev/test.sh -p`) passes with zero oracle diffs on the source changes of `116` to `126`
+  together, and on `115` alone.
+
+**`127-*` and `128-*` (2026-12-06, not filed; Eva Gauges findings of the `Gauges_core`
+differential probe)** are two clean `git format-patch` commits on upstream `master`
+`438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes and
+passing `./dev/check-files.sh -p HEAD~1`:
+
+- **`127` (3 files):** checks `ir.i_bits >= (pointer_range ()).i_bits` in the non-null base branch
+  of `fits_in_type` (`plugins/eva/src/domains/gauges/gauges_domain.ml`), raising `Untranslatable`
+  on pointer casts to narrower integer types, and adds
+  `plugins/eva/tests/value/gauges_pointer_narrow_cast.c` + oracle.
+- **`128` (3 files):** restricts the `SignedOverflow` / `UnsignedOverflow` shortcut in
+  `fits_in_type` (`plugins/eva/src/domains/gauges/gauges_domain.ml`) to `TSInt`, keeping the
+  `Base.null` range check active for `TSPtr` under `-warn-unsigned-overflow`, and adds
+  `plugins/eva/tests/value/gauges_absolute_pointer_wrap.c` + oracle.
+- **Stacking:** `127` and `128` touch non-overlapping lines of `gauges_domain.ml` and apply
+  cleanly together via `git am --3way --keep-non-patch`, passing both new regression tests,
+  `plugins/eva/tests/value/gauges.c` (default and `-c gauges` configs), and
+  `./dev/check-files.sh -p HEAD~2`.
+
+**`129-*` through `137-*` (2026-12-06, not filed; Eva Equality and Multidim findings of
+`Equality_core` and `Multidim_core`)** are nine clean `git format-patch` commits on upstream
+`master` `438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes and
+each passing `./dev/check-files.sh -p HEAD~1` and its domain ptests (`equality.c`, `multidim.c`,
+`multidim-relations.c`):
+
+- **`129` (`hcexprs.ml` + `equality_addrof_kill.c`):** recurses into `Mem` hosts and `Index`
+  offsets in `syntactic_lvalues` and delegates `AddrOf`/`StartOf` in `E.replace`.
+- **`130` (`equality_domain.ml` + `equality_recursive_unscope.c`):** keeps `modified_zone`
+  unchanged on `Hcexprs.Deleted` in `Make.kill`.
+- **`131` (`equality.ml` + `equality_set_union_choose.{i,ml}`):** adds `bind_all` in
+  `transitive_closure` and skips empty equalities in `Set.choose` (stacks cleanly with `129` and
+  `130`).
+- **`132` (`segmentation.{mli,ml}`, `typed_memory.ml`, `cell_memory.ml` + `multidim_unsigned_wrap.c`):**
+  adds `Bound.may_overflow`/`can_overflow` guards in `Bound.of_exp`, `Bound.linearity`, and
+  `Cell_memory.Model.update_var_references`.
+- **`133` (`segmentation.ml` + `multidim_addrof_bounds.c`):** raises `UnsupportedBoundExpression`
+  on `AddrOf`/`StartOf` in `Bound.linearity`.
+- **`134` (`cell_memory.ml` + `multidim_stale_referers.c`):** propagates referees in `replace`,
+  retains referenced variables in `set_tracking`, and implements `Model.relate` + `overwrite`
+  bound invalidation for memexec.
+- **`135` (`typed_memory.ml` + `multidim_union_padding.c`):** joins `u.union_padding` in
+  `ProtoMemory.raw`.
+- **`136` (`abstract_offset.{mli,ml}`, `cell_location.ml` + `multidim_pointer_index_range.c`):**
+  passes `~base_typ` to `Abstract_offset.add_index` and validates the shifted index range with
+  `assert_valid_index`.
+- **`137` (`segmentation.{mli,ml}`, `typed_memory.ml` + `multidim_partition_empty_crash.c`):**
+  exposes `Bound.lt` and requires a strictly ordered pair in `add_segmentation_bounds` before
+  calling `A.single` (stacks cleanly with `135` and `136`).
+
+**`138-*` through `152-*` (2026-12-06, not filed; Eva findings across `Cvalue_core`, `MemExec_core`,
+`SubdividedEval_core`, `BitwiseOffsm_core`, and `Taint_core`; `153` is issue-only)** are fifteen
+clean `git format-patch` commits on upstream `master` `438c6df4c2ad8f2de022cf866ed56a30e685117a`,
+authored and committed with `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with
+zero file-mode changes and each passing `./dev/check-files.sh -p HEAD~1`:
+
+- **`138` (`cvalue_forward.ml` + `cvalue_assume_pointer_float.{i,ml}`):** handles `Float` values at
+  `Base.null` in `assume_pointer`.
+- **`139` (`octagons.ml` + `octagon_recursive_modified.c`):** applies `Recursion.revert` to
+  `post.modified` before `kill` in `Octagons.Domain.finalize_call` (stacks cleanly after `112`–`114`,
+  passing `octagons*.c` and `recursion.c`).
+- **`140` (`subdivided_evaluation.ml` + `subdiv_volatile.c`):** excludes `volatile_expr` lvalues in
+  `Make.make_info_list` (full 419-test `plugins/eva/tests/value` passes).
+- **`141` (`offsm_value.ml` + `offsm_merge_list_rem.{i,ml}`):** reduces shifted slice remainders modulo
+  `size_v` with `Rel.erem` in `merge_list`.
+- **`142` (`offsm_value.ml` + `offsm_indeterminate.{i,ml}`):** preserves indeterminate flags in
+  `read_bit`, `sign_bit`, and `signed_default`.
+- **`143` (`offsm_value.ml` + `bitwise_shift_cast.c`):** strengthens `CVal` on shifts,
+  `rewrap_integer`, and `forward_cast` in the reduced product (full `plugins/eva/tests/value` under
+  `-c bitwise` passes).
+- **`144` (`offsm_value.ml` + `offsm_bnot_float.{i,ml}`):** reinterprets float slices in `bnot`.
+- **`145` (`offsm_value.ml` + `offsm_merge_list_size_mismatch.{i,ml}`):** returns `Top` on width
+  mismatch in `merge_list` / `map2`.
+- **`146` (`offsm_domain.ml` + `offsm_domain_store_top_size.{i,ml}`):** falls back to `kill` when
+  `loc.size` is `` `Top `` in `D.store`.
+- **`147` (`taint_domain.ml` + `taint_is_included.c` + `secure_flow/loop3` oracles):** checks
+  `assume_stmts` and `tainted_call` in `LatticeSingleTaint.is_included`.
+- **`148` (`taint_domain.ml` + `taint_call_fnptr.c` + `secure_flow/funcall12` oracle):** checks
+  indirect `Mem callee_exp` taint in `TransferSingleTaint.start_call`.
+- **`149` (`taint_domain.ml` + `taint_logic_assign.c` + `value/secureflow` oracle):** fixes control
+  scope, LHS `Eval_terms.tlval_deps` taint, and indirect `\from` classification in
+  `logic_assign_per_taint` / `logic_assign`.
+- **`150` (`taint_domain.ml` + `taint_auto_buffer.c`):** taints full valid buffer suffix for
+  `char *` and `void *` arguments in `TransferSingleTaint.arg_to_zone`.
+- **`151` (`taint_domain.ml` + `taint_recursive_unscope.c`):** applies and reverts `recursion`
+  substitutions and `base_withdrawal` in `TransferSingleTaint.{start_call,finalize_call}`.
+- **`152` (`taint_domain.ml` + `taint_memexec_acsl.c`):** tracks `MultiTaint.acsl_bases` across calls
+  so `Domain.filter` preserves ACSL-tainted bases across `Mem_exec` cache hits.
+- **Stacking:** `141`–`146` stack cleanly via `git am --3way --keep-non-patch` (passing
+  `./dev/check-files.sh -p HEAD~6`, all 6 new tests, `bitwise*` default/`-c bitwise` tests, and all
+  6 installed reproducers). `147`–`152` stack cleanly via `git am --3way --keep-non-patch` (passing
+  `./dev/check-files.sh -p HEAD~6`, all 6 new tests, `value/secureflow.c`, `plugins/eva/tests/secure_flow`,
+  and all 6 installed reproducers). `112`–`114` + `139` stack cleanly (passing
+  `./dev/check-files.sh -p HEAD~4`, `octagons*.c`, `recursion.c`, and all 4 installed reproducers).
+
+**`154-*` through `164-*` (2026-12-06, not filed; Eva findings across `BuiltinsMem_core` and
+`SymbolicLocs_core`)** are eleven clean `git format-patch` commits on upstream `master`
+`438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes and
+each passing `./dev/check-files.sh -p HEAD~1`:
+
+- **`154` (`builtins_memory.ml` + `memset_imprecise_oob.c`):** adds `Model.is_reachable` guard in
+  `frama_c_memset_imprecise`.
+- **`155` (`builtins_memory.ml` + `is_base_aligned.c`):** guards `is_aligned_by` with
+  `Z.gt alignment Z.zero`.
+- **`156` (`builtins_string.ml` + `string_periodic.c`):** rounds `min` up via `Z.round_up_to_r` and
+  guards `Ival.is_singleton_int` in `read_exact_char`.
+- **`157` (`builtins_string.ml` + `string_null_base.c`):** uses `Cvalue.V.join Cvalue.V.singleton_zero`
+  in `return_pointer`.
+- **`158` (`builtins_string.ml` + `string_return_top.{i,ml}`):** catches `Abstract_interp.Error_Top`
+  in `return_top`.
+- **`159` (`builtins_malloc.ml` + `vla_imprecise.c`):** computes `strong = card_to_remove <= 1` in
+  `frama_c_vla_free`.
+- **`160` (`builtins_malloc.ml` + `realloc_imprecise_copy.c`):** copies existing `bases` via
+  `realloc_copy_one` in `realloc_imprecise_weakest`.
+- **`161` (`builtins_malloc.ml` + `calloc_overflow.c`):** uses `Bit_utils.max_byte_address ()` in
+  `zero_to_max_bytes` and narrows `size` in `calloc_builtin`.
+- **`162` (`symbolic_locs.ml` + `symbolic_locs_memexec.c`):** restricts `Memory.filter` to zone
+  bases and resolves overlapping keys in `K2V.merge`.
+- **`163` (`symbolic_locs.ml` + `symbolic_locs_free.c`):** handles `Eval.Frees` in `D.logic_assign`.
+- **`164` (`symbolic_locs.ml` + `symbolic_locs_recursion.c`):** removes recursion base dependencies
+  across zone, `v_deps`, and `syntactic_deps` in `start_call` and `finalize_call`.
+- **Stacking:** `154`–`161` stack cleanly via `git am --3way --keep-non-patch` (passing
+  `./dev/check-files.sh -p HEAD~8`, `plugins/eva/tests/builtins`, and all 8 installed reproducers).
+  `162`–`164` stack cleanly via `git am --3way --keep-non-patch` (passing `./dev/check-files.sh -p HEAD~3`,
+  `plugins/eva/tests/value`, `plugins/eva/tests/builtins`, `-c symblocs`, and all 3 installed
+  reproducers).

@@ -1,4 +1,4 @@
-From c3b2e961166d229960a072c6a476b95753cc0d71 Mon Sep 17 00:00:00 2001
+From c249620490aebc74fc7e67a3d79cfd6675da5ab4 Mon Sep 17 00:00:00 2001
 From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
 Date: Sun, 22 Nov 2026 23:54:05 +0000
 Subject: [PATCH] [kernel] avoid double rounding when parsing hexadecimal float
@@ -15,7 +15,7 @@ Subject: [PATCH] [kernel] avoid double rounding when parsing hexadecimal float
  create mode 100644 tests/misc/oracle/hex_float_rounding.0.res.oracle
 
 diff --git a/src/lib/floating_point/typed_float.ml b/src/lib/floating_point/typed_float.ml
-index 7f9fc35d91..7f9a23c427 100644
+index 7f9fc35d..7f9a23c4 100644
 --- a/src/lib/floating_point/typed_float.ml
 +++ b/src/lib/floating_point/typed_float.ml
 @@ -418,23 +418,51 @@ let normalize integral fractional exponent format =
@@ -139,7 +139,7 @@ index 7f9fc35d91..7f9a23c427 100644
            let integral   = Str.matched_group 2 str in
 diff --git a/tests/misc/hex_float_rounding.c b/tests/misc/hex_float_rounding.c
 new file mode 100644
-index 0000000000..f62ef9a925
+index 00000000..f62ef9a9
 --- /dev/null
 +++ b/tests/misc/hex_float_rounding.c
 @@ -0,0 +1,45 @@
@@ -190,34 +190,34 @@ index 0000000000..f62ef9a925
 +}
 diff --git a/tests/misc/oracle/hex_float_rounding.0.err.oracle b/tests/misc/oracle/hex_float_rounding.0.err.oracle
 new file mode 100644
-index 0000000000..e69de29bb2
+index 00000000..e69de29b
 diff --git a/tests/misc/oracle/hex_float_rounding.0.res.oracle b/tests/misc/oracle/hex_float_rounding.0.res.oracle
 new file mode 100644
-index 0000000000..ffac1640f1
+index 00000000..b91309c6
 --- /dev/null
 +++ b/tests/misc/oracle/hex_float_rounding.0.res.oracle
 @@ -0,0 +1,57 @@
 +[kernel] Parsing hex_float_rounding.c (with preprocessing)
 +[kernel:parser:decimal-float] hex_float_rounding.c:8: Warning: 
-+  Floating-point constant 0x1.0000010000000001p0f is not represented exactly. Will use 0x1.0000020000000p0.
++  Floating-point constant 0x1.0000010000000001p0f is not represented exactly. Will use 0x1.0000020000000p0 (printed as 1.00000011921).
 +[kernel:parser:decimal-float] hex_float_rounding.c:9: Warning: 
-+  Floating-point constant 0x1.0000010000000001p0f is not represented exactly. Will use 0x1.0000020000000p0.
++  Floating-point constant 0x1.0000010000000001p0f is not represented exactly. Will use 0x1.0000020000000p0 (printed as 1.00000011921).
 +[kernel:parser:decimal-float] hex_float_rounding.c:10: Warning: 
-+  Floating-point constant 0x1.0000010000000001p0f32 is not represented exactly. Will use 0x1.0000020000000p0.
++  Floating-point constant 0x1.0000010000000001p0f32 is not represented exactly. Will use 0x1.0000020000000p0 (printed as 1.00000011921).
 +[kernel:parser:decimal-float] hex_float_rounding.c:16: Warning: 
-+  Floating-point constant 0x1.000001p0f is not represented exactly. Will use 0x1.0000000000000p0.
++  Floating-point constant 0x1.000001p0f is not represented exactly. Will use 0x1.0000000000000p0 (printed as 1.).
 +[kernel:parser:decimal-float] hex_float_rounding.c:17: Warning: 
-+  Floating-point constant 0x1.000003p0f is not represented exactly. Will use 0x1.0000040000000p0.
++  Floating-point constant 0x1.000003p0f is not represented exactly. Will use 0x1.0000040000000p0 (printed as 1.00000023842).
 +[kernel:parser:decimal-float] hex_float_rounding.c:22: Warning: 
-+  Floating-point constant 0x1.0000000000000001p-150f is not represented exactly. Will use 0x1.0000000000000p-149.
++  Floating-point constant 0x1.0000000000000001p-150f is not represented exactly. Will use 0x1.0000000000000p-149 (printed as 1.40129846432e-45).
 +[kernel:parser:decimal-float] hex_float_rounding.c:23: Warning: 
-+  Floating-point constant 0x1p-150f is not represented exactly. Will use 0x0.0000000000000p0.
++  Floating-point constant 0x1p-150f is not represented exactly. Will use 0x0.0000000000000p0 (printed as 0.).
 +[kernel:parser:decimal-float] hex_float_rounding.c:24: Warning: 
-+  Floating-point constant 0x1.8p-149f is not represented exactly. Will use 0x1.0000000000000p-148.
++  Floating-point constant 0x1.8p-149f is not represented exactly. Will use 0x1.0000000000000p-148 (printed as 2.80259692865e-45).
 +[kernel:parser:decimal-float] hex_float_rounding.c:30: Warning: 
-+  Floating-point constant 0x1.fffffeffffffffffffp127f is not represented exactly. Will use 0x1.fffffe0000000p127.
++  Floating-point constant 0x1.fffffeffffffffffffp127f is not represented exactly. Will use 0x1.fffffe0000000p127 (printed as 3.40282346639e+38).
 +[kernel:parser:decimal-float] hex_float_rounding.c:34: Warning: 
-+  Floating-point constant 0x1.0000000000000800000000000001p0 is not represented exactly. Will use 0x1.0000000000001p0.
++  Floating-point constant 0x1.0000000000000800000000000001p0 is not represented exactly. Will use 0x1.0000000000001p0 (printed as 1.).
 +[eva] Analyzing a complete application starting at main
 +[eva:initial-state] Values of globals at initialization
 +  
@@ -256,3 +256,4 @@ index 0000000000..ffac1640f1
 +  ----------------------------------------------------------------------------
 -- 
 2.47.3
+

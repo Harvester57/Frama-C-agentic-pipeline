@@ -1,7 +1,7 @@
 # [libc] sigaction: assign *oldact from __fc_sigaction[signum] and use \old
 
 - Source branch: `fix/libc-sigaction-oldact-contract` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/73-libc-sigaction-oldact-contract.patch`](../patches/73-libc-sigaction-oldact-contract.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/73-libc-sigaction-oldact-contract.patch`](../patches/73-libc-sigaction-oldact-contract.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -21,6 +21,34 @@ In `share/libc/signal.h:247-253`, the `sigaction` contract assigned `*oldact` fr
 `\old(__fc_sigaction[signum])`. In Eva, installing a non-null handler while saving `oldact`
 triggered `[eva:ensures-false]` and stopped propagation (`NON TERMINATING FUNCTION`), and querying
 an installed handler with `act == NULL` marked `old.sa_handler == h1` invalid.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <signal.h>
+
+void h1(int s) { (void)s; }
+void h2(int s) { (void)s; }
+
+int main(void) {
+  struct sigaction a = {0}, b = {0}, old = {0};
+  a.sa_handler = h1;
+  b.sa_handler = h2;
+  sigaction(SIGINT, &a, 0);
+  sigaction(SIGINT, &b, &old);
+  //@ assert old_is_h1: old.sa_handler == h1;
+  return 0;
+}
+```
+
+```sh
+frama-c -eva repro.c
+```
+
+- **Before:** Eva emits `[eva:ensures-false]` and marks `main` `NON TERMINATING FUNCTION` (and querying with `act == NULL` marks `old.sa_handler == h1` invalid).
+- **Expected / after:** no `ensures-false` or garbled-mix warning; all statements of `main` are reached and `old_is_h1` stays reachable.
 
 ## Change
 
@@ -40,7 +68,9 @@ an installed handler with `act == NULL` marked `old.sa_handler == h1` invalid.
 
 ## Testing
 
-Validated on a fresh build of `master` `189053d4a2` (Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+Validated on a fresh build of `master` `28dbd8c23b` (originally drafted on `189053d4a2`; Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/libc` passes cleanly with zero unintended oracle diffs.
 
 - **Reproducer (`73-libc-sigaction-oldact-contract.sh`):** fails before on both `189053d4a2` and
   `34.0~beta` (`RESULT: bug present (3 of 3 checks fail)`); passes after installing the patch

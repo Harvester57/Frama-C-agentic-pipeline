@@ -1,8 +1,11 @@
 # E-ACSL: an `\old` or `\at` Term Is Evaluated at Its Label Even When a Guard Makes It Unneeded
 
-**Status:** draft, not filed, no package number. Filing is paused until the maintainers answer on
+**Status:** draft, packaged as **105** (issue-only; not filed). Filing is paused until the maintainers answer on
 [#2832](https://git.frama-c.com/pub/frama-c/-/work_items/2832), see [`./README.md`](./README.md).
 Listed in the annex of #2832 (ref `old-guard`) since 2026-11-20.
+
+- **Standalone reproducer:** [`./repro/105-eacsl-old-term-under-guard.c`](./repro/105-eacsl-old-term-under-guard.c) + [`./repro/105-eacsl-old-term-under-guard.sh`](./repro/105-eacsl-old-term-under-guard.sh)
+- **Paste-ready issue:** [`./filing/105-eacsl-old-term-under-guard-issue.md`](./filing/105-eacsl-old-term-under-guard-issue.md)
 
 **Found on:** libmodbus `run-1`, 2026-11-18, candidate
 `src/modbus-rtu.c#modbus_rtu_set_serial_mode::rte::2820aa2803`, which the run's crash verifier
@@ -276,9 +279,32 @@ A false alarm, not a missed bug: E-ACSL stops a correct program. It needs no opt
 contract shape is ordinary. Among our reports it sits with "a correct program fails at run time"
 (#2797, #2801, #2802), below the findings where an analysis accepts something false.
 
+### Package 105 reassessment on `master` `382121def1`
+
+Re-verified on `34.0~beta` (`framac-analysis:latest`) and `master` `382121def1e508b3c80c6a126d18a0e9cb7f21af`
+(`framac-eva-audit-trial:382121d`) via [`./repro/105-eacsl-old-term-under-guard.sh`](./repro/105-eacsl-old-term-under-guard.sh).
+All seven guarded forms (`guard_or`, `guard_implies`, `guard_and`, `guard_cond`, `guard_behavior`,
+`guard_div`, `guard_at`) exit 0 with uninstrumented `gcc` and abort with exit code 134 (`E-ACSL RTE failed`)
+on both Frama-C versions.
+
+#### Source analysis on `382121def1`
+
+- `plugins/e-acsl/src/analyses/labels.ml:204-317, 554`: `Labels.preprocess` assigns each non-local `\at` / `\old` term or predicate to a target statement (e.g., first statement of `kf` for `Pre` / `Old` in postconditions, or the labeled statement for `StmtLabel`).
+- `plugins/e-acsl/src/code_generator/injector.ml:480`: `inject_in_stmt` calls `Translate_ats.for_stmt` before translating the statement and before `Translate_annots.pre_funspec` (line 485, which runs `Contract.setup_assumes`).
+- `plugins/e-acsl/src/code_generator/translate_ats.ml:244-272, 446-500`: `for_stmt` invokes `pretranslate_to_exp` (or `pretranslate_to_exp_with_lscope`), which calls `Translate_terms.to_exp ~adata:Assert.no_data ~inplace:true` (or `!predicate_to_exp_ref`).
+- `plugins/e-acsl/src/code_generator/translate_predicates.ml:418-451` (`rte_guards_to_exp_old`) and `plugins/e-acsl/src/interlang/interlang_trans.ml:396-422` (`compile_rte_guard`): both the legacy translator and the Interlang compiler emit blocking `Assert.runtime_check ~pred_kind:Assert RTE` calls and attach `/*@ assert E_ACSL: ... */` via `Env.add_stmt ~annot` at the label statement.
+- `plugins/e-acsl/src/code_generator/translate_ats.ml:502-528`: `to_exp` at the use site only reads the precomputed `__gen_e_acsl_at` variable, so lazy operators (`||`, `&&`, `==>`, `?:`) and `Contract.check_post_conds`'s `if (__gen_e_acsl_assumes_value)` skip only that read.
+
+#### Why package 105 is issue-only (no patch)
+
+Deferring `\at` RTE guards from the label to the use site is a maintainer architectural decision rather than a surgical patch:
+
+1. **Test oracle impact:** 36 existing `*/oracle/gen_*.0.c` files (and their `.0.res.oracle` Eva alarm logs and `oracle_dev/` files) across 11 subdirectories (`acsl-rte`, `bts`, `builtin`, `concurrency`, `constructs`, `format`, `inductive`, `libc`, `memory`, `special`, `temporal`) contain both `__gen_e_acsl_at` and `E-ACSL RTE`. Even restricting deferral to syntactic lazy operators or behavior `assumes` still touches libc-backed tests (e.g., `waitpid` in `builtin/oracle/gen_strlen.0.c`) while missing C control-flow guards (`if (p != NULL) /*@ assert ... \at(*p, L); */`).
+2. **Short-circuiting chained RTEs:** Skipping only the final assignment to `__gen_e_acsl_at` is insufficient for chained dereferences like `\old(**pp)` or `\old(p->next->debug)`, because evaluating the second RTE guard (`\valid_read(*pp)`) would itself dereference `NULL` unless all subsequent RTE guards and subexpressions inside `pretranslate_to_exp` are short-circuited across both Interlang and legacy translation.
+3. **GMP, `lscope`, and diagnostics:** Function-scoped `mpz_t` / `mpq_t` results require unconditional `__gmpz_init` so function-exit `__gmpz_clear` does not free an uninitialized variable; `pretranslate_to_exp_with_lscope` needs a parallel validity array; nested `\at` must propagate failure flags; and preserving label-time RTE diagnostics/values without leaking `__e_acsl_assert_data_t` when skipped touches `Assert` / RTL design.
+
 ## Where the Files Are
 
-The eight inputs (`a.c` to `h.c`), the scripts `r1.sh` to `r5.sh` and their outputs for both
-versions are in the scratch folder of the reassessing session, under `oldguard`. That folder is
-not durable. The inputs of every failing form are in this text; the input of the workaround
-check is described, not copied.
+- Package `105` reproducer: [`./repro/105-eacsl-old-term-under-guard.c`](./repro/105-eacsl-old-term-under-guard.c) and [`./repro/105-eacsl-old-term-under-guard.sh`](./repro/105-eacsl-old-term-under-guard.sh).
+- Package `105` issue text: [`./filing/105-eacsl-old-term-under-guard-issue.md`](./filing/105-eacsl-old-term-under-guard-issue.md).
+- Earlier reassessment scratch inputs (`a.c`–`h.c`, `r1.sh`–`r5.sh`) were in an ephemeral session scratch folder.

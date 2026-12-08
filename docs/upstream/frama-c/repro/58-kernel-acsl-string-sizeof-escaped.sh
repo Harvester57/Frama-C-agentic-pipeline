@@ -3,8 +3,9 @@
 # instead of unescaped bytes (logic_typing.ml:2685).
 #
 # Images: framac-master-audit:189053d (master 189053d4a2, before),
-#         framac-analysis:latest (34.0~beta, before), and master +
-#         ../patches/58-kernel-acsl-string-sizeof-escaped.patch (after).
+#         framac-analysis:latest (34.0~beta, before), master +
+#         ../patches/58-kernel-acsl-string-sizeof-escaped.patch (after),
+#         and stock framac-master-audit:28dbd8c (fixed upstream by 261491d1 / !6009, exit 0).
 # Command, from this directory:
 #   docker run --rm -v "$PWD:/w" -w /w --entrypoint sh <image> \
 #     58-kernel-acsl-string-sizeof-escaped.sh

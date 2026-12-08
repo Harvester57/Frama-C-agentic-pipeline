@@ -1,0 +1,89 @@
+From 3f0645c22e3420d6fb6c87e75f32e9cbb4e9f873 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:39:04 +0000
+Subject: [PATCH] [eva] multidim: include union padding in Typed_memory.raw
+
+In Typed_memory.ProtoMemory.raw, the Union branch returned only raw u.union_value and dropped u.union_padding. When a smaller union member was refined (for example u.c == 0), reading a larger member (u.i) fell back to raw, which ignored the non-zero padding bytes and caused the product with cvalue to evaluate to bottom without alarms, marking a reachable branch dead.
+
+- Join u.union_padding with raw u.union_value in Typed_memory.ProtoMemory.raw.
+- Add regression test plugins/eva/tests/value/multidim_union_padding.c.
+---
+ .../eva/src/domains/multidim/typed_memory.ml  |  2 +-
+ .../eva/tests/value/multidim_union_padding.c  | 19 ++++++++++++++
+ .../multidim_union_padding.0.res.oracle       | 25 +++++++++++++++++++
+ 3 files changed, 45 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/eva/tests/value/multidim_union_padding.c
+ create mode 100644 plugins/eva/tests/value/oracle/multidim_union_padding.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/multidim/typed_memory.ml b/plugins/eva/src/domains/multidim/typed_memory.ml
+index fe1aa7f1..e55f586f 100644
+--- a/plugins/eva/src/domains/multidim/typed_memory.ml
++++ b/plugins/eva/src/domains/multidim/typed_memory.ml
+@@ -225,7 +225,7 @@ struct
+       | Scalar s -> V.to_bit s.scalar_value
+       | Struct s -> S.raw s.struct_value
+       | Disjunct d -> D.raw d.disj_value
+-      | Union u -> raw u.union_value
++      | Union u -> Bit.join u.union_padding (raw u.union_value)
+       | Array a -> A.raw a.array_value
+ 
+     let of_value scalar_type scalar_value =
+diff --git a/plugins/eva/tests/value/multidim_union_padding.c b/plugins/eva/tests/value/multidim_union_padding.c
+new file mode 100644
+index 00000000..493b8843
+--- /dev/null
++++ b/plugins/eva/tests/value/multidim_union_padding.c
+@@ -0,0 +1,19 @@
++/* run.config*
++   STDOPT: +"-eva-domains multidim -eva-warn-key experimental=inactive"
++*/
++volatile int v = 1;
++
++union U {
++  char c;
++  int i;
++};
++
++int main(void) {
++  union U u;
++  u.i = v ? 0x01020300 : 0x01020301;
++  if (u.c == 0) {
++    int x = u.i;
++    return x != 0x01020300;
++  }
++  return 1;
++}
+diff --git a/plugins/eva/tests/value/oracle/multidim_union_padding.0.res.oracle b/plugins/eva/tests/value/oracle/multidim_union_padding.0.res.oracle
+new file mode 100644
+index 00000000..7a3dbb77
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/multidim_union_padding.0.res.oracle
+@@ -0,0 +1,25 @@
++[kernel] Parsing multidim_union_padding.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  u{.c; .i[bits 0 to 7]} ∈ {0; 1}
++   {.c[bits 8 to 31]#; .i[bits 8 to 31]#} ∈
++   {16909056; 16909057}%32, bits 8 to 31 
++  __retres ∈ {0; 1}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    u; x; __retres
++[inout] Inputs for function main:
++    v
+-- 
+2.47.3
+

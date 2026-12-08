@@ -1,7 +1,7 @@
 # [libc] freopen and fdopen: avoid garbled mix from &__fc_fopen and fix freopen result
 
 - Source branch: `fix/libc-freopen-fdopen-assigns` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/96-libc-freopen-stream-assigns.patch`](../patches/96-libc-freopen-stream-assigns.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/96-libc-freopen-stream-assigns.patch`](../patches/96-libc-freopen-stream-assigns.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -22,6 +22,42 @@ of `&__fc_fopen`. In addition, `freopen` specified its return value as NULL or a
 `&__fc_fopen` rather than its `stream` argument, contradicting ISO C11 7.21.5.4p4 and POSIX: in
 Eva, checking `f == stdin` after redirecting `stdin` evaluated to invalid and turned the success
 branch into dead code, and WP could not prove that `freopen` returns NULL or `stream`.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <stdio.h>
+
+int test_freopen_stdin(void) {
+  FILE *f = freopen("/dev/null", "r", stdin);
+  if (f != NULL) {
+    //@ check eq_stdin: f == stdin;
+    if (f == stdin) {
+      //@ check branch_reached: \true;
+      return getc(f);
+    }
+  }
+  return 1;
+}
+
+int test_fdopen(void) {
+  FILE *f = fdopen(3, "r");
+  if (!f) return 1;
+  int c = getc(f);
+  fclose(f);
+  return c;
+}
+```
+
+```sh
+frama-c -eva -main test_freopen_stdin repro.c
+frama-c -eva -main test_fdopen repro.c
+```
+
+- **Before:** both `freopen` and `fdopen` emit `[eva:garbled-mix:assigns]` from `&__fc_fopen`, and `eq_stdin` gets status invalid so `if (f == stdin)` becomes unreachable dead code.
+- **Expected / after:** zero garbled-mix warnings, and `eq_stdin` and `branch_reached` are both reached and valid.
 
 ## Change
 
@@ -43,7 +79,9 @@ branch into dead code, and WP could not prove that `freopen` returns NULL or `st
 
 ## Testing
 
-Validated on a fresh build of master `382121def1` (Debian 13, OCaml 5.5.2, gcc 14.2.0, glibc 2.41):
+Validated on a fresh build of master `28dbd8c23b` (originally drafted on `382121def1`; Debian 13, OCaml 5.5.2, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `tests/libc` passes cleanly with zero unintended oracle diffs. Stacks cleanly via `git am --3way` with the sibling `stdio.h` fixes (`fix/libc-format-length-reads` and `fix/libc-pclose-pipe-status-soundness`).
 
 - **Reproducer (`96-libc-freopen-stream-assigns.sh`):** fails before on both `382121def1` and
   `34.0~beta` (`RESULT: bug present (3 of 3 checks fail)`, exit 1); passes after installing the

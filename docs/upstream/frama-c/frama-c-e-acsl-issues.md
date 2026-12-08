@@ -44,8 +44,25 @@ patches together.
 > Eva overflow-guarded `backward_mult`) and packages 91–99 (2026-12-03 Soundness CI Prototypes 1 & 2
 > findings across Kernel `Float_interval`/`Int_interval`/`Int_set` including `Int_interval.c_rem`
 > affecting E-ACSL and `Float_interval.backward_add_one`, WP `LogicCompiler`, and `share/libc`
-> `realpath`/`aligned_alloc`/`freopen`/`fdopen`/`iconv.h`) are also tracked in
-> [`./README.md`](./README.md).
+> `realpath`/`aligned_alloc`/`freopen`/`fdopen`/`iconv.h`), packages 101–102 (`share/libc`
+> `stdio.h:format_length` and `wchar.h:wformat_length` missing `reads` clauses), and packages
+> 103–105 (2026-12-04 Soundness CI Prototype 3 E-ACSL findings: `_Float32`/`_Float64` assertion
+> registration crash, runtime non-finite float `__gmpq_set_d` `SIGFPE`, and guarded `\old`/`\at`
+> eager pre-state evaluation `old-guard`), and packages 106–109 (2026-12-05 Kernel / Eva `Offsetmap`
+> and `V_Or_Uninitialized` findings: `paste_slice` bottom crash, `update_under` `Overlap`
+> over-approximation, `V_Or_Uninitialized.widen` flag loss, and `update_itv_with_rem` unsound weak
+> isotropic update), and packages 110–184 (2026-12-05/07 Kernel and Eva findings across
+> `Int_val`/`Ival`, `Octagons`, `Property_status`, `Locations`/`Lmap`/`Base`/`Memory_zone`,
+> `Gauges`, `Equality`, `Multidim`, `Cvalue_forward`, `Subdivided_evaluation`,
+> `Offsm_value`/`Offsm_domain`, `Taint_domain`, `Builtins_memory`/`Builtins_string`/`Builtins_malloc`,
+> `Symbolic_locs`, `Initialization`/scoping, `Partitioning`/`Widen_hints`, `Traces`,
+> `Eval_terms`/`Transfer_logic`, `Mthread`, `Domain_builder`, `Float_interval`/`Numerors`,
+> `Evaluation`/`Transfer_stmt`, `Inout_domain`, `Hcexprs`, and `Translate_lightweight`), and
+> packages 185–200 (2026-12-08 Tier 1 findings across RTE, Kernel/CIL `Cil`/`Cabs2cil`/
+> `Substitute_const_globals`, WP/Qed `Term`/`Cint`/`Cmath`/`Cfloat`/`cfloat.mlw`/`CodeSemantics`/
+> `MemLoader`/`MemTyped`/`MemAddr`/`MemVar`, and Eva `Eva_ast`/`Eval_typ`/`Widen`/`Eva_annotations`/
+> `Cvalue_queries`/`Eva_results`/`Results`/`Red_statuses`/`Builtins`/`Logic_inout`/`Transfer_logic`/
+> `Eval_terms`/`Eval_op`/`Equality_domain`) are also tracked in [`./README.md`](./README.md).
 
 ## Filing decision
 

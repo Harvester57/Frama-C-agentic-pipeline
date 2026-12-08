@@ -1,6 +1,6 @@
-From be392e80454e5c3b69bf5d69aba030d11be8c9e7 Mon Sep 17 00:00:00 2001
-From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
-Date: Mon, 23 Nov 2026 00:02:06 +0000
+From d9bbb079021f216d043b43df2472c3cd8700ce38 Mon Sep 17 00:00:00 2001
+From: Florian Stosse <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Fri, 4 Dec 2026 17:30:48 +0000
 Subject: [PATCH] [wp] reject non-finite float constants from Qed real
  simplification
 
@@ -32,7 +32,7 @@ New test: wp_acsl/float_non_finite.i.
  create mode 100644 plugins/wp/tests/wp_acsl/oracle/float_non_finite.1.res.oracle
 
 diff --git a/plugins/wp/src/Cfloat.ml b/plugins/wp/src/Cfloat.ml
-index d87f66ff5d..adf9ec6685 100644
+index 98625b7c..ec25907f 100644
 --- a/plugins/wp/src/Cfloat.ml
 +++ b/plugins/wp/src/Cfloat.ml
 @@ -124,9 +124,15 @@ let () = Context.register
@@ -82,7 +82,7 @@ index d87f66ff5d..adf9ec6685 100644
  (* -------------------------------------------------------------------------- *)
 diff --git a/plugins/wp/tests/wp_acsl/float_non_finite.i b/plugins/wp/tests/wp_acsl/float_non_finite.i
 new file mode 100644
-index 0000000000..cfb353307c
+index 00000000..cfb35330
 --- /dev/null
 +++ b/plugins/wp/tests/wp_acsl/float_non_finite.i
 @@ -0,0 +1,26 @@
@@ -114,14 +114,14 @@ index 0000000000..cfb353307c
 +}
 diff --git a/plugins/wp/tests/wp_acsl/oracle/float_non_finite.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/float_non_finite.0.res.oracle
 new file mode 100644
-index 0000000000..b1ce33210d
+index 00000000..db8e7873
 --- /dev/null
 +++ b/plugins/wp/tests/wp_acsl/oracle/float_non_finite.0.res.oracle
 @@ -0,0 +1,104 @@
 +# frama-c -wp [...]
 +[kernel] Parsing float_non_finite.i (no preprocessing)
 +[kernel:parser:decimal-float] float_non_finite.i:10: Warning: 
-+  Floating-point constant 1e308 is not represented exactly. Will use 0x1.1ccf385ebc8a0p1023.
++  Floating-point constant 1e308 is not represented exactly. Will use 0x1.1ccf385ebc8a0p1023 (printed as 1e+308).
 +  (warn-once: no further messages from category 'parser:decimal-float' will be emitted)
 +[wp] Running WP plugin...
 +[wp] [Valid] Goal acsl_lit_inf_exits (Cfg) (Unreachable)
@@ -224,14 +224,14 @@ index 0000000000..b1ce33210d
 +------------------------------------------------------------
 diff --git a/plugins/wp/tests/wp_acsl/oracle/float_non_finite.1.res.oracle b/plugins/wp/tests/wp_acsl/oracle/float_non_finite.1.res.oracle
 new file mode 100644
-index 0000000000..6030aac5c7
+index 00000000..50ca65e7
 --- /dev/null
 +++ b/plugins/wp/tests/wp_acsl/oracle/float_non_finite.1.res.oracle
 @@ -0,0 +1,82 @@
 +# frama-c -wp -wp-rte [...]
 +[kernel] Parsing float_non_finite.i (no preprocessing)
 +[kernel:parser:decimal-float] float_non_finite.i:10: Warning: 
-+  Floating-point constant 1e308 is not represented exactly. Will use 0x1.1ccf385ebc8a0p1023.
++  Floating-point constant 1e308 is not represented exactly. Will use 0x1.1ccf385ebc8a0p1023 (printed as 1e+308).
 +  (warn-once: no further messages from category 'parser:decimal-float' will be emitted)
 +[wp] Running WP plugin...
 +[wp] Warning: Skipped RTE guards: unaligned pointers (\aligned not supported)

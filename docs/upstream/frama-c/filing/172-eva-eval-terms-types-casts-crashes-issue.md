@@ -1,0 +1,426 @@
+# [Eva] Term typing, cast, and logic-variable narrowing bugs and crashes in Eval_terms
+
+<!-- Everything below this line is the issue description. -->
+
+### Summary
+
+Five related defects in Eva's ACSL term evaluator (`plugins/eva/src/legacy/eval_terms.ml`) stem from approximating ACSL logic types with C types in `eval_result.etype` and omitting guard checks during casts and backward narrowing:
+
+1. Bitwise complement (`~`) on an `integer` term retains a stale unsigned C `etype` through logic coercions and binary operations, evaluating 32-bit unsigned complement instead of mathematical integer complement and unsoundly turning a true assertion into dead code.
+2. Explicit casts to `_Bool` check `is_noop_cast` before checking `Ast_types.C.is_bool`, treating casts from narrow unsigned types such as `unsigned char` as no-ops (`(_Bool)2` stays 2 instead of 1).
+3. `\block_length` assigns `Cil_const.charPtrType` as its `etype`, causing integer-only operators such as `%` to crash Eva on an assertion failure in `infer_binop_res_type`.
+4. Floating-point to integer casts in logic check only finiteness and silently narrow out-of-range values to the target integer bounds without raising an alarm, unsoundly proving `(int)d >= 0` valid when `d` can be `3e9`.
+5. Backward reduction of an `integer` logic variable compared against a real constant strips the `Lreal` coercion and stores a floating-point `Ival` in `env.logic_vars`, crashing Eva in `Ival.add_int` on the next integer operation.
+
+### Steps to reproduce the issue
+
+1. Bitwise complement on an integer term with stale unsigned `etype` — `bnot.c`:
+
+```c
+volatile unsigned nd;
+int reached;
+
+int main(void) {
+  unsigned u = nd;
+  /*@ check ctl: -(u + 0) - 1 < 0; */
+  /*@ assert neg: ~(u + 0) < 0; */
+  reached = 1;
+  return reached + (u == 0);
+}
+```
+
+```sh
+frama-c -no-unicode -eva bnot.c -then -report
+```
+
+2. Cast to `_Bool` treated as no-op on narrow unsigned type — `bool_cast.c`:
+
+```c
+int main(void) {
+  unsigned char c = 2;
+  /*@ check c1: (_Bool)c == 1; */
+  return (int)(_Bool)c;
+}
+```
+
+```sh
+frama-c -no-unicode -eva bool_cast.c -then -report
+```
+
+3. Crash on `\block_length` with `%` — `block_length.c`:
+
+```c
+int a[4];
+
+int main(void) {
+  int *p = a;
+  /*@ check c: \block_length(p) % sizeof(int) == 0; */
+  return *p;
+}
+```
+
+```sh
+OCAMLRUNPARAM=b frama-c -no-unicode -eva -debug 1 block_length.c
+```
+
+4. Float-to-int logic cast drops out-of-range values — `float_to_int.c`:
+
+```c
+volatile int nondet;
+
+int main(void) {
+  double d = nondet ? 0.0 : 3e9;
+  /*@ check c: (int)d >= 0; */
+  return d > 1.0;
+}
+```
+
+```sh
+frama-c -no-unicode -eva float_to_int.c -then -report
+```
+
+5. Crash when an integer logic variable is narrowed by a real constant — `real_narrow.c`:
+
+```c
+int main(void) {
+  /*@ check c: \forall integer i; i == 0.5 ==> i + 1 > 0; */
+  return 0;
+}
+```
+
+```sh
+OCAMLRUNPARAM=b frama-c -no-unicode -eva -debug 1 real_narrow.c
+```
+
+### Expected behaviour
+
+1. `bnot.c`: in ACSL, `~x` on mathematical integers is `-x - 1`, which is strictly negative for every unsigned value `u`. Assertion `neg` must be valid (matching `ctl`) and `main` must remain terminating.
+2. `bool_cast.c`: `(_Bool)c` converts 2 to 1, so check `c1` must be valid (just as Eva computes `__retres IN {1}` for the C expression `(int)(_Bool)c`).
+3. `block_length.c`: `\block_length(p)` has integral type (`size_t` / `integer`), so Eva must not crash and check `c` should evaluate to valid (16 % 4 == 0).
+4. `float_to_int.c`: `3e9` does not fit in a 32-bit signed `int`, so `(int)d` must not silently drop out-of-range values; check `c` must not be proved valid with zero alarms (it should report unknown or raise an overflow alarm).
+5. `real_narrow.c`: narrowing an `integer` logic variable against 0.5 must either reduce to bottom or leave the variable as an integer `Ival`, without crashing Eva.
+
+### Actual behaviour
+
+All five reproducers fail identically on `master` (`438c6df4`) and 34.0~beta.
+
+1. `bnot.c` (exit code 0; `neg` gets status invalid and `main` becomes non-terminating):
+
+```text
+[kernel] Parsing bnot.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  nd IN [--..--]
+  reached IN {0}
+[eva:alarm] bnot.c:7: Warning: 
+  assertion 'neg' got status invalid (stopping propagation).
+[eva] ====== VALUES COMPUTED ======
+[eva:final-states] Values at end of function main:
+  NON TERMINATING FUNCTION
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  ----------------------------------------------------------------------------
+  1 function analyzed (out of 1): 100% coverage.
+  In this function, 3 statements reached (out of 6): 50% coverage.
+  ----------------------------------------------------------------------------
+  No errors or warnings raised during the analysis.
+  ----------------------------------------------------------------------------
+  0 alarms generated by the analysis.
+  ----------------------------------------------------------------------------
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     1 invalid      2 total
+    Preconditions     0 valid     0 unknown     0 invalid      0 total
+  50% of the logical properties reached have been proven.
+  ----------------------------------------------------------------------------
+[report] Computing properties status...
+
+--------------------------------------------------------------------------------
+--- Properties of Function 'main'
+--------------------------------------------------------------------------------
+
+[  Valid  ] Check 'ctl' ("bnot.c", line 6)
+            by Eva.
+[  Alarm  ] Assertion 'neg' ("bnot.c", line 7)
+            By Eva, with pending:
+             - Unreachable program point ("bnot.c", line 7)
+
+--------------------------------------------------------------------------------
+--- Status Report Summary
+--------------------------------------------------------------------------------
+     1 Completely validated
+     1 Alarm emitted
+     2 Total
+--------------------------------------------------------------------------------
+```
+
+2. `bool_cast.c` (exit code 0; `c1` gets status invalid while `__retres IN {1}`):
+
+```text
+[kernel] Parsing bool_cast.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  
+[eva:alarm] bool_cast.c:3: Warning: check 'c1' got status invalid.
+[eva] ====== VALUES COMPUTED ======
+[eva:final-states] Values at end of function main:
+  c IN {2}
+  __retres IN {1}
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  ----------------------------------------------------------------------------
+  1 function analyzed (out of 1): 100% coverage.
+  In this function, 4 statements reached (out of 4): 100% coverage.
+  ----------------------------------------------------------------------------
+  No errors or warnings raised during the analysis.
+  ----------------------------------------------------------------------------
+  0 alarms generated by the analysis.
+  ----------------------------------------------------------------------------
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        0 valid     0 unknown     1 invalid      1 total
+    Preconditions     0 valid     0 unknown     0 invalid      0 total
+  0% of the logical properties reached have been proven.
+  ----------------------------------------------------------------------------
+[report] Computing properties status...
+
+--------------------------------------------------------------------------------
+--- Properties of Function 'main'
+--------------------------------------------------------------------------------
+
+[  Alarm  ] Check 'c1' ("bool_cast.c", line 3)
+            By Eva, with pending:
+             - Unreachable program point ("bool_cast.c", line 3)
+
+--------------------------------------------------------------------------------
+--- Status Report Summary
+--------------------------------------------------------------------------------
+     1 Alarm emitted
+     1 Total
+--------------------------------------------------------------------------------
+```
+
+3. `block_length.c` (exit code 125; internal assertion failure in `eval_terms.ml`):
+
+```text
+[kernel] Parsing block_length.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  a[0..3] IN {0}
+[kernel] Unexpected error (File "plugins/eva/src/legacy/eval_terms.ml", line 532, characters 4-10: Assertion failed).
+  Please report as 'crash' at https://git.frama-c.com/pub/frama-c/issues
+  Your Frama-C version is 35.0~~dev (Bromine).
+  Note that a version and a backtrace alone often do not contain enough
+  information to understand the bug. Guidelines for reporting bugs are at:
+  https://git.frama-c.com/pub/frama-c/-/wikis/Guidelines-for-reporting-bugs
+```
+
+<details>
+<summary>Full backtrace for block_length.c</summary>
+
+```text
+[kernel] Parsing block_length.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  a[0..3] IN {0}
+[kernel:backtrace] 
+  Current location was: <generated by Frama-C kernel>
+  The full backtrace is:
+  Raised at Eva__Eval_terms.infer_binop_res_type in file "plugins/eva/src/legacy/eval_terms.ml", line 532, characters 4-41
+  Called from Eva__Eval_terms.eval_binop in file "plugins/eva/src/legacy/eval_terms.ml", line 1390, characters 18-45
+  Called from Eva__Eval_terms.eval_binop in file "plugins/eva/src/legacy/eval_terms.ml", line 1386, characters 13-41
+  Called from Eva__Eval_terms.eval_predicate.do_eval_exn in file "plugins/eva/src/legacy/eval_terms.ml", line 2604, characters 14-52
+  Called from Eva__Eval_terms.eval_predicate.do_eval in file "plugins/eva/src/legacy/eval_terms.ml", line 2445, characters 8-25
+  Called from Eva__Cvalue_domain.State.evaluate_predicate in file "plugins/eva/src/domains/cvalue/cvalue_domain.ml", line 239, characters 10-49
+  Called from Eva__Transfer_logic.Make.interp_annot.aux_interp.eval in file "plugins/eva/src/engine/transfer_logic.ml", line 585, characters 20-57
+  Called from Stdlib__List.concat_map in file "list.ml", line 298, characters 32-37
+  Called from Stdlib__List.fold_left in file "list.ml", line 125, characters 24-34
+  Called from Eva__Iterator.Make_Dataflow.transfer_statement.(fun) in file "plugins/eva/src/engine/iterator.ml", line 310, characters 17-61
+  Called from Eva__Partition.MakeFlow.transfer.(fun) in file "plugins/eva/src/partitioning/partition.ml", line 795, characters 47-52
+  Called from Stdlib__List.concat_map in file "list.ml", line 298, characters 32-37
+  Called from Eva__Iterator.Make_Dataflow.update_vertex in file "plugins/eva/src/engine/iterator.ml", line 407, characters 8-60
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Eva__Iterator.Make_Dataflow.iterate_element in file "plugins/eva/src/engine/iterator.ml", line 484, characters 13-31
+  Called from Stdlib__List.iter in file "list.ml", line 114, characters 12-15
+  Called from Eva__Iterator.Make_Dataflow.iterate_list in file "plugins/eva/src/engine/iterator.ml" (inlined), line 481, characters 4-31
+  Called from Eva__Iterator.Make_Dataflow.compute in file "plugins/eva/src/engine/iterator.ml", line 538, characters 6-32
+  Called from Eva__Iterator.Make.compute.compute in file "plugins/eva/src/engine/iterator.ml", line 633, characters 20-39
+  Called from Eva__Signal.protect in file "plugins/eva/src/engine/signal.ml", line 66, characters 6-10
+  Called from Eva__Compute_functions.Make.compute_using_spec_or_body in file "plugins/eva/src/engine/compute_functions.ml", line 119, characters 38-56
+  Called from Eva__Compute_functions.Make.compute_and_cache_call in file "plugins/eva/src/engine/compute_functions.ml", line 49, characters 24-47
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Eva__Compute_functions.Make.compute_main_call.(fun) in file "plugins/eva/src/engine/compute_functions.ml", line 237, characters 25-58
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", lines 263-264, characters 8-46
+  Re-raised at Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", line 273, characters 13-56
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1033, characters 9-13
+  Re-raised at Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1041, characters 9-18
+  Called from Stdlib__Queue.iter.iter in file "queue.ml", line 130, characters 6-15
+  Called from Frama_c_kernel_base__Boot.play_analysis in file "src/kernel/internals/runtime/boot.ml", line 24, characters 4-17
+  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel_one_shot in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 946, characters 2-9
+  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 979, characters 18-64
+  Called from Frama_c_kernel_base__Cmdline.catch_toplevel_run in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 189, characters 4-8
+[kernel] Unexpected error (File "plugins/eva/src/legacy/eval_terms.ml", line 532, characters 4-10: Assertion failed).
+  Please report as 'crash' at https://git.frama-c.com/pub/frama-c/issues
+  Your Frama-C version is 35.0~~dev (Bromine).
+  Note that a version and a backtrace alone often do not contain enough
+  information to understand the bug. Guidelines for reporting bugs are at:
+  https://git.frama-c.com/pub/frama-c/-/wikis/Guidelines-for-reporting-bugs
+```
+
+</details>
+
+4. `float_to_int.c` (exit code 0; `c` is proved valid with zero alarms even though `d` can be `3e9`):
+
+```text
+[kernel] Parsing float_to_int.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  nondet IN [--..--]
+[eva] ====== VALUES COMPUTED ======
+[eva:final-states] Values at end of function main:
+  d IN [0. .. 3000000000.]
+  __retres IN {0; 1}
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  ----------------------------------------------------------------------------
+  1 function analyzed (out of 1): 100% coverage.
+  In this function, 9 statements reached (out of 9): 100% coverage.
+  ----------------------------------------------------------------------------
+  No errors or warnings raised during the analysis.
+  ----------------------------------------------------------------------------
+  0 alarms generated by the analysis.
+  ----------------------------------------------------------------------------
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     0 invalid      1 total
+    Preconditions     0 valid     0 unknown     0 invalid      0 total
+  100% of the logical properties reached have been proven.
+  ----------------------------------------------------------------------------
+[report] Computing properties status...
+
+--------------------------------------------------------------------------------
+--- Properties of Function 'main'
+--------------------------------------------------------------------------------
+
+[  Valid  ] Check 'c' ("float_to_int.c", line 5)
+            by Eva.
+
+--------------------------------------------------------------------------------
+--- Status Report Summary
+--------------------------------------------------------------------------------
+     1 Completely validated
+     1 Total
+--------------------------------------------------------------------------------
+```
+
+5. `real_narrow.c` (exit code 125; internal assertion failure in `ival.ml`):
+
+```text
+[kernel] Parsing real_narrow.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  
+[kernel] Unexpected error (File "src/kernel/services/abstract_interp/ival.ml", line 424, characters 31-37: Assertion failed).
+  Please report as 'crash' at https://git.frama-c.com/pub/frama-c/issues
+  Your Frama-C version is 35.0~~dev (Bromine).
+  Note that a version and a backtrace alone often do not contain enough
+  information to understand the bug. Guidelines for reporting bugs are at:
+  https://git.frama-c.com/pub/frama-c/-/wikis/Guidelines-for-reporting-bugs
+```
+
+<details>
+<summary>Full backtrace for real_narrow.c</summary>
+
+```text
+[kernel] Parsing real_narrow.c (with preprocessing)
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  
+[kernel:backtrace] 
+  Current location was: <generated by Frama-C kernel>
+  The full backtrace is:
+  Raised at Frama_c_kernel_base__Ival.add_int in file "src/kernel/services/abstract_interp/ival.ml", line 424, characters 31-43
+  Called from Frama_c_kernel_base__Addresses.Addresses.map.(fun) in file "src/kernel/services/abstract_interp/addresses.ml", line 80, characters 41-49
+  Called from Fclib__Hptmap.Make_with_compositional_bool.filter_map in file "src/lib/utils/hptmap.ml", line 964, characters 14-24
+  Called from Frama_c_kernel_base__Map_lattice.Make_MapSet_Lattice.filter_map in file "src/kernel/services/abstract_interp/map_lattice.ml", line 419, characters 24-46
+  Called from Frama_c_kernel_base__Cvalue.V.add_untyped in file "src/kernel/services/abstract_interp/cvalue.ml", line 502, characters 10-59
+  Called from Eva__Eval_terms.eval_binop in file "plugins/eva/src/legacy/eval_terms.ml", line 1392, characters 16-54
+  Called from Eva__Eval_terms.eval_binop in file "plugins/eva/src/legacy/eval_terms.ml", line 1386, characters 13-41
+  Called from Eva__Eval_terms.eval_predicate.do_eval_exn in file "plugins/eva/src/legacy/eval_terms.ml", line 2604, characters 14-52
+  Called from Eva__Eval_terms.eval_predicate.do_eval in file "plugins/eva/src/legacy/eval_terms.ml", line 2445, characters 8-25
+  Called from Eva__Eval_terms.eval_predicate.do_eval_exn in file "plugins/eva/src/legacy/eval_terms.ml", line 2476, characters 18-42
+  Called from Eva__Eval_terms.eval_predicate.do_eval in file "plugins/eva/src/legacy/eval_terms.ml", line 2445, characters 8-25
+  Called from Eva__Eval_terms.eval_predicate.do_eval in file "plugins/eva/src/legacy/eval_terms.ml", line 2445, characters 8-25
+  Called from Eva__Eval_terms.eval_predicate.do_eval_exn in file "plugins/eva/src/legacy/eval_terms.ml", line 2623, characters 16-30
+  Called from Eva__Eval_terms.eval_predicate.do_eval in file "plugins/eva/src/legacy/eval_terms.ml", line 2445, characters 8-25
+  Called from Eva__Cvalue_domain.State.evaluate_predicate in file "plugins/eva/src/domains/cvalue/cvalue_domain.ml", line 239, characters 10-49
+  Called from Eva__Transfer_logic.Make.interp_annot.aux_interp.eval in file "plugins/eva/src/engine/transfer_logic.ml", line 585, characters 20-57
+  Called from Stdlib__List.concat_map in file "list.ml", line 298, characters 32-37
+  Called from Stdlib__List.fold_left in file "list.ml", line 125, characters 24-34
+  Called from Eva__Iterator.Make_Dataflow.transfer_statement.(fun) in file "plugins/eva/src/engine/iterator.ml", line 310, characters 17-61
+  Called from Eva__Partition.MakeFlow.transfer.(fun) in file "plugins/eva/src/partitioning/partition.ml", line 795, characters 47-52
+  Called from Stdlib__List.concat_map in file "list.ml", line 298, characters 32-37
+  Called from Eva__Iterator.Make_Dataflow.update_vertex in file "plugins/eva/src/engine/iterator.ml", line 407, characters 8-60
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Eva__Iterator.Make_Dataflow.iterate_element in file "plugins/eva/src/engine/iterator.ml", line 484, characters 13-31
+  Called from Stdlib__List.iter in file "list.ml", line 114, characters 12-15
+  Called from Eva__Iterator.Make_Dataflow.iterate_list in file "plugins/eva/src/engine/iterator.ml" (inlined), line 481, characters 4-31
+  Called from Eva__Iterator.Make_Dataflow.compute in file "plugins/eva/src/engine/iterator.ml", line 538, characters 6-32
+  Called from Eva__Iterator.Make.compute.compute in file "plugins/eva/src/engine/iterator.ml", line 633, characters 20-39
+  Called from Eva__Signal.protect in file "plugins/eva/src/engine/signal.ml", line 66, characters 6-10
+  Called from Eva__Compute_functions.Make.compute_using_spec_or_body in file "plugins/eva/src/engine/compute_functions.ml", line 119, characters 38-56
+  Called from Eva__Compute_functions.Make.compute_and_cache_call in file "plugins/eva/src/engine/compute_functions.ml", line 49, characters 24-47
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Eva__Compute_functions.Make.compute_main_call.(fun) in file "plugins/eva/src/engine/compute_functions.ml", line 237, characters 25-58
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", lines 263-264, characters 8-46
+  Re-raised at Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", line 273, characters 13-56
+  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
+  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
+  Called from Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1033, characters 9-13
+  Re-raised at Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1041, characters 9-18
+  Called from Stdlib__Queue.iter.iter in file "queue.ml", line 130, characters 6-15
+  Called from Frama_c_kernel_base__Boot.play_analysis in file "src/kernel/internals/runtime/boot.ml", line 24, characters 4-17
+  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel_one_shot in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 946, characters 2-9
+  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 979, characters 18-64
+  Called from Frama_c_kernel_base__Cmdline.catch_toplevel_run in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 189, characters 4-8
+[kernel] Unexpected error (File "src/kernel/services/abstract_interp/ival.ml", line 424, characters 31-37: Assertion failed).
+  Please report as 'crash' at https://git.frama-c.com/pub/frama-c/issues
+  Your Frama-C version is 35.0~~dev (Bromine).
+  Note that a version and a backtrace alone often do not contain enough
+  information to understand the bug. Guidelines for reporting bugs are at:
+  https://git.frama-c.com/pub/frama-c/-/wikis/Guidelines-for-reporting-bugs
+```
+
+</details>
+
+### Contextual information
+
+- Frama-C installation mode: from source (`master`) and opam (Docker image based on `framac/frama-c:dev`)
+- Frama-C version: 35.0~~dev (Bromine), `master` at `438c6df4`; also 34.0~beta (Selenium)
+- Plug-in used: Eva
+- OS name: Debian GNU/Linux
+- OS version: 13 (trixie; glibc 2.41, gcc 14.2.0)
+
+### Additional information (optional)
+
+**Cause.** All five defects are in `plugins/eva/src/legacy/eval_terms.ml` on `438c6df4`:
+
+1. **Bitwise complement on integer terms** (lines 524 to 534, 1115 to 1127, 1191 to 1199): `TCast (true, Linteger, t)` returns the sub-result unchanged with its unsigned C `etype`, and `infer_binop_res_type` propagates that `etype` across `+`, `-`, `*`, and `/`. When `TUnOp (BNot, t)` calls `Cvalue_forward.forward_unop r.etype op r.eover` (`plugins/eva/src/values/cvalue_forward.ml`, lines 486 to 492), `V.bitwise_not` uses the unsigned C type instead of mathematical integer complement (`~x = -x - 1`).
+2. **Cast to `_Bool` treated as no-op** (lines 548 to 563, 567 to 591, 1178 to 1189): `TCast (false, Ctype typ, t)` tests `is_noop_cast` before checking `Ast_types.C.is_bool typ`. Because `Eval_typ.classify_as_scalar` models `_Bool` as an unsigned 8-bit integer range, `range_inclusion` succeeds for narrow unsigned source types such as `unsigned char` and skips `cast_to_bool`. The helper `pass_logic_cast` has the same omission when comparing integer sizes and signedness.
+3. **`\block_length` given a pointer `etype`** (lines 530 to 532, 1321 to 1326): `Tblock_length` sets `etype = Cil_const.charPtrType` instead of an integral type. Any integer-only operator then fails `assert (Ast_types.C.is_integral targ)` in `infer_binop_res_type` (or `assert false` in `Cvalue_forward.forward_unop` for `~`).
+4. **Float-to-int logic cast range check missing** (lines 777 to 799): the `(TSInt dst | TSPtr dst), TSFloat fkind` branch checks only `Cvalue_forward.assume_not_nan ~assume_finite:true fkind v` and delegates to `Cvalue_forward.cast_float_to_int` (`plugins/eva/src/values/cvalue_forward.ml`, lines 529 to 532), which silently narrows away values outside the destination integer range instead of calling `c_alarm ()` on overflow as the comment intends.
+5. **Integer logic variable narrowed by a real value** (lines 1881 to 1883, 1929 to 1936, 2124 to 2129): `eval_term_as_exact_locs` strips `TCast (true, Lreal, t)` and returns `Logic_var i` even when `i.lv_type` is `Linteger`. `reduce_left_by_relation` then passes `Linteger` and the floating-point right-hand side `0.5` into `Eval_op.backward_comp_left_from_type` (`plugins/eva/src/legacy/eval_op.ml`, lines 41 to 65), narrowing `Ival.top` with a `Float` and storing a floating-point value for `i`. The subsequent `i + 1` crashes in `Ival.add_int` (`src/kernel/services/abstract_interp/ival.ml`, line 424).
+
+**Fix.** Each defect has a direct local fix in `eval_terms.ml`:
+
+1. Evaluate `TUnOp (BNot, t)` on mathematical integers using `V.bitwise_not ~signed:true ~size:1` (or `Ival.bitwise_signed_not`, matching ACSL's `-x - 1`), and update `etype` to a signed integer type (such as `Cil_const.intType`) when coercing to `Linteger`.
+2. Check `Ast_types.C.is_bool typ` before `is_noop_cast` (and return false in `is_noop_cast` / raise `exn` in `pass_logic_cast` when the destination is `_Bool` and the source is not `_Bool`).
+3. Set `etype = Cil_const.intType` (or `Cil_const.theMachine.typeOfSizeOf`) in `Tblock_length`.
+4. In `cast` for float-to-int, also check `Cvalue_forward.assume_float_to_int` (or `Fval.cast_float_to_int` overflow flags) and call `c_alarm ()` when any truncated value falls outside the destination integer range.
+5. In `eval_term_as_exact_locs` for `TCast (true, Lreal, t)`, reject `Logic_var lv` when `lv.lv_type` is `Linteger` (raise `Not_an_exact_loc`), or convert/filter the reduced floating-point interval back to exact integers before storing it in `env.logic_vars`.
+
+The analysis was prepared with LLM assistance; I reviewed it and ran the reproducers described above.

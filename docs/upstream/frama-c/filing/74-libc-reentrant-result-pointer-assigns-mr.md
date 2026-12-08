@@ -1,7 +1,7 @@
 # [libc] pwd.h/utmp.h: assign reentrant result pointer from caller struct
 
 - Source branch: `fix/libc-reentrant-result-pointer-assigns` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/74-libc-reentrant-result-pointer-assigns.patch`](../patches/74-libc-reentrant-result-pointer-assigns.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/74-libc-reentrant-result-pointer-assigns.patch`](../patches/74-libc-reentrant-result-pointer-assigns.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -21,6 +21,43 @@ was assigned `\from &__fc_pwd` / `\from &__fc_utmp` instead of the caller-suppli
 (`pwd` / `ubuf`). In Eva, this forced `*result` to `{0}` (killing every `getpwnam_r`/`getpwuid_r`
 success branch) and turned `*ubufp` into a garbled mix of `&__fc_utmp` (raising spurious alignment
 and pointer-comparison alarms and killing `res == &ub`).
+
+## Reproducer
+
+`repro.c` and `repro_utmp.c` (reproduce identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <pwd.h>
+
+int main(void) {
+  struct passwd pw, *res1 = 0, *res2 = 0;
+  char buf[256];
+  int r1 = getpwnam_r("root", &pw, buf, sizeof(buf), &res1);
+  if (r1 == 0 && res1 != 0) { /*@ assert found_nam: res1 == &pw; */ }
+  int r2 = getpwuid_r(0, &pw, buf, sizeof(buf), &res2);
+  if (r2 == 0 && res2 != 0) { /*@ assert found_uid: res2 == &pw; */ }
+  return 0;
+}
+```
+
+```c
+#include <utmp.h>
+
+int main(void) {
+  struct utmp ub, *res = 0;
+  int r = getutent_r(&ub, &res);
+  if (r == 0 && res == &ub) { /*@ assert utmp_reached: \true; */ }
+  return 0;
+}
+```
+
+```sh
+frama-c -eva repro.c
+frama-c -eva repro_utmp.c
+```
+
+- **Before:** Eva forces `res1` and `res2` to `{0}` (killing both `getpwnam_r`/`getpwuid_r` success branches) and sets `res` to a garbled mix of `&__fc_utmp` (killing `res == &ub` with spurious pointer alarms).
+- **Expected / after:** `res1`, `res2 ∈ {{ NULL ; &pw }}` and `res ∈ {{ NULL ; &ub }}` with zero alarms and all success branches reached and valid.
 
 ## Change
 
@@ -35,7 +72,9 @@ and pointer-comparison alarms and killing `res == &ub`).
 
 ## Testing
 
-Validated on a fresh build of `master` `189053d4a2` (Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+Validated on a fresh build of `master` `28dbd8c23b` (originally drafted on `189053d4a2`; Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/libc` passes cleanly with zero existing oracle diffs.
 
 - **Reproducer (`74-libc-reentrant-result-pointer-assigns.sh`):** fails before on both `189053d4a2`
   and `34.0~beta` (`RESULT: bug present (1 of 1 checks fail)`); passes after installing the patch

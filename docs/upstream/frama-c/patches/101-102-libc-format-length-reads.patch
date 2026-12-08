@@ -1,0 +1,384 @@
+From 63d838f809fa064d1701db924bd0636e3fc2c7e6 Mon Sep 17 00:00:00 2001
+From: Florian Stosse <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Fri, 4 Dec 2026 17:34:02 +0000
+Subject: [PATCH] [libc] stdio.h/wchar.h: add reads clauses to format_length
+ and wformat_length
+
+In share/libc/stdio.h and share/libc/wchar.h, the axiomatic logic
+functions format_length{L}(char *format) and wformat_length{L}(wchar_t
+*format) carry a memory label {L} with neither a definition nor a reads
+clause. WP therefore warns that each is interpreted as reading nothing
+and omits its memory parameter, making format_length(fmt) and
+wformat_length(wfmt) invariant across writes to the format buffer and
+unsoundly proving Variadic snprintf/swprintf buffer-safety
+preconditions after in-place format mutation.
+
+Add reads format[0..strlen(format)] to format_length in stdio.h and
+reads format[0..] to wformat_length in wchar.h (preserving line counts
+in both headers so unrelated oracles do not shift), and add WP
+regression tests tests/libc/format_length_wp.c and
+tests/libc/wformat_length_wp.c.
+
+Co-Authored-By: Antigravity <noreply@google.com>
+---
+ share/libc/stdio.h                            |   6 +-
+ share/libc/wchar.h                            |   2 +-
+ tests/libc/format_length_wp.c                 |  24 +++
+ .../libc/oracle/format_length_wp.0.res.oracle | 138 ++++++++++++++++++
+ .../oracle/wformat_length_wp.0.res.oracle     | 106 ++++++++++++++
+ tests/libc/wformat_length_wp.c                |  24 +++
+ 6 files changed, 296 insertions(+), 4 deletions(-)
+ create mode 100644 tests/libc/format_length_wp.c
+ create mode 100644 tests/libc/oracle/format_length_wp.0.res.oracle
+ create mode 100644 tests/libc/oracle/wformat_length_wp.0.res.oracle
+ create mode 100644 tests/libc/wformat_length_wp.c
+
+diff --git a/share/libc/stdio.h b/share/libc/stdio.h
+index f8e11588..25560af2 100644
+--- a/share/libc/stdio.h
++++ b/share/libc/stdio.h
+@@ -225,9 +225,9 @@ extern int setvbuf(FILE * restrict stream,
+   // for some functions, e.g. snprintf().
+   axiomatic format_length {
+     //TODO: this logic function will be extended to handle variadic formats
+-    logic integer format_length{L}(char *format);
+-  }
+-*/
++    logic integer format_length{L}(char *format)
++      reads format[0..strlen(format)];
++  } */
+ 
+ // Direct specifications for variadic functions are unsupported;
+ // use the Variadic module instead.
+diff --git a/share/libc/wchar.h b/share/libc/wchar.h
+index 09c64e60..6e1c980b 100644
+--- a/share/libc/wchar.h
++++ b/share/libc/wchar.h
+@@ -243,7 +243,7 @@ extern wchar_t *fgetws(wchar_t * restrict ws, int n, FILE * restrict stream);
+   // for some functions, e.g. swprintf().
+   axiomatic wformat_length {
+     //TODO: this logic function will be extended to handle variadic formats
+-    logic integer wformat_length{L}(wchar_t *format);
++    logic integer wformat_length{L}(wchar_t *format) reads format[0..];
+   }
+ */
+ 
+diff --git a/tests/libc/format_length_wp.c b/tests/libc/format_length_wp.c
+new file mode 100644
+index 00000000..15003cf8
+--- /dev/null
++++ b/tests/libc/format_length_wp.c
+@@ -0,0 +1,24 @@
++/* run.config
++   PLUGIN: @PTEST_PLUGIN@ wp
++   OPT: -wp -wp-par 1 -wp-prover none -wp-print
++*/
++#include <stdio.h>
++
++/*@ requires \valid(fmt); */
++void mutate_format(char *fmt) {
++  fmt[0] = 'x';
++  //@ check unchanged: format_length(fmt) == \at(format_length(fmt), Pre);
++}
++
++void snprintf_after_mutate(void) {
++  char buf[4];
++  char fmt[16] = "ab";
++  snprintf(buf, 16, fmt);
++  fmt[0] = 'a';
++  fmt[1] = 'b';
++  fmt[2] = 'c';
++  fmt[3] = 'd';
++  fmt[4] = 'e';
++  fmt[5] = '\0';
++  snprintf(buf, 16, fmt);
++}
+diff --git a/tests/libc/oracle/format_length_wp.0.res.oracle b/tests/libc/oracle/format_length_wp.0.res.oracle
+new file mode 100644
+index 00000000..2578ca97
+--- /dev/null
++++ b/tests/libc/oracle/format_length_wp.0.res.oracle
+@@ -0,0 +1,138 @@
++[kernel] Parsing format_length_wp.c (with preprocessing)
++[kernel:typing:variadic:format:nonliteral] format_length_wp.c:16: Warning: 
++  Call to function snprintf with non-static format argument: assuming that parameters are coherent with the format, and that no %n specifiers are present in the actual string.
++[kernel:typing:variadic:format:nonliteral] format_length_wp.c:23: Warning: 
++  Call to function snprintf with non-static format argument: assuming that parameters are coherent with the format, and that no %n specifiers are present in the actual string.
++[wp] Running WP plugin...
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdio.h:240: Warning: 
++  Neither code nor explicit exits and terminates for function snprintf_va_1,
++  generating default clauses. See -generated-spec-* options for more info.
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdio.h:240: Warning: 
++  Neither code nor explicit exits and terminates for function snprintf_va_2,
++  generating default clauses. See -generated-spec-* options for more info.
++[wp] Warning: Missing RTE guards
++------------------------------------------------------------
++  Function mutate_format
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "format_length_wp.c", lines 8-11) in 'mutate_format':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "format_length_wp.c", lines 8-11) in 'mutate_format':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check 'unchanged' ("format_length_wp.c", line 10):
++Assume {
++  (* Heap *)
++  Type: (region(fmt_0.base) <= 0) /\ linked(Malloc_0) /\ sconst(Mchar_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, fmt_0, 1).
++}
++Prove: L_format_length(Mchar_0[shift_sint8(fmt_0, 0) <- 120], fmt_0)
++         = L_format_length(Mchar_0, fmt_0).
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function snprintf_after_mutate
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "format_length_wp.c", lines 13-24) in 'snprintf_after_mutate':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "format_length_wp.c", lines 13-24) in 'snprintf_after_mutate':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 240) in 'snprintf_va_1'' in 'snprintf_after_mutate' at call 'snprintf_va_1' ("format_length_wp.c", line 16)
++:
++Let a = global(L_fmt_1069).
++Assume {
++  (* Heap *)
++  Type: linked(Malloc_0) /\ sconst(Mchar_0).
++  (* Initializer *)
++  Init: forall i : Z. ((2 <= i) -> ((i <= 15) ->
++      (Mchar_0[shift_sint8(a, i)] = 0))).
++}
++Prove: P_valid_read_string(Malloc_0[L_fmt_1069 <- 16], Mchar_0,
++         shift_sint8(a, 0)).
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 240) in 'snprintf_va_1'' in 'snprintf_after_mutate' at call 'snprintf_va_1' ("format_length_wp.c", line 16)
++:
++Let a = global(L_fmt_1069).
++Let x = L_format_length(Mchar_0, shift_sint8(a, 0)).
++Assume {
++  (* Heap *)
++  Type: sconst(Mchar_0).
++  (* Goal *)
++  When: 0 < x.
++  (* Initializer *)
++  Init: forall i : Z. ((2 <= i) -> ((i <= 15) ->
++      (Mchar_0[shift_sint8(a, i)] = 0))).
++}
++Prove: x <= 4.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 240) in 'snprintf_va_2'' in 'snprintf_after_mutate' at call 'snprintf_va_2' ("format_length_wp.c", line 23)
++:
++Let m = Malloc_0[L_fmt_1069 <- 16].
++Let a = global(L_fmt_1069).
++Let a_1 = shift_sint8(a, 0).
++Let x = L_format_length(Mchar_0, a_1).
++Assume {
++  (* Heap *)
++  Type: linked(Malloc_0) /\ sconst(Mchar_0).
++  (* Initializer *)
++  Init: forall i : Z. ((2 <= i) -> ((i <= 15) ->
++      (Mchar_0[shift_sint8(a, i)] = 0))).
++  (* Call 'snprintf_va_1' *)
++  Have: P_valid_read_string(m, Mchar_0, a_1) /\ (((0 < x) -> (x <= 4))).
++}
++Prove: P_valid_read_string(m,
++         Mchar_0[a_1 <- 97][shift_sint8(a, 1) <- 98][shift_sint8(a, 2) <- 99]
++           [shift_sint8(a, 3) <- 100][shift_sint8(a, 4) <- 101]
++           [shift_sint8(a, 5) <- 0], a_1).
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 240) in 'snprintf_va_2'' in 'snprintf_after_mutate' at call 'snprintf_va_2' ("format_length_wp.c", line 23)
++:
++Let a = global(L_fmt_1069).
++Let a_1 = shift_sint8(a, 0).
++Let x = L_format_length(Mchar_0, a_1).
++Let x_1 = L_format_length(Mchar_0[a_1 <- 97][shift_sint8(a, 1) <- 98]
++                            [shift_sint8(a, 2) <- 99][shift_sint8(a, 3)
++                            <- 100][shift_sint8(a, 4) <- 101]
++                            [shift_sint8(a, 5) <- 0], a_1).
++Assume {
++  (* Heap *)
++  Type: linked(Malloc_0) /\ sconst(Mchar_0).
++  (* Goal *)
++  When: 0 < x_1.
++  (* Initializer *)
++  Init: forall i : Z. ((2 <= i) -> ((i <= 15) ->
++      (Mchar_0[shift_sint8(a, i)] = 0))).
++  (* Call 'snprintf_va_1' *)
++  Have: P_valid_read_string(Malloc_0[L_fmt_1069 <- 16], Mchar_0, a_1) /\
++      (((0 < x) -> (x <= 4))).
++}
++Prove: x_1 <= 4.
++
++------------------------------------------------------------
++[wp:pedantic-assigns] format_length_wp.c:8: Warning: 
++  No 'assigns' specification for function 'mutate_format'.
++  Callers assumptions might be imprecise.
++[wp:pedantic-assigns] format_length_wp.c:13: Warning: 
++  No 'assigns' specification for function 'snprintf_after_mutate'.
++  Callers assumptions might be imprecise.
+diff --git a/tests/libc/oracle/wformat_length_wp.0.res.oracle b/tests/libc/oracle/wformat_length_wp.0.res.oracle
+new file mode 100644
+index 00000000..fd115f65
+--- /dev/null
++++ b/tests/libc/oracle/wformat_length_wp.0.res.oracle
+@@ -0,0 +1,106 @@
++[kernel] Parsing wformat_length_wp.c (with preprocessing)
++[kernel:typing:variadic:format:nonliteral] wformat_length_wp.c:23: Warning: 
++  Call to function swprintf with non-static format argument: assuming that parameters are coherent with the format, and that no %n specifiers are present in the actual string.
++[wp] Running WP plugin...
++[kernel:annot:missing-spec] FRAMAC_SHARE/libc/wchar.h:807: Warning: 
++  Neither code nor explicit exits and terminates for function swprintf_va_1,
++  generating default clauses. See -generated-spec-* options for more info.
++[wp] Warning: Missing RTE guards
++------------------------------------------------------------
++  Function f
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "wformat_length_wp.c", lines 13-24) in 'f':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "wformat_length_wp.c", lines 13-24) in 'f':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'fmt_unchanged' ("wformat_length_wp.c", line 22):
++Let a = shift_sint32(buf_0, 0).
++Let x = L_wformat_length(Mint_0, fmt_0).
++Let a_1 = shift_sint32(fmt_0, 0).
++Assume {
++  (* Heap *)
++  Type: (region(buf_0.base) <= 0) /\ (region(fmt_0.base) <= 0) /\
++      linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, 4).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a_1, 8).
++  (* Pre-condition *)
++  Have: separated(a, 4, a_1, 8).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, x).
++}
++Prove: L_wformat_length(Mint_0[a_1 <- 97][shift_sint32(fmt_0, 1) <- 98]
++                          [shift_sint32(fmt_0, 2) <- 99]
++                          [shift_sint32(fmt_0, 3) <- 100]
++                          [shift_sint32(fmt_0, 4) <- 101]
++                          [shift_sint32(fmt_0, 5) <- 102]
++                          [shift_sint32(fmt_0, 6) <- 103]
++                          [shift_sint32(fmt_0, 7) <- 0], fmt_0) = x.
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition ("FRAMAC_SHARE/libc/wchar.h", line 807) in 'swprintf_va_1'' in 'f' at call 'swprintf_va_1' ("wformat_length_wp.c", line 23)
++:
++Let a = shift_sint32(buf_0, 0).
++Let a_1 = shift_sint32(fmt_0, 0).
++Assume {
++  (* Heap *)
++  Type: (region(buf_0.base) <= 0) /\ (region(fmt_0.base) <= 0) /\
++      linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, 4).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a_1, 8).
++  (* Pre-condition *)
++  Have: separated(a, 4, a_1, 8).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, L_wformat_length(Mint_0, fmt_0)).
++}
++Prove: P_valid_read_wstring(Malloc_0,
++         Mint_0[a_1 <- 97][shift_sint32(fmt_0, 1) <- 98]
++           [shift_sint32(fmt_0, 2) <- 99][shift_sint32(fmt_0, 3) <- 100]
++           [shift_sint32(fmt_0, 4) <- 101][shift_sint32(fmt_0, 5) <- 102]
++           [shift_sint32(fmt_0, 6) <- 103][shift_sint32(fmt_0, 7) <- 0],
++         fmt_0).
++
++------------------------------------------------------------
++
++Goal Instance of 'Pre-condition ("FRAMAC_SHARE/libc/wchar.h", line 807) in 'swprintf_va_1'' in 'f' at call 'swprintf_va_1' ("wformat_length_wp.c", line 23)
++:
++Let a = shift_sint32(buf_0, 0).
++Let a_1 = shift_sint32(fmt_0, 0).
++Assume {
++  (* Heap *)
++  Type: (region(buf_0.base) <= 0) /\ (region(fmt_0.base) <= 0) /\
++      linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, 4).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a_1, 8).
++  (* Pre-condition *)
++  Have: separated(a, 4, a_1, 8).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, a, L_wformat_length(Mint_0, fmt_0)).
++}
++Prove: valid_rw(Malloc_0, a, 8) \/
++    valid_rw(Malloc_0, a,
++      L_wformat_length(Mint_0[a_1 <- 97][shift_sint32(fmt_0, 1) <- 98]
++                         [shift_sint32(fmt_0, 2) <- 99]
++                         [shift_sint32(fmt_0, 3) <- 100]
++                         [shift_sint32(fmt_0, 4) <- 101]
++                         [shift_sint32(fmt_0, 5) <- 102]
++                         [shift_sint32(fmt_0, 6) <- 103]
++                         [shift_sint32(fmt_0, 7) <- 0], fmt_0)).
++
++------------------------------------------------------------
++[wp:pedantic-assigns] wformat_length_wp.c:13: Warning: 
++  No 'assigns' specification for function 'f'.
++  Callers assumptions might be imprecise.
+diff --git a/tests/libc/wformat_length_wp.c b/tests/libc/wformat_length_wp.c
+new file mode 100644
+index 00000000..a9f76e00
+--- /dev/null
++++ b/tests/libc/wformat_length_wp.c
+@@ -0,0 +1,24 @@
++/* run.config
++   PLUGIN: @PTEST_PLUGIN@ wp
++   OPT: -wp -wp-par 1 -wp-prover none -wp-print
++*/
++#include <wchar.h>
++
++/*@
++  requires \valid(buf + (0 .. 3));
++  requires \valid(fmt + (0 .. 7));
++  requires \separated(buf + (0 .. 3), fmt + (0 .. 7));
++  requires \valid(buf + (0 .. wformat_length(fmt) - 1));
++*/
++int f(wchar_t *buf, wchar_t *fmt) {
++  fmt[0] = L'a';
++  fmt[1] = L'b';
++  fmt[2] = L'c';
++  fmt[3] = L'd';
++  fmt[4] = L'e';
++  fmt[5] = L'f';
++  fmt[6] = L'g';
++  fmt[7] = L'\0';
++  //@ check fmt_unchanged: wformat_length(fmt) == \at(wformat_length(fmt), Pre);
++  return swprintf(buf, 8, fmt);
++}
+-- 
+2.47.3
+

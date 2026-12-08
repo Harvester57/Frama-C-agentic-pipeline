@@ -35,6 +35,7 @@ int main(void) {
 #ifdef CASE_flt_max
 int main(void) {
   float f = FLT_MAX;
+  Frama_C_domain_show_each_fm(f);
   return f > 0.0f;
 }
 #endif
@@ -50,6 +51,7 @@ int main(void) {
 #ifdef CASE_infinity
 int main(void) {
   float f = INFINITY;
+  Frama_C_domain_show_each_inf(f);
   return f > 0.0f;
 }
 #endif

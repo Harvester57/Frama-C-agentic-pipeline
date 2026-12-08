@@ -1,6 +1,6 @@
-From 80d7ef2510c7b659179981e81f11cb395b344af8 Mon Sep 17 00:00:00 2001
-From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
-Date: Wed, 2 Dec 2026 23:50:30 +0000
+From 64dd0d07a05dbc793d00aa5f2ed09317e0577b65 Mon Sep 17 00:00:00 2001
+From: Florian Stosse <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Fri, 4 Dec 2026 17:33:19 +0000
 Subject: [PATCH] [libc] aligned_alloc: fix __STDC_VERSION__ macro typos and
  C11/C17 split
 
@@ -55,15 +55,13 @@ and stdlib.h line-number shifts below aligned_alloc).
  .../builtins/oracle/linked_list.2.res.oracle  |  6 +-
  .../terminates_call_options.0.res.oracle      |  2 +-
  .../terminates_call_options.1.res.oracle      |  2 +-
- .../terminates_call_options.0.res.oracle      |  2 +-
- .../terminates_call_options.1.res.oracle      |  2 +-
  share/libc/stdlib.h                           | 34 +++++---
  tests/libc/aligned_alloc.c                    | 27 ++++++
  tests/libc/oracle/aligned_alloc.0.res.oracle  | 26 ++++++
  tests/libc/oracle/aligned_alloc.1.res.oracle  | 28 ++++++
  tests/libc/oracle/aligned_alloc.2.res.oracle  | 41 +++++++++
  tests/libc/oracle/aligned_alloc.3.res.oracle  | 31 +++++++
- 36 files changed, 359 insertions(+), 255 deletions(-)
+ 34 files changed, 357 insertions(+), 253 deletions(-)
  create mode 100644 tests/libc/aligned_alloc.c
  create mode 100644 tests/libc/oracle/aligned_alloc.0.res.oracle
  create mode 100644 tests/libc/oracle/aligned_alloc.1.res.oracle
@@ -344,10 +342,10 @@ index edf9561b..40d2f460 100644
      __e_acsl_assert(0,& __gen_e_acsl_assert_data);
      return;
 diff --git a/plugins/e-acsl/tests/format/oracle/gen_printf.0.c b/plugins/e-acsl/tests/format/oracle/gen_printf.0.c
-index 719df629..050790fd 100644
+index 3c7f0e07..a78c6644 100644
 --- a/plugins/e-acsl/tests/format/oracle/gen_printf.0.c
 +++ b/plugins/e-acsl/tests/format/oracle/gen_printf.0.c
-@@ -1093,7 +1093,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+@@ -1095,7 +1095,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
      __gen_e_acsl_assert_data.pred_txt = "\\false";
      __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
      __gen_e_acsl_assert_data.fct = "exit";
@@ -356,7 +354,7 @@ index 719df629..050790fd 100644
      __gen_e_acsl_assert_data.name = "never_terminates";
      __e_acsl_assert(0,& __gen_e_acsl_assert_data);
      return;
-@@ -1116,7 +1116,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
+@@ -1118,7 +1118,7 @@ pid_t __gen_e_acsl_waitpid(pid_t pid, int *stat_loc, int options)
      __gen_e_acsl_assert_data.pred_txt = "\\false";
      __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
      __gen_e_acsl_assert_data.fct = "abort";
@@ -366,7 +364,7 @@ index 719df629..050790fd 100644
      __e_acsl_assert(0,& __gen_e_acsl_assert_data);
      return;
 diff --git a/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle b/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle
-index 833a333e..ad6bcb71 100644
+index 01842da1..82612279 100644
 --- a/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle
 +++ b/plugins/e-acsl/tests/format/oracle/printf.0.res.oracle
 @@ -82,21 +82,21 @@
@@ -555,7 +553,7 @@ index 7db4febc..e68df948 100644
        __e_acsl_assert(__retres == (char *)0,& __gen_e_acsl_assert_data_25);
        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_25);
 diff --git a/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c b/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c
-index 97cb7695..8930098d 100644
+index bf18828d..3ae74422 100644
 --- a/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c
 +++ b/plugins/e-acsl/tests/memory/oracle/gen_memalign.0.c
 @@ -22,7 +22,6 @@ int __gen_e_acsl_is_valid_alignment(unsigned long n);
@@ -671,7 +669,7 @@ index 97cb7695..8930098d 100644
   */
  void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
  {
-@@ -792,7 +772,6 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+@@ -792,13 +772,12 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
    __e_acsl_store_block((void *)(& __retres),8UL);
    {
      int __gen_e_acsl_is_valid_alignment_2;
@@ -679,27 +677,17 @@ index 97cb7695..8930098d 100644
      __e_acsl_store_block((void *)(& size),8UL);
      __e_acsl_store_block((void *)(& alignment),8UL);
      __gen_e_acsl_at = errno;
-@@ -806,14 +785,14 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
-       __gen_e_acsl_assert_data.pred_txt = "\\old(alignment) != 0";
-       __gen_e_acsl_assert_data.file = "FRAMAC_SHARE/libc/stdlib.h";
-       __gen_e_acsl_assert_data.fct = "aligned_alloc";
--      __gen_e_acsl_assert_data.line = 556;
-+      __gen_e_acsl_assert_data.line = 549;
-       __gen_e_acsl_assert_data.name = "division by zero";
-       __e_acsl_assert(alignment != 0UL,& __gen_e_acsl_assert_data);
-       __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
-     }
      __gen_e_acsl_at_2 = alignment;
      __gen_e_acsl_at_3 = alignment;
 -    __gen_e_acsl_contract = __e_acsl_contract_init(3UL);
 +    __gen_e_acsl_contract = __e_acsl_contract_init(2UL);
-     __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
-       {.values = (void *)0};
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
      __gen_e_acsl_is_valid_alignment_2 = __gen_e_acsl_is_valid_alignment
-@@ -864,10 +843,6 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
-     __gen_e_acsl_assert_data_3.name = "alignment_modulo";
-     __e_acsl_assert(size % alignment == 0UL,& __gen_e_acsl_assert_data_3);
-     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
+     (alignment);
+@@ -848,10 +827,6 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+     __gen_e_acsl_assert_data_2.name = "alignment_modulo";
+     __e_acsl_assert(size % alignment == 0UL,& __gen_e_acsl_assert_data_2);
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
 -    __gen_e_acsl_is_valid_alignment_4 = __gen_e_acsl_is_valid_alignment
 -    (alignment);
 -    __e_acsl_contract_set_behavior_assumes(__gen_e_acsl_contract,2UL,
@@ -707,7 +695,16 @@ index 97cb7695..8930098d 100644
    }
    __retres = aligned_alloc(alignment,size);
    {
-@@ -897,7 +872,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+@@ -873,7 +848,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+         __gen_e_acsl_assert_data_6.pred_txt = "\\old(alignment) != 0";
+         __gen_e_acsl_assert_data_6.file = "FRAMAC_SHARE/libc/stdlib.h";
+         __gen_e_acsl_assert_data_6.fct = "aligned_alloc";
+-        __gen_e_acsl_assert_data_6.line = 556;
++        __gen_e_acsl_assert_data_6.line = 549;
+         __gen_e_acsl_assert_data_6.name = "division by zero";
+         __e_acsl_assert(__gen_e_acsl_at_3 != 0UL,
+                         & __gen_e_acsl_assert_data_6);
+@@ -898,7 +873,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
        __gen_e_acsl_assert_data_7.pred_txt = "__fc_errno == \\old(__fc_errno)";
        __gen_e_acsl_assert_data_7.file = "FRAMAC_SHARE/libc/stdlib.h";
        __gen_e_acsl_assert_data_7.fct = "aligned_alloc";
@@ -716,16 +713,16 @@ index 97cb7695..8930098d 100644
        __gen_e_acsl_assert_data_7.name = "allocation/errno_same";
        __e_acsl_assert(errno == __gen_e_acsl_at,& __gen_e_acsl_assert_data_7);
        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
-@@ -906,7 +881,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
-       __gen_e_acsl_assert_data_6.pred_txt = "\\aligned(\\result,\\old(alignment))";
-       __gen_e_acsl_assert_data_6.file = "FRAMAC_SHARE/libc/stdlib.h";
-       __gen_e_acsl_assert_data_6.fct = "aligned_alloc";
--      __gen_e_acsl_assert_data_6.line = 556;
-+      __gen_e_acsl_assert_data_6.line = 549;
-       __gen_e_acsl_assert_data_6.name = "allocation/alignment";
-       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data_6);
-       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_6);
-@@ -927,7 +902,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+@@ -907,7 +882,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+       __gen_e_acsl_assert_data_5.pred_txt = "\\aligned(\\result,\\old(alignment))";
+       __gen_e_acsl_assert_data_5.file = "FRAMAC_SHARE/libc/stdlib.h";
+       __gen_e_acsl_assert_data_5.fct = "aligned_alloc";
+-      __gen_e_acsl_assert_data_5.line = 556;
++      __gen_e_acsl_assert_data_5.line = 549;
+       __gen_e_acsl_assert_data_5.name = "allocation/alignment";
+       __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data_5);
+       __e_acsl_assert_clean(& __gen_e_acsl_assert_data_5);
+@@ -928,7 +903,7 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
        __gen_e_acsl_assert_data_9.pred_txt = "__fc_errno == 12";
        __gen_e_acsl_assert_data_9.file = "FRAMAC_SHARE/libc/stdlib.h";
        __gen_e_acsl_assert_data_9.fct = "aligned_alloc";
@@ -734,7 +731,7 @@ index 97cb7695..8930098d 100644
        __gen_e_acsl_assert_data_9.name = "no_allocation/errno_set";
        __e_acsl_assert(errno == 12,& __gen_e_acsl_assert_data_9);
        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_9);
-@@ -936,41 +911,11 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
+@@ -937,41 +912,11 @@ void *__gen_e_acsl_aligned_alloc(size_t alignment, size_t size)
        __gen_e_acsl_assert_data_8.pred_txt = "\\result == \\null";
        __gen_e_acsl_assert_data_8.file = "FRAMAC_SHARE/libc/stdlib.h";
        __gen_e_acsl_assert_data_8.fct = "aligned_alloc";
@@ -1345,32 +1342,6 @@ diff --git a/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracl
 index 4355eed0..ebe8db4f 100644
 --- a/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracle
 +++ b/plugins/wp/tests/wp_acsl/oracle/terminates_call_options.1.res.oracle
-@@ -4,7 +4,7 @@
- [kernel:annot:missing-spec] terminates_call_options.c:17: Warning: 
-   Neither code nor explicit exits and terminates for function declaration,
-   generating default clauses. See -generated-spec-* options for more info.
--[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:928: Warning: 
-+[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:940: Warning: 
-   Neither code nor explicit exits and terminates for function div, generating
-   default clauses. See -generated-spec-* options for more info.
- [wp] Warning: Missing RTE guards
-diff --git a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle
-index 2d78f468..cde7a32a 100644
---- a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle
-+++ b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.0.res.oracle
-@@ -1,7 +1,7 @@
- # frama-c -wp [...]
- [kernel] Parsing terminates_call_options.c (with preprocessing)
- [wp] Running WP plugin...
--[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:928: Warning: 
-+[kernel:annot:missing-spec] FRAMAC_SHARE/libc/stdlib.h:940: Warning: 
-   Neither code nor explicit exits and terminates for function div, generating
-   default clauses. See -generated-spec-* options for more info.
- [wp] Warning: Missing RTE guards
-diff --git a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle
-index 068d35bd..9d4e1cb3 100644
---- a/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle
-+++ b/plugins/wp/tests/wp_acsl/oracle_qualif/terminates_call_options.1.res.oracle
 @@ -4,7 +4,7 @@
  [kernel:annot:missing-spec] terminates_call_options.c:17: Warning: 
    Neither code nor explicit exits and terminates for function declaration,

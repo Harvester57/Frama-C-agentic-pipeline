@@ -1,0 +1,223 @@
+# [Eva] Multidim domain loses bound-variable referers across struct copy, eva_domain_scope, and memexec replay
+
+<!-- Everything below this line is the issue description. -->
+
+### Summary
+
+In the Eva multidim domain (`plugins/eva/src/domains/multidim/cell_memory.ml`), three operations
+leave symbolic array bounds out of sync with the referer table that tracks which bases reference a
+given bound variable: copying a structure with symbolic bounds does not register the destination
+base as a referer, applying `eva_domain_scope` after bounds exist drops the bound variables and
+their referer sets, and memexec replay restores a modified bound variable without updating or
+invalidating caller array bounds that depend on it. When the bound variable is subsequently
+modified, the stale symbolic bounds disagree with the cvalue domain, causing Eva with
+`-eva-domains multidim` to evaluate reachable array reads to bottom without alarms and mark valid
+ISO C99 functions or branches dead.
+
+### Steps to reproduce the issue
+
+`repro.c`:
+
+```c
+struct S {
+  int a[10];
+};
+
+int g_a[10];
+int g;
+volatile int nd;
+volatile int sel = 1;
+
+void inc(void) {
+  g++;
+}
+
+int test_copy(void) {
+  struct S s = {{0}}, t;
+  int i = 3;
+  s.a[i] = 7;
+  t = s;
+  i = 5;
+  int r = t.a[3];
+  /*@ check r == 7; */
+  return r;
+}
+
+int test_scope(void) {
+  int a[10] = {0};
+  int i = 3;
+  a[i] = 7;
+  /*@ eva_domain_scope multidim, a; */
+  i = 5;
+  int r = a[3];
+  /*@ check r == 7; */
+  return r;
+}
+
+int test_memexec(void) {
+  g = 3;
+  g_a[g] = 7;
+  if (nd) {
+    inc();
+  } else {
+    inc();
+    int r = g_a[3];
+    /*@ check r == 7; */
+    return r;
+  }
+  return 7;
+}
+
+int main(void) {
+  int ok = 1;
+  if (sel) {
+    if (test_copy() != 7) ok = 0;
+  }
+  if (sel) {
+    if (test_scope() != 7) ok = 0;
+  }
+  if (sel) {
+    if (test_memexec() != 7) ok = 0;
+  }
+  return ok ? 0 : 1;
+}
+```
+
+```sh
+frama-c -eva -eva-domains multidim repro.c
+gcc -std=c99 -Wall -Wextra -fsanitize=undefined,address repro.c -o repro && ./repro
+```
+
+### Expected behaviour
+
+In C99, each of the three test functions writes 7 at index 3 before modifying the index variable,
+so reading index 3 yields 7 in all three cases (the compiled binary runs cleanly under UBSan and
+ASan and exits with status 0). Eva must keep all three functions terminating with return value 7,
+emit zero alarms, and prove all three checks valid:
+
+```text
+[eva:final-states] Values at end of function test_copy:
+  ...
+  r ∈ {7}
+[eva:final-states] Values at end of function test_memexec:
+  ...
+  __retres ∈ {7}
+[eva:final-states] Values at end of function test_scope:
+  ...
+  r ∈ {7}
+...
+    Assertions        3 valid     0 unknown     0 invalid      3 total
+```
+
+### Actual behaviour
+
+`frama-c -eva -eva-domains multidim repro.c` evaluates all three reachable array reads to bottom
+without alarms, marks `test_copy` and `test_scope` as non-terminating, kills the reachable `else`
+branch of `test_memexec`, and reaches none of the three checks:
+
+```text
+[kernel] Parsing repro.c (with preprocessing)
+[eva:experimental] Warning: The multidim domain is experimental.
+[eva] Analyzing a complete application starting at main
+[eva:initial-state] Values of globals at initialization
+  g_a[0..9] ∈ {0}
+  g ∈ {0}
+  nd ∈ [--..--]
+  sel ∈ [--..--]
+[eva] repro.c:20: 
+  The evaluation of the expression t.a[3]
+  led to bottom without alarms:
+  at this point the product of states has no possible concretization.
+[eva] repro.c:31: 
+  The evaluation of the expression a[3]
+  led to bottom without alarms:
+  at this point the product of states has no possible concretization.
+[eva] repro.c:43: 
+  The evaluation of the expression g_a[3]
+  led to bottom without alarms:
+  at this point the product of states has no possible concretization.
+[eva] ====== VALUES COMPUTED ======
+[eva:final-states] Values at end of function inc:
+  g ∈ {4}
+[eva:final-states] Values at end of function test_copy:
+  NON TERMINATING FUNCTION
+[eva:final-states] Values at end of function test_memexec:
+  g_a[0..2] ∈ {0}
+     [3] ∈ {7}
+     [4..9] ∈ {0}
+  g ∈ {4}
+  __retres ∈ {7}
+[eva:final-states] Values at end of function test_scope:
+  NON TERMINATING FUNCTION
+[eva:final-states] Values at end of function main:
+  g_a[0..2] ∈ {0}
+     [3] ∈ {0; 7}
+     [4..9] ∈ {0}
+  g ∈ {0; 4}
+  ok ∈ {1}
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  ----------------------------------------------------------------------------
+  5 functions analyzed (out of 5): 100% coverage.
+  In these functions, 33 statements reached (out of 47): 70% coverage.
+  ----------------------------------------------------------------------------
+  Some errors and warnings have been raised during the analysis:
+    by the Eva analyzer:      0 errors    1 warning
+    by the Frama-C kernel:    0 errors    0 warnings
+  ----------------------------------------------------------------------------
+  0 alarms generated by the analysis.
+  ----------------------------------------------------------------------------
+  No logical properties have been reached by the analysis.
+  ----------------------------------------------------------------------------
+```
+
+Without the multidim domain (`frama-c -eva repro.c`), Eva reaches all three checks and proves them
+valid (`3 valid, 0 unknown, 0 invalid`). With `-eva-no-memexec`, the third trigger (`test_memexec`)
+disappears while the first two remain. Both gcc and clang with
+`-std=c99 -Wall -Wextra -fsanitize=undefined,address` compile without warnings and exit with
+status 0. The same unsound result occurs on both 34.0~beta (Selenium) and master (`438c6df4`).
+
+### Contextual information
+
+- Frama-C installation mode: from source (`master`) and opam (Docker image based on `framac/frama-c:dev`)
+- Frama-C version: 35.0~~dev (Bromine), `master` at `438c6df4`; also 34.0~beta (Selenium)
+- Plug-in used: Eva (`-eva-domains multidim`, `Cell_memory`)
+- OS name: Debian GNU/Linux
+- OS version: 13 (trixie; glibc 2.41, gcc 14.2.0, clang 19.1.7)
+
+### Additional information (optional)
+
+**Cause.** All three defects stem from broken maintenance of the referer table in
+`plugins/eva/src/domains/multidim/cell_memory.ml` (at `438c6df4`):
+
+1. **Struct copy (`replace`, lines 337 to 343; `write'`, lines 310 to 326).** `replace` extracts
+   the source memory tree (including any symbolic bounds) and writes it into the destination via
+   `write`. However, `write'` only registers the destination base as a referer of variables
+   appearing in the destination offset, not of variables referenced inside the copied source
+   bounds. Subsequent updates to those variables leave the destination's bounds stale.
+2. **Domain scope (`set_tracking`, lines 212 to 217; `interpret_acsl_extension`, lines 741 to 747).**
+   `eva_domain_scope multidim, a;` intersects `base_map` with only the explicitly named bases. If
+   a tracked array already has symbolic bounds referencing a variable such as `i`, `i`'s map entry
+   and referer set are dropped, so subsequent writes to `i` no longer update `a`.
+3. **Memexec cache (`relate`, line 774; `reuse`, lines 779 to 780; `overwrite`, lines 446 to 452).**
+   `relate` unconditionally returns `Base.SetLattice.empty` even though symbolic bounds create
+   inter-base dependencies, and `overwrite` replaces modified bases without invalidating bounds in
+   other bases that reference them. Replaying a cached call that modifies a bound variable
+   therefore restores the variable while leaving caller arrays with stale bounds.
+
+**Fix.** In `plugins/eva/src/domains/multidim/cell_memory.ml`:
+
+- Propagate referees of the source bases into `write'` during `replace` so copied symbolic bounds
+  register the destination bases as referers (and keep those referees tracked).
+- In `set_tracking`, retain any referee whose referer set intersects the tracked bases, and prune
+  dropped bases from the remaining referer sets.
+- Implement `relate` to return both referers and referees of the queried bases, and in `overwrite`
+  invalidate bounds mentioning any overwritten base in remaining referers outside the overwritten
+  set (covering sure-output calls where memexec omits the modified base from `input_bases`).
+
+A merge request follows.
+
+**Workaround.** Disable the multidim domain (`-eva-domains -multidim`). For the memexec case
+alone, `-eva-no-memexec` avoids the stale cache replay.
+
+The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and
+tests described above.

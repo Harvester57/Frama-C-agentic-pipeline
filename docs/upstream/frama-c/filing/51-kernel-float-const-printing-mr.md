@@ -1,7 +1,7 @@
 # [kernel] print synthesized CReal constants with exact precision and valid C inf/nan
 
 - Source branch: `fix/kernel-float-const-printing` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/51-kernel-float-const-printing.patch`](../patches/51-kernel-float-const-printing.patch)
+- Based on: `438c6df4`. Patch: [`../patches/51-kernel-float-const-printing.patch`](../patches/51-kernel-float-const-printing.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,64 +11,66 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
-`Cil_printer.constant` (`src/kernel/services/ast_printing/cil_printer.ml`, lines 640-648) delegated
-synthesized `CReal(f, fsize, None)` constants directly to `Floating_point.pretty`, which prints
-with `"%.*g" 12` in `Default` mode and emits non-C tokens (`inf`, `-inf`, `nan`, `-nan`, `NaN`) for
-non-finite values in all `-float-print` modes:
+`Cil_printer.constant` in `src/kernel/services/ast_printing/cil_printer.ml` delegates synthesized floating-point constants without original source text (produced by `-constfold`, `-scf`, or E-ACSL) directly to `Floating_point.pretty`. That formatter prints only 12 significant digits in default mode and emits non-C tokens (inf, -inf, nan, NaN) for non-finite values in all `-float-print` modes:
 
-- `double` constants synthesized by `-constfold` (enabled by default in `e-acsl-gcc`), `-scf`, or
-  E-ACSL annotation translation lost up to five significant decimal digits, silently changing
-  computed values and failing true E-ACSL assertions even under `--no-constfold`.
-- Non-finite constants folded by `Cil.constFoldBinOp` (`1.0 / 0.0`, `-1.0 / 0.0`, `0.0 / 0.0`,
-  `1e38f * 10.0f`, `INFINITY`, `NAN`, `_Float32`/`_Float64`) were printed as undeclared identifiers
-  (`inf`, `-inf`, `-nan`, `inff`, `-nanf`, `inff32`, `NaN`, `NaNf`), failing both C compilation and
-  Frama-C re-parsing even under `-float-print hex`.
+- Synthesized double constants lose up to five significant decimal digits, so programs pretty-printed under `-constfold` (enabled by default in `e-acsl-gcc`) or `-scf` compute wrong values, and true E-ACSL assertions abort at run time even with `--no-constfold`.
+- Folded infinities and NaNs are printed as undeclared C identifiers (such as inf, inff, nan, or NaN), failing both C compilation and Frama-C re-parsing even under `-float-print hex`.
+
+## Reproducer
+
+Host headers on Debian 13 (glibc 2.41, gcc 14.2.0); reproduces on master (438c6df4) and 34.0~beta:
+
+```c
+/* fold.c */
+#include <stdio.h>
+double scale(unsigned char c) { return c * (1.0 / 255.0); }
+int main(void) {
+  double t = 1.0 / 3.0;
+  printf("%a %a\n", scale(255), t);
+  return 0;
+}
+```
+
+```c
+/* inf.c */
+int main(void) {
+  double a = 1.0 / 0.0;
+  double c = 0.0 / 0.0;
+  return (a > 0) + (c != c);
+}
+```
+
+```sh
+frama-c -machdep gcc_x86_64 -no-frama-c-stdlib -constfold fold.c -print -ocode fold_out.c
+gcc fold_out.c -o fold_out && ./fold_out
+frama-c -constfold -print inf.c
+```
+
+- **Before:** fold_out.c prints 12-digit constants (`0.333333333333`), so `scale(255)` is no longer 1.0 (0x1.ffffffffff735p-1). inf.c prints `double a = inf;` and `double c = -nan;`, which fail C compilation and Frama-C re-parsing.
+- **Expected / after:** fold_out prints the exact IEEE 754 doubles (`0x1p+0 0x1.5555555555555p-2`), and inf.c emits valid C constant expressions (`(1.0 / 0.0)`, `(0.0 / 0.0)`) that compile cleanly and re-parse in Frama-C.
 
 ## Change
 
-`src/kernel/services/ast_printing/cil_printer.ml` (41 lines added, 9 lines replaced by call to
-`pretty_c_real`):
+- Added `pretty_c_real` in `src/kernel/services/ast_printing/cil_printer.ml` while leaving `Floating_point.pretty` unchanged for Eva/WP display:
+  - Non-finite synthesized constants emit parenthesized constant expressions (`(1.0 / 0.0)`, `(-1.0 / 0.0)`, `(0.0 / 0.0)`) with the suffix matching their float kind in all `-float-print` modes.
+  - Finite synthesized constants in default mode keep 12-digit output whenever it round-trips bit-identically under nearest-even rounding (preserving existing oracles), and otherwise increase precision up to 17 significant digits.
+- Added regression test `tests/pretty_printing/float_const.c` (plus 2 oracles covering `-constfold` and `-float-print hex` with re-parse). No existing oracle changes.
 
-- Print non-finite `CReal(f, fsize, None)` values as parenthesized C expressions
-  `(1.0<suf> / 0.0<suf>)`, `(-1.0<suf> / 0.0<suf>)`, or `(0.0<suf> / 0.0<suf>)` matching `fsize`
-  (`f`, `f32`, `f64`, `""`, `L`) in all `-float-print` modes.
-- For finite `CReal(f, fsize, None)` values in `Default` mode, switch to `Nearest_even` rounding
-  via `Fun.protect`, keep the 12-digit string whenever it already round-trips bit-identically
-  (preserving existing test oracles), and otherwise increase precision up to 17 significant digits.
-- Leave `Floating_point.pretty` unchanged for Eva/WP display.
-
-New regression test `tests/pretty_printing/float_const.c` with two configurations (`-constfold`
-and `-constfold -float-print hex`) that write `-ocode` and re-parse it, plus its two oracles.
-
-No existing oracle changes.
-
-Interaction with open merge requests:
-
-- **!43 (#2812, `_Alignas` printing in `cil_printer.ml`):** touches lines 1893-2195 (`fieldinfo`
-  and `typ`), completely disjoint from this change (`cil_printer.ml:147, 640`).
+Disjoint from !43 (#2812) in `cil_printer.ml`.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5, gcc 14.2.0, clang 19.1.7), upstream `master` at `189053d4a2`:
+All on Debian GNU/Linux 13 (trixie; OCaml 5.5, glibc 2.41, gcc 14.2.0, clang 19.1.7), refreshed and verified on upstream master (438c6df4, originally drafted on 189053d4a2):
 
-- **Reproducer (11 cases: `-constfold` `double` with gcc and clang, default `e-acsl-gcc`,
-  `e-acsl-gcc --no-constfold` assertions, `-scf`, non-finite with gcc/clang/re-parse/`-float-print
-  hex`/`e-acsl-gcc`, and `_Float32`/`_Float64` with gcc):**
-  - Before (`master` `189053d4a2` and `34.0~beta`): 11 of 11 cases fail.
-  - After (installed patched `master`): 11 of 11 cases pass (`RESULT: fixed`).
-- **New test on unpatched `master`:** `tests/pretty_printing/float_const.c` fails in both
-  configurations (`Cannot resolve variable inf`, exit 1, and truncated 12-digit constants). With
-  the patch, both configurations pass and re-parsing is idempotent.
-- **ptests, default configuration:** `./dev/test.sh -p tests/pretty_printing`,
-  `./dev/test.sh -p plugins/constant_propagation/tests`, `./dev/test.sh -p tests/syntax`,
-  `./dev/test.sh -p plugins/e-acsl`, and `./dev/test.sh -p plugins/eva/tests/float` all pass with
-  zero diffs on existing oracles.
-- **`./dev/check-files.sh -p HEAD~1`:** passes (`Lint 4 file(s)`).
-- **Not run:** 32-bit targets and `make default-tests` outside the suites listed above.
+- **ptests on master (438c6df4):** `./dev/test.sh -p tests/pretty_printing/float_const.c` passes cleanly (oracles refreshed for commit e2fd4d38).
+- **New test on unpatched master:** fails in both configurations (`Cannot resolve variable inf`, truncated 12-digit constants); passes in both with the patch.
+- **ptests suites:** pretty_printing, constant_propagation, syntax, e-acsl, and eva/float suites pass with zero diffs on existing oracles.
+- **Standalone reproducer (11 cases):** flips from 11 of 11 failing to 11 of 11 passing.
+- **Lint:** `./dev/check-files.sh -p HEAD~1` passed on 189053d4a2 (4 files; only oracle lines changed on refresh).
+- **Not run:** 32-bit targets and suites outside those listed above.
 
-The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and
-tests described above.
+The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and tests described above.

@@ -1,0 +1,278 @@
+From e757f50e6af2581b3fddb05c862cc7a3714b0924 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 21:08:44 +0000
+Subject: [PATCH] [eva] symbolic-locs: restrict MemExec filter to zone bases
+ and make K2V.merge total
+
+Memory.filter previously used Memory.gather_keys, which includes
+syntactic_deps (containing bases in v_deps of stored values). A key whose
+own dependency zone lies outside the call's bases (for instance t[i] -> {&x}
+when a callee writes *g = x) was therefore retained in the cached output and
+re-injected by D.reuse after t had been overwritten, deriving bottom without
+alarms. Moreover, K2V.merge used decide = assert false (and shared the
+".join" cache name with K2V.join), causing an Assert_failure crash whenever
+Memory.diff left a binding for the same key in current_input.
+
+- Restrict Memory.filter to keys whose entire dependency zone lies within
+  the filtered base set and whose key exists in values.
+- Update K2V.merge to use cache suffix ".merge" and right-biased decide
+  (matching K2Z.merge) instead of assert false.
+- Add regression test plugins/eva/tests/value/symbolic_locs_memexec.c.
+---
+ plugins/eva/src/domains/symbolic_locs.ml      |  44 ++++---
+ .../oracle/symbolic_locs_memexec.0.res.oracle | 113 ++++++++++++++++++
+ .../eva/tests/value/symbolic_locs_memexec.c   |  49 ++++++++
+ 3 files changed, 190 insertions(+), 16 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/symbolic_locs_memexec.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/symbolic_locs_memexec.c
+
+diff --git a/plugins/eva/src/domains/symbolic_locs.ml b/plugins/eva/src/domains/symbolic_locs.ml
+index 16cdb24a..812e4a0d 100644
+--- a/plugins/eva/src/domains/symbolic_locs.ml
++++ b/plugins/eva/src/domains/symbolic_locs.ml
+@@ -57,10 +57,10 @@ module K2V = struct
+       with Bottom -> `Bottom
+ 
+   let merge =
+-    let cache_name = cache_prefix ^ ".join" in
++    let cache_name = cache_prefix ^ ".merge" in
+     let cache = Hptmap_sig.PersistentCache cache_name in
+-    let decide _ _ _ = assert false in
+-    M.join ~cache ~symmetric:true ~idempotent:false ~decide
++    let decide _ _ v2 = v2 in
++    M.join ~cache ~symmetric:false ~idempotent:true ~decide
+ 
+   let is_included =
+     let cache_name = cache_prefix ^ ".is_included" in
+@@ -383,29 +383,41 @@ module Memory = struct
+   let find_expr expr state =
+     find (K.HCE.of_exp expr) state
+ 
++  let fold_deps =
++    B2K.fold2_join_heterogeneous
++      ~cache:Hptmap_sig.NoCache
++      ~empty_left:(fun _ -> K.HCESet.empty)
++      ~empty_right:(fun _ -> K.HCESet.empty)
++      ~both:(fun _ keys _ -> keys)
++      ~join:K.HCESet.union
++      ~empty:K.HCESet.empty
++
+   (* [gather_keys bases t] returns the set of keys bound to a base in [bases]
+      in [t.deps] or [t.syntactic_deps]. *)
+-  let gather_keys =
+-    let fold2 =
+-      B2K.fold2_join_heterogeneous
+-        ~cache:Hptmap_sig.NoCache
+-        ~empty_left:(fun _ -> K.HCESet.empty)
+-        ~empty_right:(fun _ -> K.HCESet.empty)
+-        ~both:(fun _ keys _ -> keys)
+-        ~join:K.HCESet.union
+-        ~empty:K.HCESet.empty
+-    in
+-    fun bases t ->
+-      K.HCESet.union (fold2 t.syntactic_deps bases) (fold2 t.deps bases)
++  let gather_keys bases t =
++    K.HCESet.union (fold_deps t.syntactic_deps bases) (fold_deps t.deps bases)
++
++  let zone_within bases z =
++    match Memory_zone.get_bases z with
++    | Base.SetLattice.Top -> false
++    | Base.SetLattice.Set z_bases -> Base.Hptset.subset z_bases bases
+ 
+   (* Projects a state [t] onto the set of bases [bases]; used by MemExec to
+      efficiently compare different entry states for a function analysis.
++     Only keys whose entire dependency zone lies within [bases] are kept, so
++     [reuse] never replays keys depending on bases outside the call.
+      Dependencies are left empty, as they are redundant with the [values] and
+      [zones] map – they could be rebuilt from the zones map. The maps produced
+      by [filter] should never be propagated, and a proper map is rebuild by
+      [reuse] if needed. *)
+   let filter bases t =
+-    let keys = gather_keys bases t in
++    let candidates = fold_deps t.deps bases in
++    let keep k =
++      K2V.mem k t.values &&
++      try zone_within bases (K2Z.find k t.zones)
++      with Not_found -> false
++    in
++    let keys = K.HCESet.filter keep candidates in
+     let zones = K2Z.inter_with_shape keys t.zones in
+     let values = K2V.inter_with_shape keys t.values in
+     { values; zones; deps = B2K.empty; syntactic_deps = B2K.empty }
+diff --git a/plugins/eva/tests/value/oracle/symbolic_locs_memexec.0.res.oracle b/plugins/eva/tests/value/oracle/symbolic_locs_memexec.0.res.oracle
+new file mode 100644
+index 00000000..cf2a5424
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/symbolic_locs_memexec.0.res.oracle
+@@ -0,0 +1,113 @@
++[kernel] Parsing symbolic_locs_memexec.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nd ∈ [--..--]
++  t[0..1] ∈ {0}
++  g ∈ {0}
++  i ∈ {0}
++[eva:progress] 
++  computing for function test_stale_reuse <- main.
++  Called from symbolic_locs_memexec.c:47.
++[eva:progress] 
++  computing for function f <- test_stale_reuse <- main.
++  Called from symbolic_locs_memexec.c:20.
++[eva:progress] Recording results for f
++[eva:progress] Done for function f
++[eva:progress] symbolic_locs_memexec.c:23: Reusing old results for call to f
++[eva:progress] symbolic_locs_memexec.c:26: check got status valid.
++[eva:progress] Recording results for test_stale_reuse
++[eva:progress] Done for function test_stale_reuse
++[eva:locals-escaping] symbolic_locs_memexec.c:47: Warning: 
++  locals {y} escaping the scope of test_stale_reuse through t
++[eva:locals-escaping] symbolic_locs_memexec.c:47: Warning: 
++  locals {x} escaping the scope of test_stale_reuse through g
++[eva:progress] 
++  computing for function test_merge_crash <- main.
++  Called from symbolic_locs_memexec.c:48.
++[eva:progress] 
++  computing for function f <- test_merge_crash <- main.
++  Called from symbolic_locs_memexec.c:37.
++[eva:progress] Recording results for f
++[eva:progress] Done for function f
++[eva:progress] symbolic_locs_memexec.c:39: Reusing old results for call to f
++[eva:progress] symbolic_locs_memexec.c:42: check got status valid.
++[eva:progress] Recording results for test_merge_crash
++[eva:progress] Done for function test_merge_crash
++[eva:locals-escaping] symbolic_locs_memexec.c:48: Warning: 
++  locals {x, y} escaping the scope of test_merge_crash through t
++[eva:locals-escaping] symbolic_locs_memexec.c:48: Warning: 
++  locals {x} escaping the scope of test_merge_crash through g
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f:
++  x ∈ {1}
++  x ∈ {1}
++[eva:final-states] Values at end of function test_merge_crash:
++  t[0..1] ∈ {{ NULL ; &x ; &y }}
++  g ∈ {{ &x }}
++  i ∈ {0; 1}
++  x ∈ {1}
++  y ∈ {0}
++  r ∈ {{ &y }}
++  ok ∈ {1}
++[eva:final-states] Values at end of function test_stale_reuse:
++  t[0..1] ∈ {{ &y }}
++  g ∈ {{ &x }}
++  i ∈ {0; 1}
++  x ∈ {1}
++  y ∈ {0}
++  r ∈ {{ &y }}
++  ok ∈ {1}
++[eva:final-states] Values at end of function main:
++  t[0..1] ∈ {0} or ESCAPINGADDR
++  g ∈ ESCAPINGADDR
++  i ∈ {0; 1}
++  __retres ∈ {0}
++[from] Computing for function f
++[from] Done for function f
++[from] Computing for function test_merge_crash
++[from] Done for function test_merge_crash
++[from] Computing for function test_stale_reuse
++[from] Done for function test_stale_reuse
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function f:
++  x FROM g (and SELF)
++  x FROM g (and SELF)
++[from] Function test_merge_crash:
++  t[0..1] FROM nd
++  g FROM \nothing
++  i FROM nd
++  \result FROM nd
++[from] Function test_stale_reuse:
++  t[0..1] FROM \nothing
++  g FROM \nothing
++  i FROM nd
++  \result FROM nd
++[from] Function main:
++  t[0..1] FROM nd
++  g FROM nd
++  i FROM nd
++  \result FROM nd
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function f:
++    x; x
++[inout] Inputs for function f:
++    g
++[inout] Out (internal) for function test_merge_crash:
++    t[0..1]; g; i; x; y; r; ok
++[inout] Inputs for function test_merge_crash:
++    nd; t[0..1]; g; i
++[inout] Out (internal) for function test_stale_reuse:
++    t[0..1]; g; i; x; y; r; ok
++[inout] Inputs for function test_stale_reuse:
++    nd; t[0..1]; g; i
++[inout] Out (internal) for function main:
++    t[0..1]; g; i; tmp; tmp_0; tmp_1; tmp_2; __retres
++[inout] Inputs for function main:
++    nd; t[0..1]; g; i
+diff --git a/plugins/eva/tests/value/symbolic_locs_memexec.c b/plugins/eva/tests/value/symbolic_locs_memexec.c
+new file mode 100644
+index 00000000..83156ea9
+--- /dev/null
++++ b/plugins/eva/tests/value/symbolic_locs_memexec.c
+@@ -0,0 +1,49 @@
++/* run.config*
++   STDOPT: +"-eva-domains symbolic-locations"
++*/
++volatile int nd;
++int *t[2];
++int *g;
++int i;
++
++void f(void) {
++  *g = 1;
++}
++
++int test_stale_reuse(void) {
++  int x = 0, y = 0;
++  i = nd ? 0 : 1;
++  g = &x;
++  t[0] = 0;
++  t[1] = 0;
++  t[i] = &x;
++  f();
++  t[0] = &y;
++  t[1] = &y;
++  f();
++  int *r = t[i];
++  int ok = (r == &y);
++  /*@ check ok == 1; */
++  return ok;
++}
++
++int test_merge_crash(void) {
++  int x = 0, y = 0;
++  i = nd ? 0 : 1;
++  g = &x;
++  t[0] = 0;
++  t[1] = 0;
++  t[i] = &x;
++  f();
++  t[i] = &y;
++  f();
++  int *r = t[i];
++  int ok = (r == &y);
++  /*@ check ok == 1; */
++  return ok;
++}
++
++int main(void) {
++  if (nd) return !test_stale_reuse();
++  return !test_merge_crash();
++}
+-- 
+2.47.3
+

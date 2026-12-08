@@ -1,0 +1,188 @@
+From d02e61eaaa1da9ec40ba51527b4646181283a4ab Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 21:03:29 +0000
+Subject: [PATCH] [eva] builtins: keep pre-state when imprecise memset tail is
+ OOB
+
+In frama_c_memset_imprecise, when size_max > size_min and all bytes in [size_min .. size_max - 1] are out of bounds, Cvalue.Model.add_binding returns bottom, collapsing valid executions with size <= size_min to dead code.
+
+Match imprecise_copy by preserving the state computed for size_min when add_binding returns bottom.
+
+Add regression test plugins/eva/tests/builtins/memset_imprecise_oob.c.
+---
+ .../eva/src/domains/cvalue/builtins_memory.ml |   7 +-
+ .../eva/tests/builtins/memset_imprecise_oob.c |  30 +++++
+ .../oracle/memset_imprecise_oob.0.res.oracle  | 106 ++++++++++++++++++
+ 3 files changed, 142 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/eva/tests/builtins/memset_imprecise_oob.c
+ create mode 100644 plugins/eva/tests/builtins/oracle/memset_imprecise_oob.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins_memory.ml b/plugins/eva/src/domains/cvalue/builtins_memory.ml
+index 235e7acb..2e6a1ce1 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_memory.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_memory.ml
+@@ -291,7 +291,12 @@ let frama_c_memset_imprecise state dst_expr dst v size =
+     if Z.gt size_max size_min then
+       let loc = char_location dst ~min_size:size_min size_max in
+       warn_imprecise_write ~name:"memset" dst_expr loc v;
+-      let state = Cvalue.Model.add_binding ~exact:false state loc v in
++      let new_state = Cvalue.Model.add_binding ~exact:false state loc v in
++      (* Beware that all sizes may be invalid, in which case [add_binding] will
++         return [bottom]. In this case, return the previously computed state. *)
++      let state =
++        if Cvalue.Model.is_reachable new_state then new_state else state
++      in
+       let written_zone = Locations.enumerate_valid_bits Write loc in
+       state, written_zone
+     else state, Memory_zone.bottom
+diff --git a/plugins/eva/tests/builtins/memset_imprecise_oob.c b/plugins/eva/tests/builtins/memset_imprecise_oob.c
+new file mode 100644
+index 00000000..3d152515
+--- /dev/null
++++ b/plugins/eva/tests/builtins/memset_imprecise_oob.c
+@@ -0,0 +1,30 @@
++/* run.config*
++*/
++#include <string.h>
++#include <__fc_builtin.h>
++
++int reached_a = 0;
++int reached_b = 0;
++
++int test_partial_oob(void) {
++  char b[2] = {1, 2};
++  size_t n = Frama_C_size_t_interval(2, 4);
++  memset(b, 0, n);
++  reached_a = 1;
++  return b[0] + reached_a;
++}
++
++int test_zero_len_end(void) {
++  char b[2] = {1, 2};
++  size_t n = Frama_C_size_t_interval(0, 4);
++  memset(b + 2, 0, n);
++  reached_b = 1;
++  return reached_b;
++}
++
++volatile int v;
++
++int main(void) {
++  if (v) return test_partial_oob();
++  return test_zero_len_end();
++}
+diff --git a/plugins/eva/tests/builtins/oracle/memset_imprecise_oob.0.res.oracle b/plugins/eva/tests/builtins/oracle/memset_imprecise_oob.0.res.oracle
+new file mode 100644
+index 00000000..2f3fae07
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/memset_imprecise_oob.0.res.oracle
+@@ -0,0 +1,106 @@
++[kernel] Parsing memset_imprecise_oob.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  reached_a ∈ {0}
++  reached_b ∈ {0}
++  v ∈ [--..--]
++[eva:progress] 
++  computing for function test_partial_oob <- main.
++  Called from memset_imprecise_oob.c:28.
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- test_partial_oob <- main.
++  Called from memset_imprecise_oob.c:11.
++[eva] using specification for function Frama_C_size_t_interval
++[eva:progress] memset_imprecise_oob.c:11: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] memset_imprecise_oob.c:12: Call to builtin memset
++[eva:alarm] memset_imprecise_oob.c:12: Warning: 
++  function memset: precondition 'valid_s' got status unknown.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:167: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memset
++[eva:progress] Recording results for test_partial_oob
++[eva:progress] Done for function test_partial_oob
++[eva:progress] 
++  computing for function test_zero_len_end <- main.
++  Called from memset_imprecise_oob.c:29.
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- test_zero_len_end <- main.
++  Called from memset_imprecise_oob.c:19.
++[eva:progress] memset_imprecise_oob.c:19: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] memset_imprecise_oob.c:20: Call to builtin memset
++[eva:alarm] memset_imprecise_oob.c:20: Warning: 
++  function memset: precondition 'valid_s' got status unknown.
++[eva:assigns:invalid-location] memset_imprecise_oob.c:20: 
++  Completely invalid destination
++  for assigns clause *((char *)s + (0 .. n - 1)). Ignoring.
++[eva:progress] Recording results for test_zero_len_end
++[eva:progress] Done for function test_zero_len_end
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_partial_oob:
++  Frama_C_entropy_source ∈ [--..--]
++  reached_a ∈ {1}
++  b[0..1] ∈ {0}
++  n ∈ {2; 3; 4}
++  __retres ∈ {1}
++[eva:final-states] Values at end of function test_zero_len_end:
++  Frama_C_entropy_source ∈ [--..--]
++  reached_b ∈ {1}
++  b[0] ∈ {1}
++   [1] ∈ {2}
++  n ∈ {0; 1; 2; 3; 4}
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++  reached_a ∈ {0; 1}
++  reached_b ∈ {0; 1}
++  __retres ∈ {1}
++[from] Computing for function test_partial_oob
++[from] Computing for function Frama_C_size_t_interval <-test_partial_oob
++[from] Done for function Frama_C_size_t_interval
++[from] Computing for function memset <-test_partial_oob
++[from] Done for function memset
++[from] Done for function test_partial_oob
++[from] Computing for function test_zero_len_end
++[from] Done for function test_zero_len_end
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_size_t_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function memset:
++  b[0..1] FROM c (and SELF)
++  \result FROM s
++[from] Function test_partial_oob:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  reached_a FROM \nothing
++  \result FROM \nothing
++[from] Function test_zero_len_end:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  reached_b FROM \nothing
++  \result FROM \nothing
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source; v (and SELF)
++  reached_a FROM v (and SELF)
++  reached_b FROM v (and SELF)
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function test_partial_oob:
++    Frama_C_entropy_source; reached_a; b[0..1]; n; __retres
++[inout] Inputs for function test_partial_oob:
++    Frama_C_entropy_source; reached_a
++[inout] Out (internal) for function test_zero_len_end:
++    Frama_C_entropy_source; reached_b; b[0..1]; n
++[inout] Inputs for function test_zero_len_end:
++    Frama_C_entropy_source; reached_b
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source; reached_a; reached_b; tmp; tmp_0; __retres
++[inout] Inputs for function main:
++    Frama_C_entropy_source; reached_a; reached_b; v
+-- 
+2.47.3
+

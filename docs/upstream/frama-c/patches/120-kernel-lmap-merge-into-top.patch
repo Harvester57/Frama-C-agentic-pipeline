@@ -1,0 +1,107 @@
+From 89e4ef7df2d95005b3e714cf4b302254dc040a13 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:52:59 +0000
+Subject: [PATCH] [kernel] Lmap.merge: merging into top gives top
+
+Lmap.merge ~into:Top m returned m. Top stands for every memory
+state, and merge only replaces the bindings of into that are bound in
+m: the result must still be top, as it already is for merge ~into:m
+Top.
+
+- Return Top when either argument is Top (Bottom still wins when the
+  merged map is Bottom).
+- Add regression test tests/misc/lmap_merge_into_top.i.
+---
+ src/kernel/services/abstract_interp/lmap.ml   |  5 +--
+ tests/misc/lmap_merge_into_top.i              |  5 +++
+ tests/misc/lmap_merge_into_top.ml             | 35 +++++++++++++++++++
+ .../oracle/lmap_merge_into_top.0.res.oracle   |  7 ++++
+ 4 files changed, 50 insertions(+), 2 deletions(-)
+ create mode 100644 tests/misc/lmap_merge_into_top.i
+ create mode 100644 tests/misc/lmap_merge_into_top.ml
+ create mode 100644 tests/misc/oracle/lmap_merge_into_top.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/lmap.ml b/src/kernel/services/abstract_interp/lmap.ml
+index b5c00386..18598520 100644
+--- a/src/kernel/services/abstract_interp/lmap.ml
++++ b/src/kernel/services/abstract_interp/lmap.ml
+@@ -701,8 +701,9 @@ struct
+   end
+ 
+   let merge ~into t = match into, t with
+-    | Bottom, _ | _, Bottom
+-    | Top, _ | _, Top -> t
++    | _, Bottom -> Bottom
++    | Top, _ | _, Top -> Top
++    | Bottom, Map _ -> t
+     | Map into, Map m -> Map (M.merge into m)
+ 
+   let pretty_diff fmt m1 m2 =
+diff --git a/tests/misc/lmap_merge_into_top.i b/tests/misc/lmap_merge_into_top.i
+new file mode 100644
+index 00000000..b71357de
+--- /dev/null
++++ b/tests/misc/lmap_merge_into_top.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Lmap.merge ~into:top must be top.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/lmap_merge_into_top.ml b/tests/misc/lmap_merge_into_top.ml
+new file mode 100644
+index 00000000..85a5782f
+--- /dev/null
++++ b/tests/misc/lmap_merge_into_top.ml
+@@ -0,0 +1,35 @@
++module Model = Cvalue.Model
++module V = Cvalue.V
++
++let z = Z.of_int
++
++let g = Base.of_varinfo (Cil.makeGlobalVar "merge_g" Cil_const.intType)
++
++let state =
++  let zero = Cvalue.V_Or_Uninitialized.initialized V.singleton_zero in
++  let offsetmap = Cvalue.V_Offsetmap.create_isotropic ~size:(z 32) zero in
++  Model.add_base g offsetmap Model.empty_map
++
++let describe m =
++  if Model.is_top m then "top"
++  else if not (Model.is_reachable m) then "bottom"
++  else if Model.is_empty_map m then "empty map"
++  else "map"
++
++let check label m expected =
++  let res = describe m in
++  Format.printf "%s: %s expected=%s (ok: %b)@."
++    label res expected (res = expected)
++
++let run () =
++  (* Top stands for every memory state: adding bindings to it cannot give a
++     state that says more than top. *)
++  check "empty_into_top" (Model.merge ~into:Model.top Model.empty_map) "top";
++  check "map_into_top" (Model.merge ~into:Model.top state) "top";
++  (* Unchanged cases. *)
++  check "top_into_map" (Model.merge ~into:state Model.top) "top";
++  check "bottom_into_map" (Model.merge ~into:state Model.bottom) "bottom";
++  check "bottom_into_top" (Model.merge ~into:Model.top Model.bottom) "bottom";
++  check "map_into_map" (Model.merge ~into:state state) "map"
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/lmap_merge_into_top.0.res.oracle b/tests/misc/oracle/lmap_merge_into_top.0.res.oracle
+new file mode 100644
+index 00000000..a5efd1fc
+--- /dev/null
++++ b/tests/misc/oracle/lmap_merge_into_top.0.res.oracle
+@@ -0,0 +1,7 @@
++[kernel] Parsing lmap_merge_into_top.i (no preprocessing)
++empty_into_top: top expected=top (ok: true)
++map_into_top: top expected=top (ok: true)
++top_into_map: top expected=top (ok: true)
++bottom_into_map: bottom expected=bottom (ok: true)
++bottom_into_top: bottom expected=bottom (ok: true)
++map_into_map: map expected=map (ok: true)
+-- 
+2.47.3
+

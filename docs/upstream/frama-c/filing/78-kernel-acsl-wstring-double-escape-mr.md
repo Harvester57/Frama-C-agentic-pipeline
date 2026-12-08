@@ -1,7 +1,7 @@
 # [kernel] avoid double-escaping ACSL wide strings and handle empty L""
 
 - Source branch: `fix/kernel-acsl-wstring-double-escape` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/78-kernel-acsl-wstring-double-escape.patch`](../patches/78-kernel-acsl-wstring-double-escape.patch)
+- Based on: `438c6df4`. Patch: [`../patches/78-kernel-acsl-wstring-double-escape.patch`](../patches/78-kernel-acsl-wstring-double-escape.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,53 +11,62 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
-In `Cil_printer.logic_constant` (`src/kernel/services/ast_printing/cil_printer.ml`, lines
-2399-2413):
+In `Cil_printer.logic_constant` (`src/kernel/services/ast_printing/cil_printer.ml`), the `LWStr` branch had two defects:
 
-- The `LWStr` arm formatted `Escape.escape_char (Char.chr (Int64.to_int elt))` with `"%S"`,
-  escaping every backslash and quote a second time (`L"\n\t"` became `L"\\n" "\\t" `, turning
-  valid `sizeof` checks into invalid ones on re-parse).
-- When `s = []` (empty `L""`), `List.iter` printed nothing after `L`, emitting invalid syntax
-  (`sizeof(L)`) that aborted re-parsing with `unbound logic variable L`.
+- For wide characters in 0..255, it formatted the already-escaped result of `Escape.escape_char` with OCaml's `%S`, escaping every backslash and quote a second time (`L"\n\t"` became double-escaped) and turning valid assertions invalid on re-parse.
+- For an empty wide string, `List.iter` emitted nothing after L, printing invalid `sizeof(L)` that failed re-parsing with `unbound logic variable L`.
+
+## Reproducer
+
+Reproduces identically on master (438c6df4) and 34.0~beta:
+
+```c
+/* acsl_wstr.c */
+#include <stddef.h>
+int main(void) {
+  //@ check s1: sizeof(L"\n\t") == 3 * sizeof(wchar_t);
+  //@ check s2: sizeof(L"a\"b") == 4 * sizeof(wchar_t);
+  return 0;
+}
+```
+
+```c
+/* acsl_wstr_empty.c */
+#include <stddef.h>
+int main(void) {
+  //@ check e1: sizeof(L"") == 1 * sizeof(wchar_t);
+  return 0;
+}
+```
+
+```sh
+frama-c acsl_wstr.c -print -ocode out.c && frama-c -eva out.c
+frama-c acsl_wstr_empty.c -print -ocode empty_out.c && frama-c empty_out.c
+```
+
+- **Before:** out.c contains double-escaped literals so Eva marks both checks invalid (where the original file had 0 invalid). empty_out.c prints `sizeof(L)` and fails re-parse with exit 1 (`unbound logic variable L`).
+- **Expected / after:** out.c keeps single-escaped literals with all checks valid under Eva and WP, and empty_out.c prints `L""` and re-parses cleanly.
 
 ## Change
 
-`src/kernel/services/ast_printing/cil_printer.ml` (3 lines added, 1 line changed):
+- In `src/kernel/services/ast_printing/cil_printer.ml` (`logic_constant`): add a dedicated empty-list arm emitting `L""`. Format escaped elements inside literal quotes instead of `%S`, matching narrow string literals.
+- Added regression test `tests/pretty_printing/acsl_wstring.c` (plus oracle). No existing oracle changes.
 
-- Add `| LWStr [] -> fprintf fmt "L\"\""` before `| LWStr(s) ->`.
-- Replace `fprintf fmt "%S"` with `fprintf fmt "\"%s\""` (matching `LStr` at line 2398).
-
-New regression test `tests/pretty_printing/acsl_wstring.c` with its oracle.
-
-No existing oracle changes.
-
-Interaction with open merge requests:
-
-- **!43 (#2812, `_Alignas` printing in `cil_printer.ml`):** touches lines 1893-2195, disjoint from
-  lines 2396-2408.
+Disjoint from !43 (#2812) and sibling `cil_printer.ml` fixes.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5, gcc 14.2.0), upstream `master` at `189053d4a2`:
+All on Debian GNU/Linux 13 (trixie; OCaml 5.5, glibc 2.41, gcc 14.2.0), verified on upstream master (438c6df4, originally drafted on 189053d4a2):
 
-- **Reproducer (3 cases: escaped ACSL wide strings re-parsed under Eva and WP, plus empty `L""`
-  re-parsed under Eva):**
-  - Before (`master` `189053d4a2` and `34.0~beta`): 3 of 3 cases fail (`invalid=5` under Eva,
-    `true=2, false=5` under WP, `unbound logic variable L` on `L""`).
-  - After (installed patched `master`): 3 of 3 cases pass (`invalid=0` under Eva, `true=7,
-    false=0` under WP, `RESULT: fixed`).
-- **New test on unpatched `master`:** `tests/pretty_printing/acsl_wstring.c` fails (`unbound logic
-  variable L`, exit 1, and double-escaped strings). With the patch, it passes and re-parsing is
-  idempotent.
-- **ptests, default configuration:** `./dev/test.sh -p tests/pretty_printing`,
-  `./dev/test.sh -p tests/spec`, and `./dev/test.sh -p plugins/e-acsl` all pass with zero diffs on
-  existing oracles.
-- **`./dev/check-files.sh -p HEAD~1`:** passes (`Lint 3 file(s)`).
-- **Not run:** 32-bit targets and `make default-tests` outside the suites listed above.
+- **ptests on master (438c6df4):** `./dev/test.sh -p tests/pretty_printing/acsl_wstring.c` passes cleanly.
+- **New test on unpatched master:** fails with exit 1 (`unbound logic variable L`); passes with the patch and re-parses idempotently.
+- **ptests suites:** the pretty_printing, spec, and e-acsl suites pass with zero diffs on existing oracles.
+- **Standalone reproducer (3 cases):** flips from 3 of 3 failing to 3 of 3 passing.
+- **Lint:** `./dev/check-files.sh -p HEAD~1` is clean (3 files).
+- **Not run:** 32-bit targets and suites outside those listed above.
 
-The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and
-tests described above.
+The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and tests described above.

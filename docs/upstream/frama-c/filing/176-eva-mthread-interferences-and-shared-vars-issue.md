@@ -1,0 +1,357 @@
+# [Eva] Mthread interference engine and shared-variable tracking drop concurrent writes in five scenarios
+
+<!-- Everything below this line is the issue description. -->
+
+### Summary
+
+Five soundness defects in Eva's Mthread interference engine and shared-variable discovery cause
+`-eva -mthread` to miss concurrent writes and prove false assertions valid:
+
+1. Self-replicated threads created at the same call site share one abstract `Thread.t` and are
+   unconditionally excluded from interfering with themselves.
+2. `Interference.is_included` compares only post-state memory and ignores the `access` footprint,
+   permanently dropping newly discovered shared bases in later fixpoint iterations.
+3. With default `-mt-write-races=false`, variables written by multiple threads and read only in
+   ACSL assertions are excluded from `shared_bases` and receive no interference injection.
+4. Stack-local variables passed by pointer to another thread are filtered out by
+   `keep_globals_only` / `Base.is_global` throughout shared-memory and interference tracking.
+5. Unlocking a mutex synchronizes only `Cvalue` via `sync_values` and does not call
+   `Interferences.inject` on other Eva domains, leaving stale facts in domains such as
+   `symbolic-locations`.
+
+### Steps to reproduce the issue
+
+1. Self-replicated threads (`self_replicated.c`):
+
+```c
+#include <mthread.h>
+int g = 0;
+
+void *worker(void *arg) {
+  int id = (int)(long)arg;
+  if (id == 1) {
+    g = 42;
+  } else {
+    int r = g;
+    /*@ assert r == 0; */
+  }
+  return 0;
+}
+
+int main(void) {
+  for (int i = 1; i <= 2; i++) {
+    int t = Frama_C_thread_create((void *)0, worker, (void *)(long)i);
+    Frama_C_thread_start(t);
+  }
+  return 0;
+}
+```
+
+```sh
+frama-c -no-unicode -eva -mthread self_replicated.c
+```
+
+2. Newly shared base dropped by `Interference.is_included` (`access_inclusion.c`):
+
+```c
+#include <mthread.h>
+volatile int cond;
+int g1 = 0;
+int g2 = 0;
+
+void *w1(void *arg) {
+  (void)arg;
+  int *p = cond ? &g1 : &g2;
+  *p = 1;
+  return 0;
+}
+
+void *w2(void *arg) {
+  (void)arg;
+  int a = g1;
+  if (a == 1) {
+    g2 = 0;
+    int b = g2;
+    /*@ assert b == 0; */
+  }
+  return 0;
+}
+
+int main(void) {
+  int t1 = Frama_C_thread_create("w1", w1, (void *)0);
+  int t2 = Frama_C_thread_create("w2", w2, (void *)0);
+  Frama_C_thread_start(t1);
+  Frama_C_thread_start(t2);
+  return 0;
+}
+```
+
+```sh
+frama-c -no-unicode -eva -mthread access_inclusion.c
+```
+
+3. Write-only shared global read in ACSL assertion (`write_only_shared.c`):
+
+```c
+#include <mthread.h>
+int g = 0;
+
+void *worker(void *arg) {
+  (void)arg;
+  g = 2;
+  return 0;
+}
+
+int main(void) {
+  int t = Frama_C_thread_create("w", worker, (void *)0);
+  Frama_C_thread_start(t);
+  g = 1;
+  /*@ assert g == 1; */
+  return 0;
+}
+```
+
+```sh
+frama-c -no-unicode -eva -mthread write_only_shared.c
+```
+
+4. Escaped stack-local variable shared by pointer (`escaped_local.c`):
+
+```c
+#include <mthread.h>
+void *worker(void *arg) {
+  int *p = (int *)arg;
+  *p = 42;
+  return 0;
+}
+
+int main(void) {
+  int local_x = 0;
+  int t = Frama_C_thread_create("w", worker, &local_x);
+  Frama_C_thread_start(t);
+  int r = local_x;
+  /*@ assert r == 0; */
+  return r;
+}
+```
+
+```sh
+frama-c -no-unicode -eva -mthread escaped_local.c
+```
+
+5. Non-Cvalue domain stale state after mutex unlock (`unlock_domains.c`):
+
+```c
+#include <mthread.h>
+volatile int cond;
+int g1 = 0, g2 = 0;
+int m1;
+
+void *worker(void *arg) {
+  (void)arg;
+  Frama_C_mutex_lock(m1);
+  g1 = 42;
+  g2 = 42;
+  Frama_C_mutex_unlock(m1);
+  return 0;
+}
+
+int main(void) {
+  m1 = Frama_C_mutex_init("m1");
+  int t = Frama_C_thread_create("w", worker, (void *)0);
+  Frama_C_thread_start(t);
+  int *p = cond ? &g1 : &g2;
+  Frama_C_mutex_lock(m1);
+  *p = 0;
+  Frama_C_mutex_unlock(m1);
+  int r = *p;
+  /*@ assert r == 0; */
+  return r;
+}
+```
+
+```sh
+frama-c -no-unicode -eva -mthread -eva-domains symbolic-locations unlock_domains.c
+```
+
+### Expected behaviour
+
+In all five programs, a concurrent thread can overwrite the checked variable before it is read or
+asserted (setting `g` to 42 in `self_replicated.c`, `g2` to 1 in `access_inclusion.c`, `g` to 2 in
+`write_only_shared.c`, `local_x` to 42 in `escaped_local.c`, and `*p` to 42 in `unlock_domains.c`).
+Eva must evaluate every assertion in all five programs to unknown.
+
+### Actual behaviour
+
+All five programs reproduce identically on `master` (438c6df4) and 34.0~beta, with Eva proving every
+false assertion valid with zero alarms.
+
+For `self_replicated.c`:
+
+```text
+[eva:thread] New thread: 0, fun worker, parent <main>, args {1}
+[eva:thread] Start thread 0
+[eva:partition] self_replicated.c:16: starting to merge loop iterations
+[eva:thread] New context for 0, fun worker, parent <main>, args {1; 2}
+[eva:thread-fixpoint] Analysis performed in 1 iterations
+[eva:shared-memory:zone] Shared memory: \nothing
+[eva:data-races] 
+  Possible read/write data races:
+    none
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  0 alarms generated by the analysis.
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     0 invalid      1 total
+```
+
+For `access_inclusion.c` (note that Mthread's data-race report identifies the unprotected write to
+`g2`, yet `w2`'s assertion `b == 0` is proved valid):
+
+```text
+[eva:thread-fixpoint] Analysis performed in 4 iterations
+[eva:shared-memory:zone] Shared memory: g1; g2
+[eva:data-races] 
+  Possible read/write data races:
+    g2:
+      read by w2 at access_inclusion.c:18, unprotected
+      write by w2 at access_inclusion.c:17, unprotected
+      write by w1 at access_inclusion.c:9, unprotected
+    g1:
+      read by w2 at access_inclusion.c:15, unprotected
+      write by w1 at access_inclusion.c:9, unprotected
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  0 alarms generated by the analysis.
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     0 invalid      1 total
+```
+
+For `write_only_shared.c` (under default options; adding `-mt-write-races` reports `write_only_shared.c:14: Warning: assertion got status unknown.`):
+
+```text
+[eva:thread-fixpoint] Analysis performed in 1 iterations
+[eva:shared-memory:zone] Shared memory: \nothing
+[eva:data-races] 
+  Possible read/write data races:
+    none
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  0 alarms generated by the analysis.
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     0 invalid      1 total
+```
+
+For `escaped_local.c`:
+
+```text
+[eva:thread] New thread: w, fun worker, parent <main>, args {{ &local_x }}
+[eva:final-states] Values at end of function main:
+  __fc_mthread_shared IN [--..--]
+  local_x IN {0}
+  t IN {2}
+  r IN {0}
+[eva:final-states] Values at end of function worker:
+  p IN {{ &local_x }}
+  __retres IN {0}
+[eva:thread-fixpoint] Analysis performed in 1 iterations
+[eva:shared-memory:zone] Shared memory: \nothing
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  0 alarms generated by the analysis.
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     0 invalid      1 total
+```
+
+For `unlock_domains.c` with `-eva-domains symbolic-locations` (note that `Cvalue` sees `g1` and
+`g2` in `{0; 42}`, yet `r` evaluates to `{0}`; without `-eva-domains symbolic-locations`, Eva
+soundly emits `unlock_domains.c:24: Warning: assertion got status unknown.`):
+
+```text
+[eva:final-states] Values at end of function main:
+  __fc_mthread_shared IN [--..--]
+  g1 IN {0; 42}
+  g2 IN {0; 42}
+  m1 IN {1}
+  t IN {2}
+  p IN {{ &g1 ; &g2 }}
+  r IN {0}
+[eva:data-races] 
+  Possible read/write data races:
+    g2:
+      read by <main> at unlock_domains.c:23, unprotected
+      write by w at unlock_domains.c:10, protected by m1
+      write by <main> at unlock_domains.c:21, protected by m1
+    g1:
+      read by <main> at unlock_domains.c:23, unprotected
+      write by w at unlock_domains.c:9, protected by m1
+      write by <main> at unlock_domains.c:21, protected by m1
+[eva:summary] ====== ANALYSIS SUMMARY ======
+  0 alarms generated by the analysis.
+  Evaluation of the logical properties reached by the analysis:
+    Assertions        1 valid     0 unknown     0 invalid      1 total
+```
+
+### Contextual information
+
+- Frama-C installation mode: from source (`master`) and opam (Docker image based on `framac/frama-c:dev`)
+- Frama-C version: 35.0~~dev (Bromine), `master` at `438c6df4`; also 34.0~beta (Selenium)
+- Plug-in used: Eva (`-eva -mthread`, interference engine and shared-variable tracking)
+- OS name: Debian GNU/Linux
+- OS version: 13 (trixie; glibc 2.41, gcc 14.2.0)
+
+### Additional information (optional)
+
+**Cause.** On `master` at `438c6df4`:
+
+1. **Self-replicated threads:** `Interferences.applicable` in
+   `plugins/eva/src/engine/concurrency/interferences.ml` (lines 306 to 319) unconditionally sets
+   `can_thread_interfere = maybe_running && not is_current_thread`. Likewise,
+   `Mt_shared_vars.concurrent_accesses_all_threads` in `plugins/eva/src/mthread/mt_shared_vars.ml`
+   (lines 557 to 568) only pairs distinct entries in the thread list, `Mt_mutexes.classify_access`
+   (`mt_mutexes.ml`, line 105) skips equal thread ids, and `Mt_analysis_hooks.sync_values`
+   (`mt_analysis_hooks.ml`, line 260) skips the current thread. Because loop-spawned threads share
+   one abstract `Thread.t`, their concurrent instances can never interfere.
+2. **`Interference.is_included`:** In `plugins/eva/src/engine/concurrency/interferences.ml`
+   (lines 39 to 43), `Interference.is_included` checks only `l.state` against `r.state` and
+   ignores `access`. Because `add_last_analysis` (lines 228 to 237) filters `access` by the current
+   iteration's `shared_bases`, a later iteration where a new base (`g2`) becomes shared produces an
+   interference with identical `state` and strictly wider `access`. `ByPosition.add_and_widen`
+   (lines 131 to 132) treats it as already included and keeps `previous`, so `inject` (lines 330 to
+   334) never overwrites `g2`.
+3. **Write-only shared variables:** In `plugins/eva/src/mthread/mt_shared_vars.ml` (lines 587 to
+   591), write/write concurrent zones are dropped unless `-mt-write-races` is set (default false).
+   `Mt_analysis_fixpoint.compute_shared_vars` (`mt_analysis_fixpoint.ml`, lines 164 to 183) builds
+   `analysis.concurrent_accesses` from `ww_accesses @ rw_accesses`, so write-only globals never
+   enter `shared_bases` even when read in ACSL annotations.
+4. **Escaped stack locals:** `Mt_shared_vars.keep_base` (`mt_shared_vars.ml`, line 46),
+   `Mt_shared_vars.filter_inout_access` (`mt_shared_vars.ml`, line 77),
+   `Mt_interferences.concurrent_writes` (`mt_interferences.ml`, line 18),
+   `Interferences.inject_after_change` (`interferences.ml`, line 358), and
+   `Mt_analysis_hooks.update_initial_state` (`mt_analysis_hooks.ml`, line 425, calling
+   `Mt_memory.clear_non_globals` at `mt_memory.ml`, lines 215 to 216) all strip non-global bases,
+   ignoring stack variables whose address escapes to another thread.
+5. **Unlock interference injection:** `Mt_analysis_hooks.aux_mutex` (`mt_analysis_hooks.ml`,
+   line 692) calls `sync_values`, which updates only `Cvalue`. `Interferences.inject_after_change`
+   (`interferences.ml`, lines 356 to 381; called from `plugins/eva/src/engine/transfer_stmt.ml` at
+   lines 255, 274, and 288) is never triggered after a mutex unlock updates `Mt_domain`, so
+   non-Cvalue domains such as `symbolic-locations` retain stale equalities across
+   `Frama_C_mutex_unlock` until after the next shared-memory read evaluates.
+
+**Fix.**
+
+1. Track a thread multiplicity flag (unique vs. replicated, set whenever an existing `Thread.t` is
+   spawned or started again) and allow replicated threads to interfere with themselves in
+   `Interferences.applicable`, `Mt_shared_vars`, `Mt_mutexes`, and `sync_values`.
+2. Include `Inout_access.Access.is_included l.access r.access` in `Interference.is_included` (and
+   join `access` in `Interference.widen`).
+3. Always include write/write shared bases in `analysis.concurrent_accesses` / `shared_bases` for
+   soundness, reserving `-mt-write-races` only for controlling whether write/write data-race
+   diagnostics are printed.
+4. Track non-global bases whose addresses are passed to or reachable from another thread (or stop
+   filtering out address-taken locals in shared-variable and interference tracking).
+5. Invoke `Interferences.inject` on the full Eva abstract product state immediately after any
+   `Frama_C_mutex_unlock` (and `Frama_C_thread_start`) transition in the domain transfer pipeline.
+
+**Workaround.** For issue 3, pass `-mt-write-races`. For issue 5, disable non-Cvalue relational
+domains (such as `-eva-domains symbolic-locations`) when analyzing with `-mthread`. Issues 1, 2,
+and 4 have no CLI workaround.
+
+The analysis was prepared with LLM assistance; I reviewed it and ran the reproducers described
+above.

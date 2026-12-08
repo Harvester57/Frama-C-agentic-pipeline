@@ -1,0 +1,130 @@
+From f5a905fff1a65e566c83ede0255027b1f0086078 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 17:57:59 +0000
+Subject: [PATCH] [eva] cvalue: handle Float values at Base.null in
+ assume_pointer
+
+In Cvalue_forward.assume_pointer, calling Addresses.Bits.of_bytes
+converted Float values at Base.null to Ival.top via Ival.scale, causing
+non-zero floats such as 1.0 or -0.0 to collapse to Unknown({0}) instead
+of False.
+
+- Inspect Cvalue.V.find Base.null value before Addresses.Bits.of_bytes;
+  when it is an Ival.Float, keep Ival.zero only if
+  Fval.contains_plus_zero holds (and otherwise Ival.bottom) and mark the
+  result as Unknown rather than True.
+- Add regression test
+  plugins/eva/tests/value/cvalue_assume_pointer_float.i.
+---
+ plugins/eva/src/values/cvalue_forward.ml      | 16 ++++++++-
+ .../tests/value/cvalue_assume_pointer_float.i |  7 ++++
+ .../value/cvalue_assume_pointer_float.ml      | 34 +++++++++++++++++++
+ .../cvalue_assume_pointer_float.0.res.oracle  |  7 ++++
+ 4 files changed, 63 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/eva/tests/value/cvalue_assume_pointer_float.i
+ create mode 100644 plugins/eva/tests/value/cvalue_assume_pointer_float.ml
+ create mode 100644 plugins/eva/tests/value/oracle/cvalue_assume_pointer_float.0.res.oracle
+
+diff --git a/plugins/eva/src/values/cvalue_forward.ml b/plugins/eva/src/values/cvalue_forward.ml
+index 2b2c56a4..9b603740 100644
+--- a/plugins/eva/src/values/cvalue_forward.ml
++++ b/plugins/eva/src/values/cvalue_forward.ml
+@@ -257,6 +257,20 @@ let reduce_to_nearly_valid_bit_offset base ival =
+ 
+ let assume_pointer value =
+   try
++    (* Float values at [Base.null] would be widened to [Ival.top] by
++       [Addresses.Bits.of_bytes] via [Ival.scale]. Handle them directly:
++       only [+0.0] represents the all-zero bit pattern of NULL. *)
++    let null_ival = Cvalue.V.find Base.null value in
++    let value, has_float =
++      if Ival.is_int null_ival
++      then value, false
++      else
++        let f = Ival.project_float null_ival in
++        let replacement =
++          if Fval.contains_plus_zero f then Ival.zero else Ival.bottom
++        in
++        Cvalue.V.add Base.null replacement value, true
++    in
+     (* Convert pointer value from Addresses.Bytes into Addresses.Bits to
+        convert integers into offsets of absolute bases, so that they are
+        properly reduced according to their base validity. *)
+@@ -270,7 +284,7 @@ let assume_pointer value =
+     (* Convert Addresses.Bits back into a Cvalue.V value, expressed in bytes. *)
+     let value = Addresses.Bits.to_bytes loc in
+     if Cvalue.V.is_bottom value then `False else
+-    if ok then `True else `Unknown value
++    if ok && not has_float then `True else `Unknown value
+   with Abstract_interp.Error_Top -> `Unknown value
+ 
+ let assume_aligned modulo loc =
+diff --git a/plugins/eva/tests/value/cvalue_assume_pointer_float.i b/plugins/eva/tests/value/cvalue_assume_pointer_float.i
+new file mode 100644
+index 00000000..7cb38611
+--- /dev/null
++++ b/plugins/eva/tests/value/cvalue_assume_pointer_float.i
+@@ -0,0 +1,7 @@
++/* run.config
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
++/* run.config*
++   DONTRUN:
++*/
+diff --git a/plugins/eva/tests/value/cvalue_assume_pointer_float.ml b/plugins/eva/tests/value/cvalue_assume_pointer_float.ml
+new file mode 100644
+index 00000000..973fe89c
+--- /dev/null
++++ b/plugins/eva/tests/value/cvalue_assume_pointer_float.ml
+@@ -0,0 +1,34 @@
++module CFwd = Eva__Cvalue_forward
++
++let run () =
++  let x_vi = Cil.makeGlobalVar "x" Cil_const.intType in
++  let x_base = Base.of_varinfo x_vi in
++  let v_x = Cvalue.V.inject x_base Ival.zero in
++  let f_one =
++    Cvalue.V.inject_float (Fval.inject_singleton (Fval.F.of_float 1.0))
++  in
++  let f_mzero =
++    Cvalue.V.inject_float (Fval.inject_singleton (Fval.F.of_float (-0.0)))
++  in
++  let f_zeros = Cvalue.V.inject_float Fval.zeros in
++  let f_pzero =
++    Cvalue.V.inject_float (Fval.inject_singleton Fval.F.plus_zero)
++  in
++  let f_one_or_x = Cvalue.V.join f_one v_x in
++  let f_top = Cvalue.V.top_float in
++  let pp_truth fmt = function
++    | `True -> Format.fprintf fmt "True"
++    | `False -> Format.fprintf fmt "False"
++    | `Unknown v -> Format.fprintf fmt "Unknown(%a)" Cvalue.V.pretty v
++  in
++  let show name v =
++    Format.printf "%s: %a@." name pp_truth (CFwd.assume_pointer v)
++  in
++  show "1.0" f_one;
++  show "-0.0" f_mzero;
++  show "[-0.0..+0.0]" f_zeros;
++  show "+0.0" f_pzero;
++  show "{1.0; &x}" f_one_or_x;
++  show "top_float" f_top
++
++let () = Boot.Main.extend run
+diff --git a/plugins/eva/tests/value/oracle/cvalue_assume_pointer_float.0.res.oracle b/plugins/eva/tests/value/oracle/cvalue_assume_pointer_float.0.res.oracle
+new file mode 100644
+index 00000000..1f4a2247
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/cvalue_assume_pointer_float.0.res.oracle
+@@ -0,0 +1,7 @@
++[kernel] Parsing cvalue_assume_pointer_float.i (no preprocessing)
++1.0: False
++-0.0: False
++[-0.0..+0.0]: Unknown({0})
+++0.0: True
++{1.0; &x}: Unknown({{ &x }})
++top_float: Unknown({0})
+-- 
+2.47.3
+

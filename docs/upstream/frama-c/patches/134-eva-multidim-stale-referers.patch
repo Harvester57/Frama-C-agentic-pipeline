@@ -1,0 +1,361 @@
+From cf2ccbd1401e829ca650a027eac8eee1bda0de49 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:38:03 +0000
+Subject: [PATCH] [eva] multidim: preserve bound referers across copy, scope,
+ and memexec
+
+In plugins/eva/src/domains/multidim/cell_memory.ml, three operations
+left symbolic array bounds out of sync with the referer table:
+
+- Model.replace copied symbolic bounds from src to dst without
+  registering dst as a referer of the variables referenced by src.
+- Model.set_tracking (eva_domain_scope) intersected base_map with the
+  explicitly named bases, dropping the map entries and referer sets of
+  bound variables referenced by those bases.
+- Make_Generic_Domain.relate always returned Base.SetLattice.empty and
+  Model.overwrite replaced bases without invalidating stale bounds in
+  remaining referers, so memexec replay restored a modified bound
+  variable without updating or invalidating caller array bounds.
+
+Fix all three in cell_memory.ml and add a regression test covering all
+three triggers.
+---
+ .../eva/src/domains/multidim/cell_memory.ml   |  83 +++++++++++--
+ .../eva/tests/value/multidim_stale_referers.c |  66 ++++++++++
+ .../multidim_stale_referers.0.res.oracle      | 113 ++++++++++++++++++
+ 3 files changed, 255 insertions(+), 7 deletions(-)
+ create mode 100644 plugins/eva/tests/value/multidim_stale_referers.c
+ create mode 100644 plugins/eva/tests/value/oracle/multidim_stale_referers.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/multidim/cell_memory.ml b/plugins/eva/src/domains/multidim/cell_memory.ml
+index 3bf37ed6..052bc04d 100644
+--- a/plugins/eva/src/domains/multidim/cell_memory.ml
++++ b/plugins/eva/src/domains/multidim/cell_memory.ml
+@@ -212,8 +212,26 @@ struct
+   let set_tracking (base_map, tracked : t) bases =
+     let set = Option.value ~default:Tracking.empty tracked in
+     let tracked = List.fold_right Tracking.add bases set in
+-    (* Only keep tracked bases in the current base map *)
++    (* Also keep bases referenced in the bounds of tracked bases so their
++       referer sets are preserved when those variables are later modified. *)
++    let tracked =
++      MemoryMap.fold
++        (fun referee (_, refs) acc ->
++           if Referers.intersects refs tracked
++           then Tracking.add referee acc
++           else acc)
++        base_map tracked
++    in
++    (* Only keep tracked bases in the current base map, and prune dropped
++       bases from the remaining referer sets. *)
+     let base_map = MemoryMap.inter_with_shape tracked base_map in
++    let base_map =
++      MemoryMap.filter_map
++        (fun _ (m, refs) ->
++           let v = m, Referers.inter refs tracked in
++           if Map_value.is_top v then None else Some v)
++        base_map
++    in
+     base_map, Some tracked
+ 
+   (* References *)
+@@ -307,10 +325,17 @@ struct
+     let oracle = convert_oracle oracle in
+     read (BaseModel.extract ~oracle) (BaseModel.smash ~oracle) state src
+ 
++  let referees_of_bases (base_map, _ : t) (bases : Referers.t) : base list =
++    MemoryMap.fold
++      (fun referee (_, refs) acc ->
++         if Referers.intersects refs bases then referee :: acc else acc)
++      base_map []
++
+   let write'
++      ?(extra_deps : base list = [])
+       (update : base_model -> offset -> base_model or_bottom)
+       (state : t) (loc : location) : t or_bottom =
+-    let deps = List.map Base.of_varinfo (Location.references loc) in
++    let deps = List.map Base.of_varinfo (Location.references loc) @ extra_deps in
+     let deps_set = Tracking.of_list deps in
+     let f base off state' =
+       let* base_map,tracked = state' in
+@@ -325,9 +350,10 @@ struct
+     let+ state = Location.fold f loc (`Value state) in
+     add_references_l state deps (Location.bases loc)
+ 
+-  let write update state loc =
++  let write ?extra_deps update state loc =
+     (* Result can never be bottom if update never returns bottom *)
+-    Bottom.non_bottom (write' (fun m o -> `Value (update m o)) state loc)
++    Bottom.non_bottom
++      (write' ?extra_deps (fun m o -> `Value (update m o)) state loc)
+ 
+   let set ~oracle (state : t) (dst : location) (v : value) : t =
+     let weak = not (Location.is_singleton ~oracle dst) in
+@@ -340,7 +366,11 @@ struct
+     | `Value value ->
+       let weak = not (Location.is_singleton ~oracle dst) in
+       let oracle = convert_oracle oracle in
+-      write (fun m off -> BaseModel.replace ~oracle ~weak m off value) state dst
++      let extra_deps =
++        referees_of_bases state (Referers.of_list (Location.bases src))
++      in
++      write ~extra_deps
++        (fun m off -> BaseModel.replace ~oracle ~weak m off value) state dst
+ 
+   let erase ~oracle ?(weak: bool option)
+       (state : t) (dst : location) (b : Abstract_memory.bit) : t =
+@@ -443,11 +473,50 @@ struct
+     generic_join ~cache ~symmetric:false ~idempotent:true ~decide m1 m2,
+     Option.merge Tracking.union t1 t2
+ 
++  let relate (bases : Base.Hptset.t) (base_map, _tracked : t)
++    : Base.SetLattice.t =
++    let related =
++      Base.Hptset.fold
++        (fun b acc ->
++           let _, refs = MemoryMap.find_or_top base_map b in
++           Referers.union refs acc)
++        bases Base.Hptset.empty
++    in
++    let related =
++      MemoryMap.fold
++        (fun referee (_, refs) acc ->
++           if Referers.intersects refs bases
++           then Base.Hptset.add referee acc
++           else acc)
++        base_map related
++    in
++    Base.SetLattice.inject related
++
+   let overwrite =
+     let cache = cache_name "overwrite_bases" in
+     let decide _key _v1 v2 = v2 in
+     let join = MemoryMap.join ~cache ~symmetric:false ~idempotent:true ~decide in
+-    fun (bases : Base.Hptset.t) ~on:(m1, t1 : t) ~by:(m2, t2 : t) ->
++    fun (bases : Base.Hptset.t) ~on:((m1, t1) as state1 : t) ~by:(m2, t2 : t) ->
++      (* Invalidate bounds in bases kept from [m1] that reference a base in
++         [bases] whose value is being overwritten. *)
++      let oracle = convert_oracle (mk_oracle state1) in
++      let invalidate_referee b m =
++        let _, refs = MemoryMap.find_or_top m b in
++        let stale_refs = Referers.diff refs bases in
++        if Referers.is_empty stale_refs then m
++        else
++          match Base.to_varinfo b with
++          | exception Base.Not_a_C_variable -> m
++          | vi ->
++            let update_ref base base_map =
++              let update (memory, r) =
++                BaseModel.incr_bound ~oracle vi None memory, r
++              in
++              MemoryMap.replace (Option.map update) base base_map
++            in
++            Referers.fold update_ref stale_refs m
++      in
++      let m1 = Base.Hptset.fold invalidate_referee bases m1 in
+       let m1 = MemoryMap.diff_with_shape bases m1 in
+       join m1 m2, Option.merge Tracking.union t1 t2
+ 
+@@ -771,7 +840,7 @@ struct
+       let oracle = mk_oracle state in (* Since dst has no offset, oracle is actually useless *)
+       Model.erase ~oracle state dst Abstract_memory.Bit.top
+ 
+-  let relate _bases _state = Base.SetLattice.empty
++  let relate = Model.relate
+ 
+   let filter = Model.project
+   let project = Model.project
+diff --git a/plugins/eva/tests/value/multidim_stale_referers.c b/plugins/eva/tests/value/multidim_stale_referers.c
+new file mode 100644
+index 00000000..0c15dada
+--- /dev/null
++++ b/plugins/eva/tests/value/multidim_stale_referers.c
+@@ -0,0 +1,66 @@
++/* run.config*
++   STDOPT: +"-eva-domains multidim"
++*/
++
++struct S {
++  int a[10];
++};
++
++int g_a[10];
++int g;
++volatile int nd;
++volatile int sel = 1;
++
++void inc(void) {
++  g++;
++}
++
++int test_copy(void) {
++  struct S s = {{0}}, t;
++  int i = 3;
++  s.a[i] = 7;
++  t = s;
++  i = 5;
++  int r = t.a[3];
++  /*@ check r == 7; */
++  return r;
++}
++
++int test_scope(void) {
++  int a[10] = {0};
++  int i = 3;
++  a[i] = 7;
++  /*@ eva_domain_scope multidim, a; */
++  i = 5;
++  int r = a[3];
++  /*@ check r == 7; */
++  return r;
++}
++
++int test_memexec(void) {
++  g = 3;
++  g_a[g] = 7;
++  if (nd) {
++    inc();
++  } else {
++    inc();
++    int r = g_a[3];
++    /*@ check r == 7; */
++    return r;
++  }
++  return 7;
++}
++
++int main(void) {
++  int ok = 1;
++  if (sel) {
++    if (test_copy() != 7) ok = 0;
++  }
++  if (sel) {
++    if (test_scope() != 7) ok = 0;
++  }
++  if (sel) {
++    if (test_memexec() != 7) ok = 0;
++  }
++  return ok ? 0 : 1;
++}
+diff --git a/plugins/eva/tests/value/oracle/multidim_stale_referers.0.res.oracle b/plugins/eva/tests/value/oracle/multidim_stale_referers.0.res.oracle
+new file mode 100644
+index 00000000..8cbf2710
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/multidim_stale_referers.0.res.oracle
+@@ -0,0 +1,113 @@
++[kernel] Parsing multidim_stale_referers.c (with preprocessing)
++[eva:experimental] Warning: The multidim domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  g_a[0..9] ∈ {0}
++  g ∈ {0}
++  nd ∈ [--..--]
++  sel ∈ [--..--]
++[eva:progress] 
++  computing for function test_copy <- main.
++  Called from multidim_stale_referers.c:57.
++[eva:progress] multidim_stale_referers.c:25: check got status valid.
++[eva:progress] Recording results for test_copy
++[eva:progress] Done for function test_copy
++[eva:progress] 
++  computing for function test_scope <- main.
++  Called from multidim_stale_referers.c:60.
++[eva:progress] multidim_stale_referers.c:36: check got status valid.
++[eva:progress] Recording results for test_scope
++[eva:progress] Done for function test_scope
++[eva:progress] 
++  computing for function test_memexec <- main.
++  Called from multidim_stale_referers.c:63.
++[eva:progress] 
++  computing for function inc <- test_memexec <- main.
++  Called from multidim_stale_referers.c:44.
++[eva:progress] Recording results for inc
++[eva:progress] Done for function inc
++[eva:progress] multidim_stale_referers.c:46: Reusing old results for call to inc
++[eva:progress] multidim_stale_referers.c:48: check got status valid.
++[eva:progress] Recording results for test_memexec
++[eva:progress] Done for function test_memexec
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function inc:
++  g ∈ {4}
++[eva:final-states] Values at end of function test_copy:
++  s.a[0..2] ∈ {0}
++   .a[3] ∈ {7}
++   .a[4..9] ∈ {0}
++  t.a[0..2] ∈ {0}
++   .a[3] ∈ {7}
++   .a[4..9] ∈ {0}
++  i ∈ {5}
++  r ∈ {7}
++[eva:final-states] Values at end of function test_memexec:
++  g_a[0..2] ∈ {0}
++     [3] ∈ {7}
++     [4..9] ∈ {0}
++  g ∈ {4}
++  __retres ∈ {7}
++[eva:final-states] Values at end of function test_scope:
++  a[0..2] ∈ {0}
++   [3] ∈ {7}
++   [4..9] ∈ {0}
++  i ∈ {5}
++  r ∈ {7}
++[eva:final-states] Values at end of function main:
++  g_a[0..2] ∈ {0}
++     [3] ∈ {0; 7}
++     [4..9] ∈ {0}
++  g ∈ {0; 4}
++  ok ∈ {1}
++[from] Computing for function inc
++[from] Done for function inc
++[from] Computing for function test_copy
++[from] Done for function test_copy
++[from] Computing for function test_memexec
++[from] Done for function test_memexec
++[from] Computing for function test_scope
++[from] Done for function test_scope
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function inc:
++  g FROM g
++[from] Function test_copy:
++  \result FROM \nothing
++[from] Function test_memexec:
++  g_a[3] FROM \nothing
++  g FROM nd
++  \result FROM nd
++[from] Function test_scope:
++  \result FROM \nothing
++[from] Function main:
++  g_a[3] FROM sel (and SELF)
++  g FROM nd; sel (and SELF)
++  \result FROM \nothing
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function inc:
++    g
++[inout] Inputs for function inc:
++    g
++[inout] Out (internal) for function test_copy:
++    s; t; i; r
++[inout] Inputs for function test_copy:
++    \nothing
++[inout] Out (internal) for function test_memexec:
++    g_a[3]; g; r; __retres
++[inout] Inputs for function test_memexec:
++    g_a[3]; g; nd
++[inout] Out (internal) for function test_scope:
++    a[0..9]; i; r
++[inout] Inputs for function test_scope:
++    \nothing
++[inout] Out (internal) for function main:
++    g_a[3]; g; ok; tmp; tmp_0; tmp_1; tmp_2
++[inout] Inputs for function main:
++    g_a[3]; g; nd; sel
+-- 
+2.47.3
+

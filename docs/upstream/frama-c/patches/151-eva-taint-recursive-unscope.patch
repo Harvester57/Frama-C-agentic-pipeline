@@ -1,0 +1,368 @@
+From c1a68cf3215b482042bd02cd2d32f26f0853d8b2 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 17:57:49 +0000
+Subject: [PATCH] [eva] taint: handle recursive call scoping and substitution
+
+Taint_domain ignored recursion in start_call and finalize_call while leave_scope removed the callee's local and formal bases. On a recursive call, leaving the inner call scope erased caller locals' taint, and pointer writes through recursive copy bases (\copy<v>) were neither translated on entry nor reverted on exit.
+
+- In TransferSingleTaint.start_call, apply recursion.substitution to taint zones before evaluating actual arguments, withdraw recursion.base_withdrawal before entering the callee, and revert copy varinfos when querying the call-site valuation.
+- In TransferSingleTaint.finalize_call, revert recursion.substitution on post taint zones and restore recursion.base_withdrawal taint from pre.
+- Add regression test plugins/eva/tests/value/taint_recursive_unscope.c.
+---
+ plugins/eva/src/domains/taint_domain.ml       | 123 ++++++++++++++--
+ .../taint_recursive_unscope.0.res.oracle      | 133 ++++++++++++++++++
+ .../eva/tests/value/taint_recursive_unscope.c |  56 ++++++++
+ 3 files changed, 303 insertions(+), 9 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/taint_recursive_unscope.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/taint_recursive_unscope.c
+
+diff --git a/plugins/eva/src/domains/taint_domain.ml b/plugins/eva/src/domains/taint_domain.ml
+index 96a3b3a6..4621bf86 100644
+--- a/plugins/eva/src/domains/taint_domain.ml
++++ b/plugins/eva/src/domains/taint_domain.ml
+@@ -473,19 +473,107 @@ module TransferSingleTaint = struct
+       then { state with assume_stmts = Stmt.Set.add stmt state.assume_stmts; }
+       else state
+ 
+-  let start_call ~namespace ~pos call _recursion valuation state =
++  let replace_bases_zone substitution zone =
++    match substitution with
++    | [] -> zone
++    | _ ->
++      let pairs =
++        List.map
++          (fun (v1, v2) -> Base.of_varinfo v1, Base.of_varinfo v2)
++          substitution
++      in
++      let replaced =
++        List.fold_left (fun acc (b, _) -> Base.Hptset.add b acc)
++          Base.Hptset.empty pairs
++      in
++      let add_new acc (b_old, b_new) =
++        if Memory_zone.mem_base b_old zone
++        then
++          let itv = Memory_zone.find b_old zone in
++          Memory_zone.join acc (Memory_zone.inject b_new itv)
++        else acc
++      in
++      let base_zone =
++        Memory_zone.filter_base
++          (fun b -> not (Base.Hptset.mem b replaced))
++          zone
++      in
++      List.fold_left add_new base_zone pairs
++
++  let revert_lval_visitor substitution =
++    let tbl = Cil_datatype.Varinfo.Hashtbl.create 9 in
++    List.iter
++      (fun (v1, v2) -> Cil_datatype.Varinfo.Hashtbl.add tbl v2 v1)
++      substitution;
++    let rewrite_varinfo ~visitor:_ vi =
++      match Cil_datatype.Varinfo.Hashtbl.find_opt tbl vi with
++      | None -> vi
++      | Some vi' -> vi'
++    in
++    Eva_ast.Rewrite.{ default with rewrite_varinfo }
++
++  let start_call ~namespace ~pos call recursion valuation state =
+     let stmt = Position.Local.stmt pos in
+     let state = filter_active_tainted_assumes stmt state in
+     let tainted_call = is_in_tainted_scope state in
+     let state = { state with assume_stmts = Stmt.Set.empty; tainted_call } in
++    let eval_state, init_state, to_loc =
++      let find_loc = loc_of_lval valuation in
++      match recursion with
++      | None -> state, state, find_loc
++      | Some r ->
++        let eval_state =
++          { state with
++            locs_data = replace_bases_zone r.Eval.substitution state.locs_data;
++            locs_control =
++              replace_bases_zone r.Eval.substitution state.locs_control; }
++        in
++        let keep b = not (Base.Hptset.mem b r.Eval.base_withdrawal) in
++        let init_state =
++          { eval_state with
++            locs_data = Memory_zone.filter_base keep eval_state.locs_data;
++            locs_control = Memory_zone.filter_base keep eval_state.locs_control; }
++        in
++        let to_loc =
++          match r.Eval.substitution with
++          | [] -> find_loc
++          | _ ->
++            let visitor = revert_lval_visitor r.Eval.substitution in
++            fun lv ->
++              let orig_lv = Eva_ast.Rewrite.visit_lval visitor lv in
++              Precise_locs.replace_base
++                r.Eval.base_substitution (find_loc orig_lv)
++        in
++        eval_state, init_state, to_loc
++    in
+     (* Add tainted actual parameters in [state]. *)
+-    let to_loc = loc_of_lval valuation in
+-    List.fold_left
+-      (fun s { Eval.concrete; formal; _ } ->
+-         assign_aux ~namespace ~pos:(Position.of_local pos)
+-           (Eva_ast.Build.var formal) concrete valuation to_loc s)
+-      state
+-      call.Eval.arguments
++    match recursion with
++    | None ->
++      List.fold_left
++        (fun s { Eval.concrete; formal; _ } ->
++           assign_aux ~namespace ~pos:(Position.of_local pos)
++             (Eva_ast.Build.var formal) concrete valuation to_loc s)
++        init_state
++        call.Eval.arguments
++    | Some _ ->
++      List.fold_left
++        (fun acc { Eval.concrete; formal; _ } ->
++           let s =
++             assign_aux ~namespace ~pos:(Position.of_local pos)
++               (Eva_ast.Build.var formal) concrete valuation to_loc eval_state
++           in
++           let fzone = Locations.zone_of_varinfo formal in
++           let update_zone src dst =
++             let dst = Memory_zone.diff dst fzone in
++             if Memory_zone.intersects src fzone
++             then Memory_zone.join dst fzone
++             else dst
++           in
++           { acc with
++             locs_data = update_zone s.locs_data acc.locs_data;
++             locs_control = update_zone s.locs_control acc.locs_control; })
++        init_state
++        call.Eval.arguments
+ 
+   let get_formats_number s =
+     let split = String.split_on_char '%' s in
+@@ -541,7 +629,24 @@ module TransferSingleTaint = struct
+       Locations.enumerate_valid_bits Write loc
+     | _ -> Memory_zone.bottom
+ 
+-  let finalize_call ~pos:_ _call _recursion ~pre ~post =
++  let finalize_call ~pos:_ _call recursion ~pre ~post =
++    let post =
++      match recursion with
++      | None -> post
++      | Some r ->
++        let keep_withdrawal b = Base.Hptset.mem b r.Eval.base_withdrawal in
++        let pre_data = Memory_zone.filter_base keep_withdrawal pre.locs_data in
++        let pre_ctrl = Memory_zone.filter_base keep_withdrawal pre.locs_control in
++        let post_data =
++          replace_bases_zone r.Eval.substitution post.locs_data
++        in
++        let post_ctrl =
++          replace_bases_zone r.Eval.substitution post.locs_control
++        in
++        { post with
++          locs_data = Memory_zone.join post_data pre_data;
++          locs_control = Memory_zone.join post_ctrl pre_ctrl; }
++    in
+     (* Recover assume statements from the [pre] abstract state: we assume the
+        control-dependency does not extended beyond the function scope. *)
+     { post with assume_stmts = pre.assume_stmts;
+diff --git a/plugins/eva/tests/value/oracle/taint_recursive_unscope.0.res.oracle b/plugins/eva/tests/value/oracle/taint_recursive_unscope.0.res.oracle
+new file mode 100644
+index 00000000..9b76a887
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/taint_recursive_unscope.0.res.oracle
+@@ -0,0 +1,133 @@
++[kernel] Parsing taint_recursive_unscope.c (with preprocessing)
++[eva:experimental] Warning: The taint domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  secret ∈ {0}
++  out ∈ {0}
++  out_arg ∈ {0}
++  out_ptr ∈ {0}
++  out_clear ∈ {0}
++[eva:progress] 
++  computing for function rec_local <- main.
++  Called from taint_recursive_unscope.c:44.
++[eva:recursion] taint_recursive_unscope.c:12: 
++  detected recursive call of function rec_local.
++[eva:progress] 
++  computing for function rec_local <- rec_local <- main.
++  Called from taint_recursive_unscope.c:12.
++[eva:progress] Recording results for rec_local
++[eva:progress] Done for function rec_local
++[eva:progress] Recording results for rec_local
++[eva:progress] Done for function rec_local
++[eva:alarm] taint_recursive_unscope.c:45: Warning: 
++  check 'c_local' got status unknown.
++[eva:progress] 
++  computing for function rec_arg <- main.
++  Called from taint_recursive_unscope.c:47.
++[eva:recursion] taint_recursive_unscope.c:19: 
++  detected recursive call of function rec_arg.
++[eva:progress] 
++  computing for function rec_arg <- rec_arg <- main.
++  Called from taint_recursive_unscope.c:19.
++[eva:progress] Recording results for rec_arg
++[eva:progress] Done for function rec_arg
++[eva:progress] Recording results for rec_arg
++[eva:progress] Done for function rec_arg
++[eva:alarm] taint_recursive_unscope.c:48: Warning: 
++  check 'c_arg' got status unknown.
++[eva:progress] 
++  computing for function rec_ptr <- main.
++  Called from taint_recursive_unscope.c:51.
++[eva:recursion] taint_recursive_unscope.c:28: 
++  detected recursive call of function rec_ptr.
++[eva:progress] 
++  computing for function rec_ptr <- rec_ptr <- main.
++  Called from taint_recursive_unscope.c:28.
++[eva:progress] Recording results for rec_ptr
++[eva:progress] Done for function rec_ptr
++[eva:progress] Recording results for rec_ptr
++[eva:progress] Done for function rec_ptr
++[eva:alarm] taint_recursive_unscope.c:52: Warning: 
++  check 'c_ptr' got status unknown.
++[eva:progress] 
++  computing for function rec_ptr <- main.
++  Called from taint_recursive_unscope.c:54.
++[eva:progress] 
++  computing for function rec_ptr <- rec_ptr <- main.
++  Called from taint_recursive_unscope.c:28.
++[eva:progress] Recording results for rec_ptr
++[eva:progress] Done for function rec_ptr
++[eva:progress] Recording results for rec_ptr
++[eva:progress] Done for function rec_ptr
++[eva:progress] taint_recursive_unscope.c:55: check 'c_clear' got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function rec_arg:
++  out_arg ∈ [--..--]
++[eva:final-states] Values at end of function rec_local:
++  out ∈ [--..--]
++  loc ∈ [--..--]
++[eva:final-states] Values at end of function rec_ptr:
++  out_ptr ∈ [--..--]
++  out_clear ∈ {0}
++  loc ∈ [--..--]
++[eva:final-states] Values at end of function main:
++  secret ∈ [--..--]
++  out ∈ [--..--]
++  out_arg ∈ [--..--]
++  out_ptr ∈ [--..--]
++  out_clear ∈ {0}
++  dummy ∈ {0}
++[from] Computing for function rec_arg
++[from] Computing for function rec_arg <-rec_arg
++[from] Done for function rec_arg
++[from] Done for function rec_arg
++[from] Computing for function rec_local
++[from] Computing for function rec_local <-rec_local
++[from] Done for function rec_local
++[from] Done for function rec_local
++[from] Computing for function rec_ptr
++[from] Computing for function rec_ptr <-rec_ptr
++[from] Done for function rec_ptr
++[from] Done for function rec_ptr
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function rec_arg:
++  out_arg FROM n; x (and SELF)
++[from] Function rec_local:
++  out FROM secret; n (and SELF)
++  loc FROM secret; n
++[from] Function rec_ptr:
++  out_ptr FROM secret; n; clear (and SELF)
++  out_clear FROM secret; n; clear (and SELF)
++  loc FROM secret; clear
++  tmp FROM secret; clear
++[from] Function main:
++  secret FROM v
++  out FROM v (and SELF)
++  out_arg FROM v (and SELF)
++  out_ptr FROM v (and SELF)
++  out_clear FROM v (and SELF)
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function rec_arg:
++    out_arg
++[inout] Inputs for function rec_arg:
++    n; x
++[inout] Out (internal) for function rec_local:
++    out; loc
++[inout] Inputs for function rec_local:
++    secret; n; loc
++[inout] Out (internal) for function rec_ptr:
++    out_ptr; out_clear; loc; tmp
++[inout] Inputs for function rec_ptr:
++    secret; n; p; clear; loc; tmp
++[inout] Out (internal) for function main:
++    secret; out; out_arg; out_ptr; out_clear; dummy
++[inout] Inputs for function main:
++    v; secret
+diff --git a/plugins/eva/tests/value/taint_recursive_unscope.c b/plugins/eva/tests/value/taint_recursive_unscope.c
+new file mode 100644
+index 00000000..700171cd
+--- /dev/null
++++ b/plugins/eva/tests/value/taint_recursive_unscope.c
+@@ -0,0 +1,56 @@
++/* run.config*
++   STDOPT: +"-eva-domains taint -eva-unroll-recursive-calls 2"
++*/
++volatile int v;
++int secret;
++int out, out_arg, out_ptr, out_clear;
++
++void rec_local(int n) {
++  int loc = 0;
++  if (n > 0) {
++    loc = secret;
++    rec_local(n - 1);
++    out = loc;
++  }
++}
++
++void rec_arg(int n, int x) {
++  if (n > 0) {
++    rec_arg(n - 1, x);
++  } else {
++    out_arg = x;
++  }
++}
++
++void rec_ptr(int n, int *p, int clear) {
++  int loc = clear ? secret : 0;
++  if (n > 0) {
++    rec_ptr(n - 1, &loc, clear);
++    if (clear)
++      out_clear = loc;
++    else
++      out_ptr = loc;
++  } else {
++    if (clear)
++      *p = 0;
++    else
++      *p = secret;
++  }
++}
++
++void main(void) {
++  secret = v;
++  /*@ taint secret; */
++  rec_local(1);
++  /*@ check c_local: !\tainted(out); */
++
++  rec_arg(1, secret);
++  /*@ check c_arg: !\tainted(out_arg); */
++
++  int dummy = 0;
++  rec_ptr(1, &dummy, 0);
++  /*@ check c_ptr: !\tainted(out_ptr); */
++
++  rec_ptr(1, &dummy, 1);
++  /*@ check c_clear: !\tainted(out_clear); */
++}
+-- 
+2.47.3
+

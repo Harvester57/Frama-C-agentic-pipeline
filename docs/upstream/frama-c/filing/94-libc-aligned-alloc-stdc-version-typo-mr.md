@@ -1,7 +1,7 @@
 # [libc] aligned_alloc: fix __STDC_VERSION__ macro typos and C11/C17 split
 
 - Source branch: `fix/libc-aligned-alloc-stdc-version-typo` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/94-libc-aligned-alloc-stdc-version-typo.patch`](../patches/94-libc-aligned-alloc-stdc-version-typo.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/94-libc-aligned-alloc-stdc-version-typo.patch`](../patches/94-libc-aligned-alloc-stdc-version-typo.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -21,6 +21,26 @@ In `share/libc/stdlib.h:537-578`, the `aligned_alloc` specification correctly te
 identifiers evaluate to 0 in `#if` directives, the C17-only clauses remain active under default
 C11 mode, creating a contradictory hybrid contract where the invalid-alignment behavior directly
 contradicts the C11 valid-alignment precondition and fails WP smoke tests as doomed.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <stdlib.h>
+
+void *aligned_alloc(size_t alignment, size_t size) {
+  return (void *)1;
+}
+```
+
+```sh
+frama-c -no-unicode -print -print-libc repro.c
+frama-c -no-unicode -wp -wp-par 1 -wp-prover qed -wp-smoke-tests -wp-fct aligned_alloc repro.c
+```
+
+- **Before:** under default C11 mode, `aligned_alloc` keeps both the C11 preconditions (`is_valid_alignment(alignment)`) and C17's `behavior no_allocation_invalid_align` (`assumes !is_valid_alignment(alignment)`). WP `-wp-smoke-tests` flags `no_allocation_invalid_align` as doomed and Qed vacuously proves its postconditions (`\result == \null` and `errno == EINVAL`) even though the body returns `(void *)1`.
+- **Expected / after:** C11 mode keeps only the two C11 preconditions and two behaviors (`allocation`, `no_allocation`) with zero doomed behaviors; `-std=c17` keeps all three C17 behaviors without the C11 preconditions.
 
 ## Change
 
@@ -56,7 +76,9 @@ contradicts the C11 valid-alignment precondition and fails WP smoke tests as doo
 
 ## Testing
 
-Validated on upstream `master` at `382121def1` (Debian 13, OCaml 5.5.2, gcc 14.2.0, glibc 2.41):
+Validated on upstream `master` at `28dbd8c23b` (rebased from `382121def1` with refreshed E-ACSL oracles, 34 files total; Debian 13, OCaml 5.5.2, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** full `tests/libc`, `plugins/eva/tests/builtins`, `plugins/wp/tests/wp_acsl`, and `plugins/e-acsl/tests` pass cleanly with zero diffs. Stacks cleanly in `share/libc/stdlib.h` with the sibling `realpath` fix (`fix/libc-realpath-overlapping-behaviors`); whichever lands second regenerates the two shared E-ACSL oracles (`hidden_malloc` and `t_fun_lib`).
 
 - **Standalone reproducer (`94-libc-aligned-alloc-stdc-version-typo.sh`):** fails before on both
   `master` `382121def1` and `34.0~beta` (2 of 4 checks fail, exit 1); passes after installing the

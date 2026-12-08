@@ -1,0 +1,146 @@
+From a03a1f3d2dd745142b1e65d2199d129bcd4d52e4 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 20:18:46 +0000
+Subject: [PATCH] [eva] offsm: normalize slice remainder modulo size_v in
+ merge_list
+
+When splitting an offsetmap range in Offsm_value.merge_list, Rel.add d r2
+and Rel.add d r1 produced negative remainders because d = e1 - (b1 + 1) <= 0.
+Offsetmap nodes must satisfy 0 <= rem < modu (Rel.check), so unnormalized
+remainders broke V_Offsetmap.equal, Offsm.equal, lattice antisymmetry,
+and Rel.is_zero checks.
+
+- Reduce the shifted remainder modulo the slice period using Rel.erem.
+- Add regression test plugins/eva/tests/value/offsm_merge_list_rem.i.
+---
+ plugins/eva/src/values/offsm_value.ml         |  6 +-
+ .../eva/tests/value/offsm_merge_list_rem.i    |  7 ++
+ .../eva/tests/value/offsm_merge_list_rem.ml   | 66 +++++++++++++++++++
+ .../oracle/offsm_merge_list_rem.0.res.oracle  |  7 ++
+ 4 files changed, 84 insertions(+), 2 deletions(-)
+ create mode 100644 plugins/eva/tests/value/offsm_merge_list_rem.i
+ create mode 100644 plugins/eva/tests/value/offsm_merge_list_rem.ml
+ create mode 100644 plugins/eva/tests/value/oracle/offsm_merge_list_rem.0.res.oracle
+
+diff --git a/plugins/eva/src/values/offsm_value.ml b/plugins/eva/src/values/offsm_value.ml
+index 7d29a231..35c82f28 100644
+--- a/plugins/eva/src/values/offsm_value.ml
++++ b/plugins/eva/src/values/offsm_value.ml
+@@ -168,12 +168,14 @@ let rec merge_list (f: _ -> offsm_range -> offsm_range -> offsm_range) (l1: offs
+          starts at [e1] while the second part itself starts at [b1 + 1]:
+          correct the offset appropriately. *)
+       let d = Rel.sub_abs e1 (Z.succ b1) in
+-      let vv2' = (Z.succ b1, b2), (v2, s2, Rel.add d r2) in
++      let r2' = Rel.erem (Rel.add d r2) s2 in
++      let vv2' = (Z.succ b1, b2), (v2, s2, r2') in
+       ((e1, b1), f i1 vv1 vv2) :: merge_list f q1 (vv2' :: q2)
+     else
+       (* Reverse case: vv2 is shorter, split vv1 *)
+       let d = Rel.sub_abs e1 (Z.succ b2) in
+-      let vv1' = (Z.succ b2, b1), (v1, s1, Rel.add d r1) in
++      let r1' = Rel.erem (Rel.add d r1) s1 in
++      let vv1' = (Z.succ b2, b1), (v1, s1, r1') in
+       ((e1, b2), f i2 vv1 vv2) :: merge_list f (vv1' :: q1) q2
+ 
+ let map2 f o1 o2 =
+diff --git a/plugins/eva/tests/value/offsm_merge_list_rem.i b/plugins/eva/tests/value/offsm_merge_list_rem.i
+new file mode 100644
+index 00000000..7cb38611
+--- /dev/null
++++ b/plugins/eva/tests/value/offsm_merge_list_rem.i
+@@ -0,0 +1,7 @@
++/* run.config
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
++/* run.config*
++   DONTRUN:
++*/
+diff --git a/plugins/eva/tests/value/offsm_merge_list_rem.ml b/plugins/eva/tests/value/offsm_merge_list_rem.ml
+new file mode 100644
+index 00000000..b2023753
+--- /dev/null
++++ b/plugins/eva/tests/value/offsm_merge_list_rem.ml
+@@ -0,0 +1,66 @@
++open Eva__Offsm_value
++open Cvalue
++open Abstract_interp
++
++let rec top_ctx : type c. c Eva__Abstract_context.dependencies -> c = function
++  | Leaf (module Ctx) -> Ctx.top
++  | Node (l, r) -> (top_ctx l, top_ctx r)
++
++let all_rel_ok o =
++  V_Offsetmap.fold (fun _ (_v, modu, rem) acc -> acc && Rel.check ~rem ~modu) o true
++
++let check label o1 o2 canon =
++  let ctx = Eva__Abstract_value.{ from_domains = top_ctx Offsm.context } in
++  match Offsm.forward_binop ctx Cil_const.uintType Eva__Eva_ast.BOr (O o1) (O o2) with
++  | `Value (O res) ->
++    let rel_ok = all_rel_ok res in
++    let eq = V_Offsetmap.equal res canon in
++    let offsm_eq = Offsm.equal (O res) (O canon) in
++    let equiv = V_Offsetmap.is_included res canon && V_Offsetmap.is_included canon res in
++    Format.printf "%s: rel_ok=%b equal=%b offsm_eq=%b equiv=%b@."
++      label rel_ok eq offsm_eq equiv
++  | _ -> Format.printf "%s: unexpected result@." label
++
++let run () =
++  Ast.compute ();
++  let validity = Base.Known (Z.zero, Z.of_int 31) in
++  let offsets = Ival.inject_singleton Z.zero in
++
++  let o_ff = V_Offsetmap.create ~size:(Z.of_int 32) ~size_v:(Z.of_int 32)
++      (V_Or_Uninitialized.initialized (V.inject_int (Z.of_int 0xFF))) in
++  let o_range32 = V_Offsetmap.create ~size:(Z.of_int 32) ~size_v:(Z.of_int 32)
++      (V_Or_Uninitialized.initialized
++         (V.inject_ival (Ival.inject_range (Some Z.zero) (Some (Z.of_string "0xFFFFFFFE"))))) in
++  let canon32 =
++    let v = V_Or_Uninitialized.initialized (V.inject_int (Z.of_int 0xFF)) in
++    match V_Offsetmap.update ~validity ~exact:true ~offsets ~size:(Z.of_int 8) v o_range32 with
++    | `Value m -> m
++    | `Bottom -> assert false
++  in
++  check "bor_ff_range32" o_ff o_range32 canon32;
++  check "bor_range32_ff" o_range32 o_ff canon32;
++
++  let o_ffff = V_Offsetmap.create ~size:(Z.of_int 32) ~size_v:(Z.of_int 32)
++      (V_Or_Uninitialized.initialized (V.inject_int (Z.of_int 0xFFFF))) in
++  let o_rep16 = V_Offsetmap.create ~size:(Z.of_int 32) ~size_v:(Z.of_int 16)
++      (V_Or_Uninitialized.initialized
++         (V.inject_ival (Ival.inject_range (Some Z.zero) (Some (Z.of_int 0xFFFE))))) in
++  let canon16 =
++    let v = V_Or_Uninitialized.initialized (V.inject_int (Z.of_int 0xFFFF)) in
++    match V_Offsetmap.update ~validity ~exact:true ~offsets ~size:(Z.of_int 16) v o_rep16 with
++    | `Value m -> m
++    | `Bottom -> assert false
++  in
++  check "bor_ffff_rep16" o_ffff o_rep16 canon16;
++  check "bor_rep16_ffff" o_rep16 o_ffff canon16;
++
++  let ctx = Eva__Abstract_value.{ from_domains = top_ctx Offsm.context } in
++  let check_rel label op =
++    match Offsm.forward_binop ctx Cil_const.uintType op (O o_ff) (O o_range32) with
++    | `Value (O res) -> Format.printf "%s: rel_ok=%b@." label (all_rel_ok res)
++    | _ -> Format.printf "%s: unexpected result@." label
++  in
++  check_rel "band_ff_range32" Eva__Eva_ast.BAnd;
++  check_rel "bxor_ff_range32" Eva__Eva_ast.BXor
++
++let () = Boot.Main.extend run
+diff --git a/plugins/eva/tests/value/oracle/offsm_merge_list_rem.0.res.oracle b/plugins/eva/tests/value/oracle/offsm_merge_list_rem.0.res.oracle
+new file mode 100644
+index 00000000..8ed32240
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/offsm_merge_list_rem.0.res.oracle
+@@ -0,0 +1,7 @@
++[kernel] Parsing offsm_merge_list_rem.i (no preprocessing)
++bor_ff_range32: rel_ok=true equal=true offsm_eq=true equiv=true
++bor_range32_ff: rel_ok=true equal=true offsm_eq=true equiv=true
++bor_ffff_rep16: rel_ok=true equal=true offsm_eq=true equiv=true
++bor_rep16_ffff: rel_ok=true equal=true offsm_eq=true equiv=true
++band_ff_range32: rel_ok=true
++bxor_ff_range32: rel_ok=true
+-- 
+2.47.3
+

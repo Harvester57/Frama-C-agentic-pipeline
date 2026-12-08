@@ -1,0 +1,148 @@
+From c8dd8d29364d6625720edf5d0797c2a097a5097b Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 18:03:59 +0000
+Subject: [PATCH] [eva] subdivided-eval: exclude volatile lvalues from
+ non-linear subdivision
+
+In Subdivided_evaluation.Make.make_info_list, non-linear lvalue
+candidates were filtered only with can_be_subdivided without checking
+info.lv_record.volatile_expr. When a volatile lvalue appeared multiple
+times in an expression (such as v - v), subdivision assigned a single
+split subvalue to all occurrences via cleared_valuation, correlating
+independent volatile reads. This caused false Valid proofs, dropped
+signed overflow and \is_finite alarms, and unsound interval narrowing.
+
+- Filter out lvalues with info.lv_record.volatile_expr in
+  make_info_list.
+- Add regression test plugins/eva/tests/value/subdiv_volatile.c.
+---
+ .../eva/src/engine/subdivided_evaluation.ml   | 12 ++--
+ .../value/oracle/subdiv_volatile.0.res.oracle | 58 +++++++++++++++++++
+ plugins/eva/tests/value/subdiv_volatile.c     | 24 ++++++++
+ 3 files changed, 90 insertions(+), 4 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/subdiv_volatile.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/subdiv_volatile.c
+
+diff --git a/plugins/eva/src/engine/subdivided_evaluation.ml b/plugins/eva/src/engine/subdivided_evaluation.ml
+index 8d85ecd1..a4cb3181 100644
+--- a/plugins/eva/src/engine/subdivided_evaluation.ml
++++ b/plugins/eva/src/engine/subdivided_evaluation.ml
+@@ -698,13 +698,17 @@ module Make
+     lv_record.value.v >>-: fun lv_value ->
+     { lval; lv_expr; lv_record; lv_value }
+ 
+-  (* Makes a list of lvalue information from a list of lvalues. Removes lvalues
+-     whose cvalue is singleton or contains addresses, as we cannot subdivide on
+-     such values. *)
++  (* Makes a list of lvalue information from a list of lvalues. Removes volatile
++     lvalues (whose reads may yield different values), and lvalues whose cvalue
++     is singleton or contains addresses, as we cannot subdivide on such values. *)
+   let make_info_list environment valuation lvals =
+     let get_info = get_info environment valuation in
+     let list = Bottom.List.filter_map get_info lvals in
+-    List.filter (fun info -> can_be_subdivided (get_cval info.lv_value)) list
++    List.filter
++      (fun info ->
++         not info.lv_record.volatile_expr &&
++         can_be_subdivided (get_cval info.lv_value))
++      list
+ 
+   (* Before any subdivision, a first evaluation is needed. If it leads to
+      bottom, then returns bottom and the alarms. Otherwise, do the subdivision
+diff --git a/plugins/eva/tests/value/oracle/subdiv_volatile.0.res.oracle b/plugins/eva/tests/value/oracle/subdiv_volatile.0.res.oracle
+new file mode 100644
+index 00000000..a9189f62
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/subdiv_volatile.0.res.oracle
+@@ -0,0 +1,58 @@
++[kernel] Parsing subdiv_volatile.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v_uc ∈ [--..--]
++  v_int ∈ [--..--]
++  v_dbl ∈ [--..--]
++  vs.f ∈ [--..--]
++    .g ∈ {0}
++  vi ∈ [--..--]
++[eva:nonlin] subdiv_volatile.c:13: non-linear '(int)v_uc - (int)v_uc', lv 'v_uc'
++[eva:alarm] subdiv_volatile.c:14: Warning: check got status unknown.
++[eva:nonlin] subdiv_volatile.c:15: non-linear 'v_int - v_int', lv 'v_int'
++[eva:alarm] subdiv_volatile.c:15: Warning: 
++  signed overflow. assert -2147483648 ≤ v_int - v_int;
++[eva:alarm] subdiv_volatile.c:15: Warning: 
++  signed overflow. assert v_int - v_int ≤ 2147483647;
++[eva:nonlin] subdiv_volatile.c:16: non-linear 'v_int * (1 - v_int)', lv 'v_int'
++[eva:alarm] subdiv_volatile.c:16: Warning: 
++  signed overflow. assert 1 - v_int ≤ 2147483647;
++[eva:alarm] subdiv_volatile.c:16: Warning: 
++  signed overflow. assert -2147483648 ≤ v_int * (int)(1 - v_int);
++[eva:alarm] subdiv_volatile.c:16: Warning: 
++  signed overflow. assert v_int * (int)(1 - v_int) ≤ 2147483647;
++[eva:nonlin] subdiv_volatile.c:17: non-linear 'v_dbl - v_dbl', lv 'v_dbl'
++[eva:alarm] subdiv_volatile.c:17: Warning: 
++  non-finite double value. assert \is_finite(v_dbl);
++[eva:alarm] subdiv_volatile.c:17: Warning: 
++  non-finite double value. assert \is_finite(\sub_double(v_dbl, v_dbl));
++[eva:nonlin] subdiv_volatile.c:18: non-linear '(int)vs.f - (int)vs.f', lv 'vs.f'
++[eva:alarm] subdiv_volatile.c:19: Warning: check got status unknown.
++[eva:nonlin] subdiv_volatile.c:21: non-linear '(int)x - (int)x', lv 'x'
++[eva:nonlin] subdiv_volatile.c:21: subdividing on x
++[eva:progress] subdiv_volatile.c:22: check got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  r0 ∈ [-255..255]
++  r1 ∈ [--..--]
++  r3 ∈ [--..--]
++  d1 ∈ [-1.79769313486e+308 .. 1.79769313486e+308]
++  rs_vol ∈ [-255..255]
++  x ∈ [--..--]
++  rx ∈ {0}
++  __retres ∈ [-510..513]
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM v_uc; v_int; v_dbl; vs.f; vi
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    r0; r1; r3; d1; rs_vol; x; rx; __retres
++[inout] Inputs for function main:
++    v_uc; v_int; v_dbl; vs.f; vi
+diff --git a/plugins/eva/tests/value/subdiv_volatile.c b/plugins/eva/tests/value/subdiv_volatile.c
+new file mode 100644
+index 00000000..11941d65
+--- /dev/null
++++ b/plugins/eva/tests/value/subdiv_volatile.c
+@@ -0,0 +1,24 @@
++/* run.config*
++   STDOPT: +"-eva-subdivide-non-linear 256 -eva-msg-key nonlin"
++*/
++
++struct S { volatile unsigned char f; unsigned char g; };
++volatile unsigned char v_uc;
++volatile int v_int;
++volatile double v_dbl;
++struct S vs;
++volatile int vi;
++
++int main(void) {
++  int r0 = v_uc - v_uc;
++  /*@ check r0 == 0; */
++  int r1 = v_int - v_int;
++  int r3 = v_int * (1 - v_int);
++  double d1 = v_dbl - v_dbl;
++  int rs_vol = vs.f - vs.f;
++  /*@ check rs_vol == 0; */
++  unsigned char x = vi;
++  int rx = x - x;
++  /*@ check rx == 0; */
++  return r0 + (r1 == 0) + (r3 == 0) + (d1 == 0.0) + rs_vol + rx;
++}
+-- 
+2.47.3
+

@@ -1,0 +1,183 @@
+From 052657d9133a905c210a04ddd91cb1403dcb5b68 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 21:07:13 +0000
+Subject: [PATCH] [eva] builtins: join NULL instead of overwriting Base.null in
+ return_pointer
+
+In Builtins_string.return_pointer, Cvalue.V.add Base.null Ival.zero cvalue replaced any existing binding for Base.null instead of joining with NULL. When -absolute-valid-range makes absolute addresses valid, strchr, memchr, wcschr, and wmemchr erased all found non-zero addresses and unsoundly returned {0}.
+
+Use Cvalue.V.join Cvalue.V.singleton_zero cvalue to preserve non-zero offsets on Base.null.
+
+Add regression test plugins/eva/tests/builtins/string_null_base.c.
+---
+ .../eva/src/domains/cvalue/builtins_string.ml |   2 +-
+ .../oracle/string_null_base.0.res.oracle      | 108 ++++++++++++++++++
+ plugins/eva/tests/builtins/string_null_base.c |  28 +++++
+ 3 files changed, 137 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/eva/tests/builtins/oracle/string_null_base.0.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/string_null_base.c
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins_string.ml b/plugins/eva/src/domains/cvalue/builtins_string.ml
+index efdeba89..59e3e963 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_string.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_string.ml
+@@ -295,7 +295,7 @@ let return_pointer ~zero basemap =
+   in
+   let cvalue = Addresses.Bits.to_bytes loc_bits in
+   if zero || Base.Map.exists (fun _base t -> t.null) basemap
+-  then Cvalue.V.add Base.null Ival.zero cvalue
++  then Cvalue.V.join Cvalue.V.singleton_zero cvalue
+   else cvalue
+ 
+ (* Returns a completely imprecise result, when the builtin fails. *)
+diff --git a/plugins/eva/tests/builtins/oracle/string_null_base.0.res.oracle b/plugins/eva/tests/builtins/oracle/string_null_base.0.res.oracle
+new file mode 100644
+index 00000000..cd28f10b
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/string_null_base.0.res.oracle
+@@ -0,0 +1,108 @@
++[kernel] Parsing string_null_base.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  &256[rbits 0 to 4095] ∈ [--..--]
++  res_strchr ∈ {0}
++  res_memchr ∈ {0}
++  res_wcschr ∈ {0}
++  res_wmemchr ∈ {0}
++[eva:progress] 
++  computing for function Frama_C_interval <- main.
++  Called from string_null_base.c:16.
++[eva] using specification for function Frama_C_interval
++[eva:progress] string_null_base.c:16: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] string_null_base.c:18: Call to builtin strchr
++[eva:progress] string_null_base.c:18: 
++  function strchr: precondition 'valid_string_s' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:218: 
++  cannot evaluate ACSL term, unsupported logic var p
++[eva:progress] string_null_base.c:19: Call to builtin memchr
++[eva:progress] string_null_base.c:19: 
++  function memchr: precondition 'valid' got status valid.
++[eva:progress] string_null_base.c:19: 
++  function memchr: precondition 'initialization' got status valid.
++[eva:progress] string_null_base.c:19: 
++  function memchr: precondition 'danglingness' got status valid.
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:78: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:acsl:unsupported] FRAMAC_SHARE/libc/string.h:86: 
++  cannot evaluate ACSL term, unsupported ACSL construct: logic function memchr
++[eva:progress] 
++  computing for function Frama_C_interval <- main.
++  Called from string_null_base.c:22.
++[eva:progress] string_null_base.c:22: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:progress] string_null_base.c:24: Call to builtin wcschr
++[eva:progress] string_null_base.c:24: 
++  function wcschr: precondition 'valid_wstring_src' got status valid.
++[eva:progress] string_null_base.c:25: Call to builtin wmemchr
++[eva:progress] string_null_base.c:25: 
++  function wmemchr: precondition 'valid' got status valid.
++[eva:progress] string_null_base.c:25: 
++  function wmemchr: precondition 'initialization' got status valid.
++[eva:progress] string_null_base.c:25: 
++  function wmemchr: precondition 'danglingness' got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  &256[rbits 0 to 7] ∈ {97; 98}
++      [rbits 8 to 15] ∈ {0}
++      [rbits 16 to 2047] ∈ [--..--]
++      [rbits 2048 to 2079] ∈ {97; 98}
++      [rbits 2080 to 2111] ∈ {0}
++      [rbits 2112 to 4095] ∈ [--..--]
++  Frama_C_entropy_source ∈ [--..--]
++  res_strchr ∈ {0; 256}
++  res_memchr ∈ {0; 256}
++  res_wcschr ∈ {0; 512}
++  res_wmemchr ∈ {0; 512}
++  p ∈ {256}
++  wp ∈ {512}
++  __retres ∈ {0; 1; 2; 3; 4}
++[from] Computing for function main
++[from] Computing for function Frama_C_interval <-main
++[from] Done for function Frama_C_interval
++[from] Computing for function strchr <-main
++[from] Done for function strchr
++[from] Computing for function memchr <-main
++[from] Done for function memchr
++[from] Computing for function wcschr <-main
++[from] Done for function wcschr
++[from] Computing for function wmemchr <-main
++[from] Done for function wmemchr
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function memchr:
++  \result FROM &256[0..1]; s; c
++[from] Function strchr:
++  \result FROM &256[0..1]; s; c
++[from] Function wcschr:
++  \result FROM &256[256..511]; wcs; wc
++[from] Function wmemchr:
++  \result FROM &256[256..263]; s; c; n
++[from] Function main:
++  &256{[0]; [256..259]} FROM Frama_C_entropy_source
++      {[1]; [260..263]} FROM \nothing
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  res_strchr FROM Frama_C_entropy_source
++  res_memchr FROM Frama_C_entropy_source
++  res_wcschr FROM &256[264..511]; Frama_C_entropy_source
++  res_wmemchr FROM Frama_C_entropy_source
++  \result FROM &256[264..511]; Frama_C_entropy_source
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    &256{[0..1]; [256..263]}; Frama_C_entropy_source; res_strchr; res_memchr;
++    res_wcschr; res_wmemchr; p; tmp; wp; __retres
++[inout] Inputs for function main:
++    &256{[0..1]; [256..511]}; Frama_C_entropy_source; res_strchr; res_memchr;
++    res_wcschr; res_wmemchr
+diff --git a/plugins/eva/tests/builtins/string_null_base.c b/plugins/eva/tests/builtins/string_null_base.c
+new file mode 100644
+index 00000000..47a9d140
+--- /dev/null
++++ b/plugins/eva/tests/builtins/string_null_base.c
+@@ -0,0 +1,28 @@
++/* run.config*
++   STDOPT: +"-absolute-valid-range 0x100-0x2ff"
++*/
++#include <string.h>
++#include <wchar.h>
++#include <stdint.h>
++#include <__fc_builtin.h>
++
++char *res_strchr;
++void *res_memchr;
++wchar_t *res_wcschr;
++wchar_t *res_wmemchr;
++
++int main(void) {
++  char *p = (char *)(uintptr_t)0x100;
++  p[0] = (char)Frama_C_interval('a', 'b');
++  p[1] = '\0';
++  res_strchr = strchr(p, 'a');
++  res_memchr = memchr(p, 'a', 2);
++
++  wchar_t *wp = (wchar_t *)(uintptr_t)0x200;
++  wp[0] = (wchar_t)Frama_C_interval('a', 'b');
++  wp[1] = L'\0';
++  res_wcschr = wcschr(wp, L'a');
++  res_wmemchr = wmemchr(wp, L'a', 2);
++
++  return (res_strchr != 0) + (res_memchr != 0) + (res_wcschr != 0) + (res_wmemchr != 0);
++}
+-- 
+2.47.3
+

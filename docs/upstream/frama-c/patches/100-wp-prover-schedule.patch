@@ -1,0 +1,1600 @@
+From db1c5c46bf193da144c61c0fae9a62857747c061 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Thu, 3 Dec 2026 00:51:26 +0000
+Subject: [PATCH] [wp] add opt-in -wp-prover-schedule option for staged prover
+ scheduling
+
+Add an opt-in -wp-prover-schedule <spec> parameter (default "") that
+schedules external provers sequentially in staged timeout slices per
+proof obligation instead of launching all enabled provers concurrently:
+
+- "" or "parallel": disabled, stock parallel race (default, zero
+  behaviour change).
+- "staged": CVC5 5% -> Alt-Ergo 20% -> Z3 25% -> CVC5 50% of the goal's
+  configured timeout (completeness-preserving multi-prover cascade).
+- "fast": Alt-Ergo 5% -> Z3 30% -> CVC5 65% (minimum-CPU 3-stage preset).
+- "<prover>:<val>,...": explicit ordered stages where <val> is either a
+  fraction of -wp-timeout in (0, 1] (e.g. 0.25) or seconds (e.g. 2.5s).
+
+Implementation details:
+- ProverTask.resolve_schedule parses presets and custom specs (aborting
+  on invalid syntax, unknown provers, non-external provers, or invalid
+  budgets) and appends any additional enabled external provers not named
+  by a preset at fraction 1.0.
+- ProverTask.stage_timeouts computes deterministic nominal timeout slices
+  per goal (honouring per-function and smoke-test timeouts), avoiding
+  wall-clock drift so -wp-cache update achieves zero timeout-recheck
+  misses on warm reruns.
+- ProverTask.spawn_staged executes stages sequentially per goal, skips
+  later stages for any prover that already returned Unknown on that goal,
+  and stops on the first Valid verdict.
+- register.ml falls back to stock parallel dispatch when
+  -wp-run-all-provers is active or when the schedule is empty/parallel.
+
+Add default and qualif tests in plugins/wp/tests/wp_plugin/prover_schedule.i,
+prover_schedule_cache.i, and prover_schedule_cache.sh with their oracles.
+---
+ plugins/wp/src/ProverTask.ml                  | 103 ++++++++++++-
+ plugins/wp/src/ProverTask.mli                 |  23 +++
+ plugins/wp/src/register.ml                    |  31 +++-
+ plugins/wp/src/wp_parameters.ml               |  15 ++
+ plugins/wp/src/wp_parameters.mli              |   1 +
+ .../oracle/prover_schedule.0.res.oracle       | 135 ++++++++++++++++++
+ .../oracle/prover_schedule.1.res.oracle       | 135 ++++++++++++++++++
+ .../oracle/prover_schedule.10.res.oracle      |  16 +++
+ .../oracle/prover_schedule.2.res.oracle       | 135 ++++++++++++++++++
+ .../oracle/prover_schedule.3.res.oracle       | 135 ++++++++++++++++++
+ .../oracle/prover_schedule.4.res.oracle       |  16 +++
+ .../oracle/prover_schedule.5.res.oracle       |  16 +++
+ .../oracle/prover_schedule.6.res.oracle       |  16 +++
+ .../oracle/prover_schedule.7.res.oracle       |  16 +++
+ .../oracle/prover_schedule.8.res.oracle       |  16 +++
+ .../oracle/prover_schedule.9.res.oracle       |  16 +++
+ .../prover_schedule.0.res.oracle              |  34 +++++
+ .../prover_schedule.1.res.oracle              |  34 +++++
+ .../prover_schedule.2.res.oracle              |  34 +++++
+ .../prover_schedule.3.res.oracle              |  34 +++++
+ .../prover_schedule.4.res.oracle              |  34 +++++
+ .../prover_schedule.5.res.oracle              |  34 +++++
+ .../prover_schedule.6.res.oracle              |  43 ++++++
+ .../prover_schedule.7.res.oracle              |  30 ++++
+ .../prover_schedule_cache.0.res.oracle        |   3 +
+ plugins/wp/tests/wp_plugin/prover_schedule.i  |  68 +++++++++
+ .../tests/wp_plugin/prover_schedule_cache.i   |   8 ++
+ .../tests/wp_plugin/prover_schedule_cache.sh  | 112 +++++++++++++++
+ 28 files changed, 1285 insertions(+), 8 deletions(-)
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.1.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.10.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.2.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.3.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.4.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.5.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.6.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.7.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.8.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle/prover_schedule.9.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.1.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.2.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.3.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.4.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.5.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.6.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.7.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule_cache.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_plugin/prover_schedule.i
+ create mode 100644 plugins/wp/tests/wp_plugin/prover_schedule_cache.i
+ create mode 100644 plugins/wp/tests/wp_plugin/prover_schedule_cache.sh
+
+diff --git a/plugins/wp/src/ProverTask.ml b/plugins/wp/src/ProverTask.ml
+index 41848b89..27445579 100644
+--- a/plugins/wp/src/ProverTask.ml
++++ b/plugins/wp/src/ProverTask.ml
+@@ -119,7 +119,7 @@ let simplify ?start ?result ?(commit=false) wpo =
+        end)
+     wpo
+ 
+-let run_prover wpo ?config ?(mode=Prover.InteractiveMode.Batch) ?progress ?result prover =
++let run_prover_result wpo ?config ?(mode=Prover.InteractiveMode.Batch) ?progress ?result prover =
+   signal ?progress wpo (Prover.ident prover) ;
+   dispatch ?config mode prover wpo >>>
+   fun status ->
+@@ -136,6 +136,10 @@ let run_prover wpo ?config ?(mode=Prover.InteractiveMode.Batch) ?progress ?resul
+   in
+   let res = { res with solver_time = Wpo.qed_time wpo } in
+   update ?result wpo prover res ;
++  Task.return res
++
++let run_prover wpo ?config ?mode ?progress ?result prover =
++  run_prover_result wpo ?config ?mode ?progress ?result prover >>= fun res ->
+   Task.return (VCS.is_valid res)
+ 
+ let prove wpo ?config ?mode ?start ?progress ?result prover =
+@@ -185,4 +189,101 @@ let spawn wpo ~delayed
+     let server = server () in
+     Task.spawn server thread
+ 
++type stage_budget = Fraction of float | Seconds of float
++
++let staged_preset =
++  [ "cvc5", Fraction 0.05 ; "alt-ergo", Fraction 0.20 ;
++    "z3", Fraction 0.25 ; "cvc5", Fraction 0.50 ]
++
++let fast_preset =
++  [ "alt-ergo", Fraction 0.05 ; "z3", Fraction 0.30 ; "cvc5", Fraction 0.65 ]
++
++let resolve_preset provers preset =
++  let enabled = List.filter (fun (_, p) -> p <> Prover.Qed) provers in
++  let stages =
++    List.concat_map (fun (name, budget) ->
++        List.filter_map (fun (m, p) ->
++            if Prover.shortcut p = name then Some (m, p, budget) else None)
++          enabled)
++      preset in
++  let covered =
++    List.fold_left (fun s (_, p, _) -> Prover.Pset.add p s) Prover.Pset.empty stages in
++  let extra =
++    List.filter_map (fun (m, p) ->
++        if Prover.Pset.mem p covered then None else Some (m, p, Fraction 1.0))
++      enabled in
++  stages @ extra
++
++let parse_stage provers raw =
++  let entry = String.trim raw in
++  let invalid msg =
++    Wp_parameters.abort "Invalid -wp-prover-schedule %S: %s" entry msg in
++  if entry = "" then invalid "empty stage entry" ;
++  match String.rindex_opt entry ':' with
++  | None -> invalid "expected <prover>:<budget>"
++  | Some idx ->
++    let pname = String.trim (String.sub entry 0 idx) in
++    let bstr = String.trim (String.sub entry (idx + 1) (String.length entry - idx - 1)) in
++    let len = String.length bstr in
++    if len = 0 then invalid "empty timeout" ;
++    let is_sec = bstr.[len - 1] = 's' || bstr.[len - 1] = 'S' in
++    let num = if is_sec then String.sub bstr 0 (len - 1) else bstr in
++    let budget = match float_of_string_opt num with
++      | Some f when Float.is_finite f && f > 0.0 ->
++        if is_sec then Seconds f
++        else if f <= 1.0 then Fraction f
++        else invalid "fraction must be in (0, 1] (append 's' for seconds)"
++      | _ -> invalid ("invalid timeout " ^ bstr) in
++    match Prover.parse pname with
++    | Some (Prover.Why3 _ as p) ->
++      let mode = match List.find_opt (fun (_, q) -> Prover.equal p q) provers with
++        | Some (m, _) -> m
++        | None ->
++          if Prover.is_auto p then Prover.InteractiveMode.Batch
++          else Prover.InteractiveMode.get () in
++      mode, p, budget
++    | Some _ -> invalid (pname ^ " is not an external prover")
++    | None -> invalid ("unknown prover " ^ pname)
++
++let resolve_schedule ~provers spec =
++  let spec = String.trim spec in
++  match String.lowercase_ascii spec with
++  | "" | "parallel" -> None
++  | "staged" -> Some (resolve_preset provers staged_preset)
++  | "fast" -> Some (resolve_preset provers fast_preset)
++  | _ -> Some (List.map (parse_stage provers) (String.split_on_char ',' spec))
++
++let stage_timeouts ?(config=VCS.default) wpo stages =
++  let smoke = Wpo.is_smoke_test wpo in
++  let kf = match Wpo.get_scope wpo with Global -> None | Kf kf -> Some kf in
++  let base = VCS.get_timeout ?kf ~smoke config in
++  List.map (fun (m, p, b) ->
++      m, p, (match b with Seconds s -> s | Fraction f -> base *. f))
++    stages
++
++let spawn_staged wpo ?(config=VCS.default) ?start ?progress ?result ?success stages =
++  let stages = List.filter (fun (_, p, _) -> p <> Prover.Qed) stages in
++  let notify p = Option.iter (fun on_success -> on_success wpo p) success in
++  let process =
++    if stages = [] then
++      simplify ?start ?result ~commit:true wpo >>= fun ok ->
++      notify (if ok then Some Prover.Qed else None) ; Task.return ()
++    else
++      let rec run unknowns = function
++        | [] -> notify None ; Task.return ()
++        | (_, p, _) :: rest when Prover.Pset.mem p unknowns -> run unknowns rest
++        | (mode, p, timeout) :: rest ->
++          let config = { config with VCS.timeout = Some timeout } in
++          run_prover_result wpo ~config ~mode ?progress ?result p >>= fun res ->
++          if VCS.is_valid res then ( notify (Some p) ; Task.return () )
++          else
++            let unknowns =
++              if res.VCS.verdict = VCS.Unknown then Prover.Pset.add p unknowns
++              else unknowns in
++            run unknowns rest in
++      simplify ?start ?result wpo >>= fun ok ->
++      if ok then ( notify (Some Prover.Qed) ; Task.return () )
++      else run Prover.Pset.empty stages in
++  Task.spawn (server ()) (Task.thread process)
++
+ (* -------------------------------------------------------------------------- *)
+diff --git a/plugins/wp/src/ProverTask.mli b/plugins/wp/src/ProverTask.mli
+index 31e918c8..1fd3c8b9 100644
+--- a/plugins/wp/src/ProverTask.mli
++++ b/plugins/wp/src/ProverTask.mli
+@@ -35,3 +35,26 @@ val spawn : Wpo.t ->
+   ?result:(Wpo.t -> Prover.t -> VCS.result -> unit) ->
+   ?success:(Wpo.t -> Prover.t option -> unit) ->
+   (Prover.InteractiveMode.t * Prover.t) list -> unit
++
++type stage_budget =
++  | Fraction of float
++  | Seconds of float
++
++val resolve_schedule :
++  provers:(Prover.InteractiveMode.t * Prover.t) list ->
++  string ->
++  (Prover.InteractiveMode.t * Prover.t * stage_budget) list option
++
++val stage_timeouts :
++  ?config:VCS.config ->
++  Wpo.t ->
++  (Prover.InteractiveMode.t * Prover.t * stage_budget) list ->
++  (Prover.InteractiveMode.t * Prover.t * float) list
++
++val spawn_staged : Wpo.t ->
++  ?config:VCS.config ->
++  ?start:(Wpo.t -> unit) ->
++  ?progress:(Wpo.t -> string -> unit) ->
++  ?result:(Wpo.t -> Prover.t -> VCS.result -> unit) ->
++  ?success:(Wpo.t -> Prover.t option -> unit) ->
++  (Prover.InteractiveMode.t * Prover.t * float) list -> unit
+diff --git a/plugins/wp/src/register.ml b/plugins/wp/src/register.ml
+index d7b9d1e3..a9e1e27c 100644
+--- a/plugins/wp/src/register.ml
++++ b/plugins/wp/src/register.ml
+@@ -581,12 +581,20 @@ let script ?provers ?interactive_mode ?scripts ?strategies () =
+   }
+ 
+ let spawn_wp_proofs ~script goals =
++  let schedule =
++    ProverTask.resolve_schedule
++      ~provers:script.provers
++      (Wp_parameters.ProverSchedule.get ())
++  in
+   if script.proverscript || script.provers<>[] then
+     begin
+       let server = ProverTask.server () in
+       ignore (Wp_parameters.Share.get_dir "."); (* To prevent further errors *)
+       let shell = Wp_parameters.has_dkey Prover.dkey_shell in
+       let cache = Cache.get_mode () in
++      let schedule =
++        if Wp_parameters.RunAllProvers.get () then None else schedule
++      in
+       Bag.iter
+         (fun goal ->
+            if  script.proverscript
+@@ -612,13 +620,22 @@ let spawn_wp_proofs ~script goals =
+                ~success:(do_wpo_success ~shell ~cache)
+                goal
+            else
+-             ProverTask.spawn goal
+-               ~delayed:false
+-               ~start:do_wpo_start
+-               ~progress:do_progress
+-               ~result:do_wpo_result
+-               ~success:(do_wpo_success ~shell ~cache)
+-               script.provers
++             match schedule with
++             | Some stages ->
++               ProverTask.spawn_staged goal
++                 ~start:do_wpo_start
++                 ~progress:do_progress
++                 ~result:do_wpo_result
++                 ~success:(do_wpo_success ~shell ~cache)
++                 (ProverTask.stage_timeouts goal stages)
++             | None ->
++               ProverTask.spawn goal
++                 ~delayed:false
++                 ~start:do_wpo_start
++                 ~progress:do_progress
++                 ~result:do_wpo_result
++                 ~success:(do_wpo_success ~shell ~cache)
++                 script.provers
+         ) goals ;
+       Task.on_server_wait server do_wpo_wait ;
+       Task.launch server
+diff --git a/plugins/wp/src/wp_parameters.ml b/plugins/wp/src/wp_parameters.ml
+index 8b43eb7c..1cbc5459 100644
+--- a/plugins/wp/src/wp_parameters.ml
++++ b/plugins/wp/src/wp_parameters.ml
+@@ -651,6 +651,21 @@ module RunAllProvers =
+                 Do not stop when a prover succeeds. (default: no)"
+   end)
+ 
++let () = Parameter_customize.set_group wp_prover
++module ProverSchedule = String
++    (struct
++      let option_name = "-wp-prover-schedule"
++      let arg_name = "spec"
++      let default = ""
++      let help =
++        "Schedule provers sequentially in staged timeout slices:\n\
++         - '' or 'parallel': disabled, stock parallel race (default)\n\
++         - 'staged': CVC5 5% -> Alt-Ergo 20% -> Z3 25% -> CVC5 50%\n\
++         - 'fast': Alt-Ergo 5% -> Z3 30% -> CVC5 65%\n\
++         - '<prover>:<val>,...': explicit ordered stages where <val> is a\n\
++           fraction of -wp-timeout (e.g. 0.25) or seconds (e.g. 2.5s)."
++    end)
++
+ let () = Parameter_customize.set_group wp_prover
+ module Cache = String
+     (struct
+diff --git a/plugins/wp/src/wp_parameters.mli b/plugins/wp/src/wp_parameters.mli
+index d5c3aebb..cde673e5 100644
+--- a/plugins/wp/src/wp_parameters.mli
++++ b/plugins/wp/src/wp_parameters.mli
+@@ -99,6 +99,7 @@ module StrategyEngine: Parameter_sig.Bool
+ module ScriptMode: Parameter_sig.String
+ module DefaultStrategies: Parameter_sig.String_list
+ module RunAllProvers: Parameter_sig.Bool
++module ProverSchedule: Parameter_sig.String
+ module Cache: Parameter_sig.String
+ module CacheDir: Parameter_sig.User_dir_opt
+ module CachePrint: Parameter_sig.Bool
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.0.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.0.res.oracle
+new file mode 100644
+index 00000000..565afd6a
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.0.res.oracle
+@@ -0,0 +1,135 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function non_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 41, characters 13-49) in 'non_trivial':
++Let x = s * s.
++Let x_1 = s - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(s) /\ is_sint32(x) /\ is_sint32(x_1).
++  (* Pre-condition *)
++  Have: (0 <= b) /\ (b <= s) /\ (b <= 100) /\ (s <= (100 + b)).
++}
++Prove: x = ((b * b) + (x_1 * x_1) + (2 * (b * x_1))).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function qed_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 34, characters 13-25) in 'qed_trivial':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_doomed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 64, characters 13-25) in 'smoke_doomed':
++Let x = smoke_doomed_0 - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(smoke_doomed_0) /\ is_sint32(x).
++  (* Pre-condition *)
++  Have: (0 < b) /\ (b < smoke_doomed_0) /\ (b <= 100) /\
++      (smoke_doomed_0 <= (100 + b)).
++  (* Pre-condition *)
++  Have: (b * x) <= 0.
++}
++Prove: smoke_doomed_0 = 0.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_ok
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 56, characters 13-29) in 'smoke_ok':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function unprovable
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 49, characters 13-26) in 'unprovable':
++Assume {
++  Type: is_sint32(unprovable_0).
++  (* Pre-condition *)
++  Have: 0 <= unprovable_0.
++}
++Prove: unprovable_0 = 42.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.1.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.1.res.oracle
+new file mode 100644
+index 00000000..565afd6a
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.1.res.oracle
+@@ -0,0 +1,135 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function non_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 41, characters 13-49) in 'non_trivial':
++Let x = s * s.
++Let x_1 = s - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(s) /\ is_sint32(x) /\ is_sint32(x_1).
++  (* Pre-condition *)
++  Have: (0 <= b) /\ (b <= s) /\ (b <= 100) /\ (s <= (100 + b)).
++}
++Prove: x = ((b * b) + (x_1 * x_1) + (2 * (b * x_1))).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function qed_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 34, characters 13-25) in 'qed_trivial':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_doomed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 64, characters 13-25) in 'smoke_doomed':
++Let x = smoke_doomed_0 - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(smoke_doomed_0) /\ is_sint32(x).
++  (* Pre-condition *)
++  Have: (0 < b) /\ (b < smoke_doomed_0) /\ (b <= 100) /\
++      (smoke_doomed_0 <= (100 + b)).
++  (* Pre-condition *)
++  Have: (b * x) <= 0.
++}
++Prove: smoke_doomed_0 = 0.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_ok
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 56, characters 13-29) in 'smoke_ok':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function unprovable
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 49, characters 13-26) in 'unprovable':
++Assume {
++  Type: is_sint32(unprovable_0).
++  (* Pre-condition *)
++  Have: 0 <= unprovable_0.
++}
++Prove: unprovable_0 = 42.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.10.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.10.res.oracle
+new file mode 100644
+index 00000000..02ff138d
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.10.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "": empty stage entry
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.2.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.2.res.oracle
+new file mode 100644
+index 00000000..565afd6a
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.2.res.oracle
+@@ -0,0 +1,135 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function non_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 41, characters 13-49) in 'non_trivial':
++Let x = s * s.
++Let x_1 = s - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(s) /\ is_sint32(x) /\ is_sint32(x_1).
++  (* Pre-condition *)
++  Have: (0 <= b) /\ (b <= s) /\ (b <= 100) /\ (s <= (100 + b)).
++}
++Prove: x = ((b * b) + (x_1 * x_1) + (2 * (b * x_1))).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function qed_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 34, characters 13-25) in 'qed_trivial':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_doomed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 64, characters 13-25) in 'smoke_doomed':
++Let x = smoke_doomed_0 - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(smoke_doomed_0) /\ is_sint32(x).
++  (* Pre-condition *)
++  Have: (0 < b) /\ (b < smoke_doomed_0) /\ (b <= 100) /\
++      (smoke_doomed_0 <= (100 + b)).
++  (* Pre-condition *)
++  Have: (b * x) <= 0.
++}
++Prove: smoke_doomed_0 = 0.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_ok
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 56, characters 13-29) in 'smoke_ok':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function unprovable
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 49, characters 13-26) in 'unprovable':
++Assume {
++  Type: is_sint32(unprovable_0).
++  (* Pre-condition *)
++  Have: 0 <= unprovable_0.
++}
++Prove: unprovable_0 = 42.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.3.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.3.res.oracle
+new file mode 100644
+index 00000000..565afd6a
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.3.res.oracle
+@@ -0,0 +1,135 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function non_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 41, characters 13-49) in 'non_trivial':
++Let x = s * s.
++Let x_1 = s - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(s) /\ is_sint32(x) /\ is_sint32(x_1).
++  (* Pre-condition *)
++  Have: (0 <= b) /\ (b <= s) /\ (b <= 100) /\ (s <= (100 + b)).
++}
++Prove: x = ((b * b) + (x_1 * x_1) + (2 * (b * x_1))).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 43-46) in 'non_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function qed_trivial
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 34, characters 13-25) in 'qed_trivial':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 36-38) in 'qed_trivial':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_doomed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 64, characters 13-25) in 'smoke_doomed':
++Let x = smoke_doomed_0 - b.
++Assume {
++  Type: is_sint32(b) /\ is_sint32(smoke_doomed_0) /\ is_sint32(x).
++  (* Pre-condition *)
++  Have: (0 < b) /\ (b < smoke_doomed_0) /\ (b <= 100) /\
++      (smoke_doomed_0 <= (100 + b)).
++  (* Pre-condition *)
++  Have: (b * x) <= 0.
++}
++Prove: smoke_doomed_0 = 0.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 66-68) in 'smoke_doomed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function smoke_ok
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 56, characters 13-29) in 'smoke_ok':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 58-60) in 'smoke_ok':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function unprovable
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("prover_schedule.i", line 49, characters 13-26) in 'unprovable':
++Assume {
++  Type: is_sint32(unprovable_0).
++  (* Pre-condition *)
++  Have: 0 <= unprovable_0.
++}
++Prove: unprovable_0 = 42.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "prover_schedule.i", lines 51-53) in 'unprovable':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.4.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.4.res.oracle
+new file mode 100644
+index 00000000..9a415840
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.4.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "bogus": expected <prover>:<budget>
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.5.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.5.res.oracle
+new file mode 100644
+index 00000000..8db1b990
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.5.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "nosuchprover:1s": unknown prover nosuchprover
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.6.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.6.res.oracle
+new file mode 100644
+index 00000000..5a41e3c4
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.6.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "qed:1s": qed is not an external prover
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.7.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.7.res.oracle
+new file mode 100644
+index 00000000..88979b3c
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.7.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "alt-ergo:0": invalid timeout 0
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.8.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.8.res.oracle
+new file mode 100644
+index 00000000..938d4e40
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.8.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "alt-ergo:-1s": invalid timeout -1s
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle/prover_schedule.9.res.oracle b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.9.res.oracle
+new file mode 100644
+index 00000000..bbe62872
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle/prover_schedule.9.res.oracle
+@@ -0,0 +1,16 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] User Error: Invalid -wp-prover-schedule "alt-ergo:2": fraction must be in (0, 1] (append 's' for seconds)
++[kernel] Plug-in wp aborted: invalid user input.
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.0.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.0.res.oracle
+new file mode 100644
+index 00000000..a3e7caf4
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.0.res.oracle
+@@ -0,0 +1,34 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Valid] typed_non_trivial_ensures (Alt-Ergo) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Valid] typed_smoke_doomed_ensures (Alt-Ergo) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  Alt-Ergo:        2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        1        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        1        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.1.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.1.res.oracle
+new file mode 100644
+index 00000000..a3e7caf4
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.1.res.oracle
+@@ -0,0 +1,34 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Valid] typed_non_trivial_ensures (Alt-Ergo) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Valid] typed_smoke_doomed_ensures (Alt-Ergo) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  Alt-Ergo:        2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        1        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        1        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.2.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.2.res.oracle
+new file mode 100644
+index 00000000..06f033fd
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.2.res.oracle
+@@ -0,0 +1,34 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Valid] typed_non_trivial_ensures (CVC5) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Valid] typed_smoke_doomed_ensures (CVC5) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  CVC5:            2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        -        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        -        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.3.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.3.res.oracle
+new file mode 100644
+index 00000000..a3e7caf4
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.3.res.oracle
+@@ -0,0 +1,34 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Valid] typed_non_trivial_ensures (Alt-Ergo) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Valid] typed_smoke_doomed_ensures (Alt-Ergo) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  Alt-Ergo:        2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        1        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        1        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.4.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.4.res.oracle
+new file mode 100644
+index 00000000..473ac07f
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.4.res.oracle
+@@ -0,0 +1,34 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Valid] typed_non_trivial_ensures (Z3) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Valid] typed_smoke_doomed_ensures (Z3) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  Z3:              2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        -        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        -        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.5.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.5.res.oracle
+new file mode 100644
+index 00000000..095f00a8
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.5.res.oracle
+@@ -0,0 +1,34 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Valid] typed_non_trivial_ensures (CVC5) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Z3) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Valid] typed_smoke_doomed_ensures (CVC5) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  CVC5:            2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        -        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        -        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.6.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.6.res.oracle
+new file mode 100644
+index 00000000..e4114346
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.6.res.oracle
+@@ -0,0 +1,43 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 10 goals scheduled
++[wp] [Passed] (Unsuccess) typed_qed_trivial_wp_smoke_default_requires (Alt-Ergo) (Cached)
++[wp] [Valid] typed_qed_trivial_ensures (Qed)
++[wp] [Passed] (Unsuccess) typed_non_trivial_wp_smoke_default_requires (Alt-Ergo) (Cached)
++[wp] [Valid] typed_non_trivial_ensures (CVC5) (Cached)
++[wp] [Passed] (Unsuccess) typed_unprovable_wp_smoke_default_requires (Alt-Ergo) (Cached)
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] [Passed] (Unsuccess) typed_smoke_ok_wp_smoke_default_requires (Alt-Ergo) (Cached)
++[wp] [Valid] typed_smoke_ok_ensures (Qed)
++[wp] [Failed] (Doomed) typed_smoke_doomed_wp_smoke_default_requires (CVC5) (Cached)
++[wp] prover_schedule.i:66: Warning: Failed smoke-test
++[wp] [Valid] typed_smoke_doomed_ensures (CVC5) (Cached)
++[wp] Proved goals:   18 / 20
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  Alt-Ergo:        4
++  CVC5:            2
++  Failed:          1
++  Unsuccess:       1
++  Smoke Tests:     4 / 5
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        1        4       100%
++  non_trivial               2        1        4       100%
++  unprovable                2        1        4      75.0%
++  smoke_ok                  3        1        4       100%
++  smoke_doomed              2        -        4      75.0%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.7.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.7.res.oracle
+new file mode 100644
+index 00000000..7b0b7d36
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule.7.res.oracle
+@@ -0,0 +1,30 @@
++# frama-c -wp [...]
++[kernel] Parsing prover_schedule.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal non_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal non_trivial_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal qed_trivial_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal qed_trivial_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_doomed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_doomed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal smoke_ok_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal smoke_ok_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unprovable_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unprovable_terminates (Cfg) (Trivial)
++[wp] 5 goals scheduled
++[wp] [Unsuccess] typed_unprovable_ensures (Alt-Ergo) (Cached)
++[wp] Proved goals:   14 / 15
++  Terminating:     5
++  Unreachable:     5
++  Qed:             2
++  Alt-Ergo:        2
++  Unsuccess:       1
++------------------------------------------------------------
++ Functions                 WP     Alt-Ergo  Total   Success
++  qed_trivial               3        -        3       100%
++  non_trivial               2        1        3       100%
++  unprovable                2        -        3      66.7%
++  smoke_ok                  3        -        3       100%
++  smoke_doomed              2        1        3       100%
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule_cache.0.res.oracle b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule_cache.0.res.oracle
+new file mode 100644
+index 00000000..01568320
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/oracle_qualif/prover_schedule_cache.0.res.oracle
+@@ -0,0 +1,3 @@
++custom_json_z3_first: OK
++smoke_json: OK
++warm_cache_zero_misses: OK
+diff --git a/plugins/wp/tests/wp_plugin/prover_schedule.i b/plugins/wp/tests/wp_plugin/prover_schedule.i
+new file mode 100644
+index 00000000..8b474c21
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/prover_schedule.i
+@@ -0,0 +1,68 @@
++/* run.config
++   OPT:
++   OPT: -wp-prover-schedule parallel
++   OPT: -wp-prover-schedule staged
++   OPT: -wp-prover-schedule fast
++   EXIT: 1
++   OPT: -wp-prover-schedule bogus
++   EXIT: 1
++   OPT: -wp-prover-schedule nosuchprover:1s
++   EXIT: 1
++   OPT: -wp-prover-schedule qed:1s
++   EXIT: 1
++   OPT: -wp-prover-schedule alt-ergo:0
++   EXIT: 1
++   OPT: -wp-prover-schedule alt-ergo:-1s
++   EXIT: 1
++   OPT: -wp-prover-schedule alt-ergo:2
++   EXIT: 1
++   OPT: -wp-prover-schedule alt-ergo:1s,
++ */
++
++/* run.config_qualif
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-prover-schedule parallel
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-prover-schedule staged
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-prover-schedule fast
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-prover-schedule z3:1s,alt-ergo:1s
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-prover-schedule cvc5:0.5,z3:0.5
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-smoke-tests -wp-smoke-timeout 2 -wp-prover-schedule staged
++   OPT: -wp-cache update -wp-cache-dir prover_schedule_@PTEST_NUMBER@.cache -wp-prover alt-ergo,z3,cvc5 -wp-timeout 2 -wp-prover-schedule staged -wp-run-all-provers
++ */
++
++/*@ requires x >= 0;
++    ensures \result == x;
++*/
++int qed_trivial(int x) {
++  return x;
++}
++
++/*@ requires 0 <= a <= 100 && 0 <= b <= 100;
++    ensures \result == a * a + 2 * a * b + b * b;
++*/
++int non_trivial(int a, int b) {
++  int s = a + b;
++  return s * s;
++}
++
++/*@ requires x >= 0;
++    ensures \result == 42;
++*/
++int unprovable(int x) {
++  return x;
++}
++
++/*@ requires x > 0;
++    ensures \result == x + 1;
++*/
++int smoke_ok(int x) {
++  return x + 1;
++}
++
++/*@ requires 1 <= a <= 100 && 1 <= b <= 100;
++    requires a * b <= 0;
++    ensures \result == 0;
++*/
++int smoke_doomed(int a, int b) {
++  return a + b;
++}
+diff --git a/plugins/wp/tests/wp_plugin/prover_schedule_cache.i b/plugins/wp/tests/wp_plugin/prover_schedule_cache.i
+new file mode 100644
+index 00000000..2e50e2a5
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/prover_schedule_cache.i
+@@ -0,0 +1,8 @@
++/* run.config
++   DONTRUN:
++ */
++
++/* run.config_qualif
++   CMD: sh %{dep:prover_schedule_cache.sh} %{dep:prover_schedule.i}
++   OPT:
++ */
+diff --git a/plugins/wp/tests/wp_plugin/prover_schedule_cache.sh b/plugins/wp/tests/wp_plugin/prover_schedule_cache.sh
+new file mode 100644
+index 00000000..5354adf1
+--- /dev/null
++++ b/plugins/wp/tests/wp_plugin/prover_schedule_cache.sh
+@@ -0,0 +1,112 @@
++#!/bin/sh
++set -eu
++
++SRC="$1"
++TMP=$(mktemp -d)
++trap 'rm -rf "$TMP"' EXIT
++
++# 1. Custom ordering + -wp-report-json (Z3 must prove non_trivial before Alt-Ergo)
++frama-c -wp -wp-par 1 -wp-cache none \
++  -wp-prover alt-ergo,z3,cvc5 \
++  -wp-prover-schedule "z3:1s,alt-ergo:1s" \
++  -wp-timeout 2 \
++  -wp-report-json "$TMP/custom.json" \
++  "$SRC" >/dev/null
++
++# 2. Staged mode + smoke tests + -wp-report-json
++frama-c -wp -wp-par 1 -wp-cache none \
++  -wp-prover alt-ergo,z3,cvc5 \
++  -wp-prover-schedule staged \
++  -wp-smoke-tests -wp-timeout 2 -wp-smoke-timeout 2 \
++  -wp-report-json "$TMP/smoke.json" \
++  "$SRC" >/dev/null
++
++# 3. Cold populate -> warm rerun with -wp-cache update (0 misses / 0 timeout rechecks)
++cat >"$TMP/cache_case.i" <<'EOF'
++/*@ axiomatic Hard {
++      logic integer f(integer x);
++      axiom ax1: \forall integer x, y; f(x + y) == f(x) + f(y) + x * y;
++    }
++*/
++/*@ requires 0 <= a <= 100 && 0 <= b <= 100;
++    ensures \result == a * a + 2 * a * b + b * b;
++*/
++int provable(int a, int b) {
++  int s = a + b;
++  return s * s;
++}
++
++/*@ requires x >= 0;
++    ensures \result == 42;
++*/
++int unknown_goal(int x) {
++  return x;
++}
++
++/*@ requires x > 0 && y > 0;
++    ensures f(x * y) == f(x) * f(y);
++*/
++int hard_timeout(int x, int y) {
++  return x + y;
++}
++EOF
++
++CACHE_DIR="$TMP/cache"
++mkdir -p "$CACHE_DIR"
++
++frama-c -wp -wp-par 1 -wp-cache update -wp-cache-dir "$CACHE_DIR" \
++  -wp-prover alt-ergo,z3,cvc5 \
++  -wp-prover-schedule staged \
++  -wp-timeout 2 \
++  "$TMP/cache_case.i" >"$TMP/cold.log"
++
++frama-c -wp -wp-par 1 -wp-cache update -wp-cache-dir "$CACHE_DIR" \
++  -wp-prover alt-ergo,z3,cvc5 \
++  -wp-prover-schedule staged \
++  -wp-timeout 2 \
++  "$TMP/cache_case.i" >"$TMP/warm.log"
++
++python3 - "$TMP/custom.json" "$TMP/smoke.json" "$TMP/cold.log" "$TMP/warm.log" <<'PY'
++import json, re, sys
++
++custom_path, smoke_path, cold_path, warm_path = sys.argv[1:5]
++
++custom = json.load(open(custom_path, encoding="utf-8"))
++by_fn = {}
++for g in custom:
++    fn = g.get("function", "")
++    by_fn.setdefault(fn, []).append(g)
++
++nt = [g for g in by_fn["non_trivial"] if g["goal"].endswith("_ensures")]
++assert len(nt) == 1 and nt[0]["verdict"] == "valid", f"non_trivial failed: {nt}"
++provers = [p["prover"] for p in nt[0]["provers"] if p["success"] > 0]
++assert any(p.startswith("Z3") for p in provers), f"expected Z3 winner, got {provers}"
++assert not any(p.startswith("Alt-Ergo") for p in provers), f"unexpected Alt-Ergo run: {provers}"
++
++unp = [g for g in by_fn["unprovable"] if g["goal"].endswith("_ensures")]
++assert len(unp) == 1 and not unp[0]["passed"], f"unprovable should fail: {unp}"
++
++smoke = json.load(open(smoke_path, encoding="utf-8"))
++smoke_ok = [g for g in smoke if g.get("function") == "smoke_ok" and g["smoke"]]
++smoke_doomed = [g for g in smoke if g.get("function") == "smoke_doomed" and g["smoke"]]
++assert smoke_ok and all(g["passed"] for g in smoke_ok), f"smoke_ok failed: {smoke_ok}"
++assert smoke_doomed and any(not g["passed"] for g in smoke_doomed), f"smoke_doomed did not fail: {smoke_doomed}"
++
++cold_log = open(cold_path, encoding="utf-8").read()
++warm_log = open(warm_path, encoding="utf-8").read()
++cold_proved = re.search(r"Proved goals:\s*(\d+\s*/\s*\d+)", cold_log)
++warm_proved = re.search(r"Proved goals:\s*(\d+\s*/\s*\d+)", warm_log)
++assert cold_proved and warm_proved and cold_proved.group(1) == warm_proved.group(1), (
++    f"proved mismatch: cold={cold_proved} warm={warm_proved}"
++)
++
++warm_cache = re.search(r"\[Cache\](.*)", warm_log)
++assert warm_cache, f"missing [Cache] line in warm log:\n{warm_log}"
++cache_line = warm_cache.group(1).strip()
++assert "found:" in cache_line, f"expected cache hits, got: {cache_line}"
++assert "updated:" not in cache_line, f"expected 0 warm cache misses/rechecks, got: {cache_line}"
++
++print("custom_json_z3_first: OK")
++print("smoke_json: OK")
++print("warm_cache_zero_misses: OK")
++PY
+-- 
+2.47.3
+

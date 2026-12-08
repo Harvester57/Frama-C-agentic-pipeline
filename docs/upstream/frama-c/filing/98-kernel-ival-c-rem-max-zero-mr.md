@@ -1,7 +1,7 @@
 # [kernel] fix Int_interval.c_rem returning Bottom when max divisor is zero
 
 - Source branch: `fix/kernel-ival-c-rem-max-zero` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/98-kernel-ival-c-rem-max-zero.patch`](../patches/98-kernel-ival-c-rem-max-zero.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/98-kernel-ival-c-rem-max-zero.patch`](../patches/98-kernel-ival-c-rem-max-zero.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -26,6 +26,26 @@ In E-ACSL, this caused a soundness bug on division-by-zero-free quantifiers such
 which `Interval_utils.ikind_of_ival` mapped to 32-bit `int`, eliding 64-bit/GMP promotion and
 silently passing a mathematically false assertion via 32-bit wraparound.
 
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+int main(void) {
+  int x = 1000000000;
+  /*@ assert \exists integer y; -1000000 <= y < 0 && (x % y) * 3000000 < 0; */
+  return 0;
+}
+```
+
+```sh
+e-acsl-gcc -q -c -o gen.c -O bin repro.c && ./bin.e-acsl
+e-acsl-gcc -q -c -F -e-acsl-gmp-only -o gen_gmp.c -O bin_gmp repro.c && ./bin_gmp.e-acsl
+```
+
+- **Before:** default `e-acsl-gcc` emits wrapping 32-bit multiplication and exits 0 (silently passing a false assertion because `1000000000 % (-999999) * 3000000` wraps negative), while `-e-acsl-gmp-only` aborts (exit 134).
+- **Expected / after:** default `e-acsl-gcc` promotes to 64-bit `long` and aborts with `Assertion failed` (exit 134), matching `-e-acsl-gmp-only`.
+
 ## Change
 
 - In `src/kernel/services/abstract_interp/int_interval.ml`, check that both `min2` and `max2` are
@@ -38,7 +58,9 @@ silently passing a mathematically false assertion via 32-bit wraparound.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), upstream `master` at `382121def1`:
+All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), verified on upstream `master` at `28dbd8c23b` (originally drafted on `382121def1`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/misc` passes cleanly with zero diffs on existing oracles. Stacks cleanly via `git am --3way` with the sibling `int_interval.ml` fix (`fix/kernel-ival-complement-under-clamp`).
 
 - **Standalone E-ACSL reproducer (`-1000000 <= y < 0 && (x % y) * 3000000 < 0`):**
   - Before (`master` `382121def1` and 34.0~beta): default `e-acsl-gcc` emits wrapping 32-bit

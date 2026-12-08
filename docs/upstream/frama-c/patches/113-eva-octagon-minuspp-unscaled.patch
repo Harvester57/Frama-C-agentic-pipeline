@@ -1,0 +1,145 @@
+From a759d02f2e467f7beb2df7a91945ef8c7d910094 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 12:40:35 +0000
+Subject: [PATCH] [eva] octagon: respect pointer element size in PlusPI/MinusPI
+ and MinusPP
+
+In Rewriting.rewrite, right_linearized linearized e1 +/- e2 around e2 without
+checking whether typ is a pointer type whose pointed element size differs from
+1 byte. On (int *)0 + i, this created the unsound octagon p - i == 0 even
+though pointer variables are tracked in bytes (p = 4 * i). Similarly,
+Rewriting.make_octagons handled MinusPP (p - q) identically to MinusA without
+scaling the element-count interval by Cil.bytesSizeOf (direct_pointed e1.typ).
+Together, these caused Eva with -eva-domains octagon to mark reachable branches
+dead and prove false assertions Valid with zero alarms.
+
+- In Rewriting.rewrite, skip right_linearized for pointer arithmetic when
+  bytesSizeOf (direct_pointed typ) <> 1.
+- In Rewriting.make_octagons, handle MinusPP by scaling ival by
+  bytesSizeOf (direct_pointed e1.typ).
+- Add regression test plugins/eva/tests/value/octagon_minuspp_scale.c.
+---
+ plugins/eva/src/domains/octagons.ml           | 28 ++++++++++++++----
+ .../eva/tests/value/octagon_minuspp_scale.c   | 23 +++++++++++++++
+ .../oracle/octagon_minuspp_scale.0.res.oracle | 29 +++++++++++++++++++
+ 3 files changed, 75 insertions(+), 5 deletions(-)
+ create mode 100644 plugins/eva/tests/value/octagon_minuspp_scale.c
+ create mode 100644 plugins/eva/tests/value/oracle/octagon_minuspp_scale.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/octagons.ml b/plugins/eva/src/domains/octagons.ml
+index 5b185bb7..45effaac 100644
+--- a/plugins/eva/src/domains/octagons.ml
++++ b/plugins/eva/src/domains/octagons.ml
+@@ -374,11 +374,21 @@ module Rewriting = struct
+             with Cil.SizeOfError _ -> []
+           and right_linearized =
+             let* v1 = project_ival v1 in
+-            let add_v1 var =
+-              let var = if op = Sub then neg var else var in
+-              { var with coeff = Arith.sub kind var.coeff v1 }
++            let valid_scale =
++              if Ast_types.C.is_ptr typ
++              then
++                try Cil.(bytesSizeOf (Ast_types.C.direct_pointed typ)) = 1
++                with Cil.SizeOfError _ -> false
++              else true
+             in
+-            List.map add_v1 (rewrite eval env e2)
++            if not valid_scale
++            then []
++            else
++              let add_v1 var =
++                let var = if op = Sub then neg var else var in
++                { var with coeff = Arith.sub kind var.coeff v1 }
++              in
++              List.map add_v1 (rewrite eval env e2)
+           in
+           left_linearized @ right_linearized
+         in
+@@ -443,10 +453,18 @@ module Rewriting = struct
+       List.map make_octagon rewritings
+     in
+     match expr.node with
+-    | BinOp (PlusA | MinusA | PlusPI | MinusPI | MinusPP as binop, e1, e2, typ) ->
++    | BinOp (PlusA | MinusA | PlusPI | MinusPI as binop, e1, e2, typ) ->
+       let op = operation_of_binop binop in
+       let make_octagons typ _ _ = make_octagons_from_binop typ e1 op e2 ival in
+       apply_binop make_octagons evaluate typ e1 op e2
++    | BinOp (MinusPP, e1, e2, _typ) ->
++      begin
++        try
++          let scale = Cil.(bytesSizeOf (Ast_types.C.direct_pointed e1.typ)) in
++          let ival = Arith.mul_integer (Z.of_int scale) ival in
++          make_octagons_from_binop (typ_kind e1.typ) e1 Sub e2 ival
++        with Cil.SizeOfError _ -> []
++      end
+     | BinOp ((Lt | Gt | Le | Ge | Eq | Ne as binop), e1, e2, _typ) ->
+       if not (Ast_types.C.is_integral_or_pointer e1.typ)
+       || (Ival.contains_zero ival && Ival.contains_non_zero ival)
+diff --git a/plugins/eva/tests/value/octagon_minuspp_scale.c b/plugins/eva/tests/value/octagon_minuspp_scale.c
+new file mode 100644
+index 00000000..a42bf2ed
+--- /dev/null
++++ b/plugins/eva/tests/value/octagon_minuspp_scale.c
+@@ -0,0 +1,23 @@
++/* run.config*
++   ENV: FRAMAC_DETERMINISTIC yes
++   STDOPT: +"-eva-domains octagon"
++*/
++
++volatile int vi;
++volatile int vj;
++
++int main(void) {
++  int i = vi;
++  int j = vj;
++  if (i < 0 || i > 10 || j < 0 || j > 10) return 2;
++  int *p = (int *)0 + i;
++  int *q = (int *)0 + j;
++  int reached = 0;
++  if (p - q == 1) {
++    if (i == 5) {
++      reached = 1;
++    }
++  }
++  /*@ check reached == 0; */
++  return reached;
++}
+diff --git a/plugins/eva/tests/value/oracle/octagon_minuspp_scale.0.res.oracle b/plugins/eva/tests/value/oracle/octagon_minuspp_scale.0.res.oracle
+new file mode 100644
+index 00000000..9fb68cc5
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/octagon_minuspp_scale.0.res.oracle
+@@ -0,0 +1,29 @@
++[kernel] Parsing octagon_minuspp_scale.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  vi ∈ [--..--]
++  vj ∈ [--..--]
++[eva:alarm] octagon_minuspp_scale.c:21: Warning: check got status unknown.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  i ∈ [--..--]
++  j ∈ [--..--]
++  p ∈ [0..40],0%4 or UNINITIALIZED
++  q ∈ [0..40],0%4 or UNINITIALIZED
++  reached ∈ {0; 1} or UNINITIALIZED
++  __retres ∈ {0; 1; 2}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM vi; vj
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    i; j; p; q; reached; __retres
++[inout] Inputs for function main:
++    vi; vj
+-- 
+2.47.3
+

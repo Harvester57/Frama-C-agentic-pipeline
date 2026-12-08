@@ -1,0 +1,250 @@
+From 74e64f991b21ba90d9039d77b87baa895fc96af7 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 18:06:23 +0000
+Subject: [PATCH] [eva] taint: propagate tainted_call across indirect function
+ pointer calls
+
+TransferSingleTaint.start_call computed tainted_call solely from is_in_tainted_scope state, ignoring whether the indirect callee expression in the call statement was tainted. Calling through a tainted function pointer left tainted_call false, failing to taint side effects and return values inside the callees.
+
+- Check whether the callee expression in Instr (Call (_, Mem callee_exp, _, _)) intersects the taint state in TransferSingleTaint.start_call.
+
+- Add regression test plugins/eva/tests/value/taint_call_fnptr.c and update secure_flow/funcall12.0.res.oracle where the indirect call now propagates taint to result and global_x.
+---
+ plugins/eva/src/domains/taint_domain.ml       |  11 +-
+ .../secure_flow/oracle/funcall12.0.res.oracle |  13 ++-
+ .../oracle/taint_call_fnptr.0.res.oracle      | 110 ++++++++++++++++++
+ plugins/eva/tests/value/taint_call_fnptr.c    |  38 ++++++
+ 4 files changed, 166 insertions(+), 6 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/taint_call_fnptr.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/taint_call_fnptr.c
+
+diff --git a/plugins/eva/src/domains/taint_domain.ml b/plugins/eva/src/domains/taint_domain.ml
+index 96a3b3a6..a74ae20d 100644
+--- a/plugins/eva/src/domains/taint_domain.ml
++++ b/plugins/eva/src/domains/taint_domain.ml
+@@ -476,7 +476,16 @@ module TransferSingleTaint = struct
+   let start_call ~namespace ~pos call _recursion valuation state =
+     let stmt = Position.Local.stmt pos in
+     let state = filter_active_tainted_assumes stmt state in
+-    let tainted_call = is_in_tainted_scope state in
++    let tainted_call =
++      is_in_tainted_scope state ||
++      match stmt.skind with
++      | Instr (Call (_, Mem callee_exp, _, _)) ->
++        let to_loc = loc_of_lval valuation in
++        let exp = Eva_ast.translate_exp callee_exp in
++        let exp_zone = Eva_ast.PreciseDepsOf.zone_of_exp to_loc exp in
++        LatticeSingleTaint.intersects state exp_zone
++      | _ -> false
++    in
+     let state = { state with assume_stmts = Stmt.Set.empty; tainted_call } in
+     (* Add tainted actual parameters in [state]. *)
+     let to_loc = loc_of_lval valuation in
+diff --git a/plugins/eva/tests/secure_flow/oracle/funcall12.0.res.oracle b/plugins/eva/tests/secure_flow/oracle/funcall12.0.res.oracle
+index a55d3660..e8096e86 100644
+--- a/plugins/eva/tests/secure_flow/oracle/funcall12.0.res.oracle
++++ b/plugins/eva/tests/secure_flow/oracle/funcall12.0.res.oracle
+@@ -27,8 +27,8 @@
+   Called from funcall12.c:29.
+ [eva] using specification for function func_c
+ [eva:progress] Done for function func_c
+-[eva:alarm] funcall12.c:30: Warning: 
+-  assertion got status invalid (stopping propagation).
++[eva:alarm] funcall12.c:30: Warning: assertion got status unknown.
++[eva:alarm] funcall12.c:34: Warning: assertion got status unknown.
+ [eva:progress] Recording results for main
+ [eva:progress] Done for function main
+ [eva] ====== VALUES COMPUTED ======
+@@ -37,7 +37,10 @@
+ [eva:final-states] Values at end of function func_b:
+   global_x ∈ {42}
+ [eva:final-states] Values at end of function main:
+-  NON TERMINATING FUNCTION
++  global_x ∈ [--..--]
++  ptr ∈ {{ &func_a ; &func_b ; &func_c }}
++  arg ∈ {42}
++  result ∈ [--..--]
+ [from] Computing for function func_a
+ [from] Done for function func_a
+ [from] Computing for function func_b
+@@ -45,7 +48,6 @@
+ [from] Computing for function main
+ [from] Computing for function func_c <-main
+ [from] Done for function func_c
+-[from] Non-terminating function main (no dependencies)
+ [from] Done for function main
+ [from] ====== DEPENDENCIES COMPUTED ======
+   These dependencies hold at termination for the executions that terminate:
+@@ -57,7 +59,8 @@
+ [from] Function func_c:
+   \result FROM global_y; c
+ [from] Function main:
+-  NON TERMINATING - NO EFFECTS
++  global_x FROM secret (and SELF)
++  \result FROM global_y; secret
+ [from] ====== END OF DEPENDENCIES ======
+ [inout] Out (internal) for function func_a:
+     \nothing
+diff --git a/plugins/eva/tests/value/oracle/taint_call_fnptr.0.res.oracle b/plugins/eva/tests/value/oracle/taint_call_fnptr.0.res.oracle
+new file mode 100644
+index 00000000..67bf6950
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/taint_call_fnptr.0.res.oracle
+@@ -0,0 +1,110 @@
++[kernel] Parsing taint_call_fnptr.c (with preprocessing)
++[eva:experimental] Warning: The taint domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  secret ∈ {0}
++  out1 ∈ {0}
++  out2 ∈ {0}
++[eva:progress] 
++  computing for function f1 <- main.
++  Called from taint_call_fnptr.c:23.
++[eva:progress] Recording results for f1
++[eva:progress] Done for function f1
++[eva:progress] 
++  computing for function f2 <- main.
++  Called from taint_call_fnptr.c:23.
++[eva:progress] Recording results for f2
++[eva:progress] Done for function f2
++[eva:alarm] taint_call_fnptr.c:24: Warning: check got status unknown.
++[eva:progress] 
++  computing for function g1 <- main.
++  Called from taint_call_fnptr.c:26.
++[eva:progress] Recording results for g1
++[eva:progress] Done for function g1
++[eva:progress] taint_call_fnptr.c:27: check got status valid.
++[eva:progress] 
++  computing for function g1 <- main.
++  Called from taint_call_fnptr.c:30.
++[eva:progress] Recording results for g1
++[eva:progress] Done for function g1
++[eva:progress] 
++  computing for function g2 <- main.
++  Called from taint_call_fnptr.c:30.
++[eva:progress] Recording results for g2
++[eva:progress] Done for function g2
++[eva:alarm] taint_call_fnptr.c:31: Warning: check got status unknown.
++[eva:progress] taint_call_fnptr.c:34: Reusing old results for call to g1
++[eva:progress] taint_call_fnptr.c:34: Reusing old results for call to g2
++[eva:alarm] taint_call_fnptr.c:35: Warning: check got status unknown.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f1:
++  out1 ∈ {1}
++[eva:final-states] Values at end of function f2:
++  out1 ∈ {2}
++[eva:final-states] Values at end of function g1:
++  __retres ∈ {1}
++[eva:final-states] Values at end of function g2:
++  __retres ∈ {2}
++[eva:final-states] Values at end of function main:
++  secret ∈ [--..--]
++  out1 ∈ {1; 2}
++  out2 ∈ {1; 2}
++  fp1 ∈ {{ &f1 ; &f2 }}
++  fp2 ∈ {{ &g1 ; &g2 }}
++  tbl[0] ∈ {{ &g1 }}
++     [1] ∈ {{ &g2 }}
++  clean ∈ {1}
++  idx ∈ {0; 1}
++  out3 ∈ {1; 2}
++  __retres ∈ {4; 5; 6; 7}
++[from] Computing for function f1
++[from] Done for function f1
++[from] Computing for function f2
++[from] Done for function f2
++[from] Computing for function g1
++[from] Done for function g1
++[from] Computing for function g2
++[from] Done for function g2
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function f1:
++  out1 FROM \nothing
++[from] Function f2:
++  out1 FROM \nothing
++[from] Function g1:
++  \result FROM \nothing
++[from] Function g2:
++  \result FROM \nothing
++[from] Function main:
++  secret FROM v
++  out1 FROM v
++  out2 FROM v
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function f1:
++    out1
++[inout] Inputs for function f1:
++    \nothing
++[inout] Out (internal) for function f2:
++    out1
++[inout] Inputs for function f2:
++    \nothing
++[inout] Out (internal) for function g1:
++    __retres
++[inout] Inputs for function g1:
++    \nothing
++[inout] Out (internal) for function g2:
++    __retres
++[inout] Inputs for function g2:
++    \nothing
++[inout] Out (internal) for function main:
++    secret; out1; out2; fp1; fp2; tbl[0..1]; clean; idx; out3; __retres
++[inout] Inputs for function main:
++    v; secret; out1; out2
+diff --git a/plugins/eva/tests/value/taint_call_fnptr.c b/plugins/eva/tests/value/taint_call_fnptr.c
+new file mode 100644
+index 00000000..b0d6577b
+--- /dev/null
++++ b/plugins/eva/tests/value/taint_call_fnptr.c
+@@ -0,0 +1,38 @@
++/* run.config*
++   STDOPT: +"-eva-domains taint"
++*/
++volatile int v;
++int secret, out1, out2;
++
++void f1(void) { out1 = 1; }
++void f2(void) { out1 = 2; }
++int g1(void) { return 1; }
++int g2(void) { return 2; }
++
++int main(void) {
++  void (*fp1)(void);
++  int (*fp2)(void);
++  int (*tbl[2])(void) = { g1, g2 };
++  int clean, idx, out3;
++
++  secret = v;
++  /*@ taint secret; */
++
++  fp1 = secret ? f1 : f2;
++  out1 = 0;
++  fp1();
++  /*@ check !\tainted(out1); */
++
++  clean = g1();
++  /*@ check !\tainted(clean); */
++
++  fp2 = secret ? g1 : g2;
++  out2 = fp2();
++  /*@ check !\tainted(out2); */
++
++  idx = secret ? 0 : 1;
++  out3 = tbl[idx]();
++  /*@ check !\tainted(out3); */
++
++  return clean + out1 + out2 + out3;
++}
+-- 
+2.47.3
+

@@ -1,0 +1,138 @@
+From 14c9316de6ff70800d50b16028ebce0f484e70d4 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:53:41 +0000
+Subject: [PATCH] [kernel] Lmap_bitwise: the bottom map stays bottom for a top
+ zone
+
+In Lmap_bitwise, find, add_binding and add_binding_loc matched a
+top zone before a bottom map: find bottom top was `Value V.top and
+add_binding bottom top v was Top, whereas the same functions return
+bottom for the bottom map and any other zone.
+
+- Match the bottom map first in the three functions.
+- Add regression test tests/misc/lmap_bitwise_bottom_top_zone.i.
+---
+ .../services/abstract_interp/lmap_bitwise.ml  |  6 +--
+ tests/misc/lmap_bitwise_bottom_top_zone.i     |  5 ++
+ tests/misc/lmap_bitwise_bottom_top_zone.ml    | 47 +++++++++++++++++++
+ .../lmap_bitwise_bottom_top_zone.0.res.oracle |  8 ++++
+ 4 files changed, 63 insertions(+), 3 deletions(-)
+ create mode 100644 tests/misc/lmap_bitwise_bottom_top_zone.i
+ create mode 100644 tests/misc/lmap_bitwise_bottom_top_zone.ml
+ create mode 100644 tests/misc/oracle/lmap_bitwise_bottom_top_zone.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/lmap_bitwise.ml b/src/kernel/services/abstract_interp/lmap_bitwise.ml
+index 9ec99253..7e056cb0 100644
+--- a/src/kernel/services/abstract_interp/lmap_bitwise.ml
++++ b/src/kernel/services/abstract_interp/lmap_bitwise.ml
+@@ -262,8 +262,8 @@ struct
+     let add ~validity = LOffset.add_binding_intervals ~validity ~exact in
+     let aux_base_offset = add_base_offset add v in
+     match loc, m with
+-    | Memory_zone.Top (Base.SetLattice.Top, _), _ | _, Top -> Top
+     | _, Bottom -> Bottom
++    | Memory_zone.Top (Base.SetLattice.Top, _), _ | _, Top -> Top
+     | _, Map m -> Map (Memory_zone.fold_topset_ok aux_base_offset loc m)
+ 
+   let add_binding_loc ~exact m (loc: Locations.t) v =
+@@ -271,8 +271,8 @@ struct
+     let add ~validity = LOffset.add_binding_ival ~validity ~exact ~size in
+     let aux_base_offset = add_base_offset add v in
+     match loc.addr, m with
+-    | Addresses.Bits.Top (Base.SetLattice.Top, _), _ | _, Top -> Top
+     | _, Bottom -> Bottom
++    | Addresses.Bits.Top (Base.SetLattice.Top, _), _ | _, Top -> Top
+     | _, Map m ->
+       Map (Addresses.Bits.fold_topset_ok aux_base_offset loc.addr m)
+ 
+@@ -286,8 +286,8 @@ struct
+ 
+   let find m loc =
+     match loc, m with
+-    | Memory_zone.Top _, _ | _, Top -> `Value V.top
+     | _, Bottom -> `Bottom
++    | Memory_zone.Top _, _ | _, Top -> `Value V.top
+     | Memory_zone.Map _, Map m ->
+       let treat_offset base itvs acc =
+         match Base.validity base with
+diff --git a/tests/misc/lmap_bitwise_bottom_top_zone.i b/tests/misc/lmap_bitwise_bottom_top_zone.i
+new file mode 100644
+index 00000000..a64bb027
+--- /dev/null
++++ b/tests/misc/lmap_bitwise_bottom_top_zone.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Lmap_bitwise find, add_binding and add_binding_loc on the bottom map and a top zone: the bottom map stays bottom.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/lmap_bitwise_bottom_top_zone.ml b/tests/misc/lmap_bitwise_bottom_top_zone.ml
+new file mode 100644
+index 00000000..b06ee9e7
+--- /dev/null
++++ b/tests/misc/lmap_bitwise_bottom_top_zone.ml
+@@ -0,0 +1,47 @@
++module Bool_default_bottom = struct
++  include Datatype.Bool
++  let name = "bottom_top_zone_bool"
++  let datatype_name = name
++  let join = ( || )
++  let is_included a b = (not a) || b
++  let top = true
++  let default = false
++  let default_is_bottom = true
++end
++
++module M = Lmap_bitwise.Make_bitwise (Bool_default_bottom)
++
++let g = Base.of_varinfo (Cil.makeGlobalVar "bottom_top_zone_g" Cil_const.intType)
++
++let describe m =
++  if M.is_bottom m then "bottom" else if M.equal m M.top then "top" else "map"
++
++let check label res expected =
++  Format.printf "%s: %s expected=%s (ok: %b)@."
++    label res expected (res = expected)
++
++let run () =
++  let find m zone =
++    match M.find m zone with
++    | `Bottom -> "bottom"
++    | `Value v -> string_of_bool v
++  in
++  let whole = Locations.enumerate_bits (Locations.of_base g) in
++  let top_loc = Locations.make Addresses.Bits.top (`Value (Z.of_int 8)) in
++  (* The bottom map stays bottom whatever the zone. *)
++  check "find_bottom_top_zone" (find M.bottom Memory_zone.top) "bottom";
++  check "add_binding_bottom_top_zone"
++    (describe (M.add_binding ~exact:false M.bottom Memory_zone.top true))
++    "bottom";
++  check "add_binding_loc_bottom_top_loc"
++    (describe (M.add_binding_loc ~exact:false M.bottom top_loc true))
++    "bottom";
++  (* Unchanged cases. *)
++  check "find_bottom_zone" (find M.bottom whole) "bottom";
++  check "add_binding_bottom_zone"
++    (describe (M.add_binding ~exact:false M.bottom whole true)) "bottom";
++  check "find_empty_top_zone" (find M.empty Memory_zone.top) "true";
++  check "add_binding_empty_top_zone"
++    (describe (M.add_binding ~exact:false M.empty Memory_zone.top true)) "top"
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/lmap_bitwise_bottom_top_zone.0.res.oracle b/tests/misc/oracle/lmap_bitwise_bottom_top_zone.0.res.oracle
+new file mode 100644
+index 00000000..149b8783
+--- /dev/null
++++ b/tests/misc/oracle/lmap_bitwise_bottom_top_zone.0.res.oracle
+@@ -0,0 +1,8 @@
++[kernel] Parsing lmap_bitwise_bottom_top_zone.i (no preprocessing)
++find_bottom_top_zone: bottom expected=bottom (ok: true)
++add_binding_bottom_top_zone: bottom expected=bottom (ok: true)
++add_binding_loc_bottom_top_loc: bottom expected=bottom (ok: true)
++find_bottom_zone: bottom expected=bottom (ok: true)
++add_binding_bottom_zone: bottom expected=bottom (ok: true)
++find_empty_top_zone: true expected=true (ok: true)
++add_binding_empty_top_zone: top expected=top (ok: true)
+-- 
+2.47.3
+

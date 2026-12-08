@@ -1,0 +1,113 @@
+From 787c29e4fb901334ec43001880b5e94b37baf08b Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:51:52 +0000
+Subject: [PATCH] [kernel] Locations.overlaps: locations of different sizes
+ overlap partially
+
+Locations.overlaps passes the larger of the two sizes to
+Addresses.Bits.overlaps. With ~partial:true, that function excludes the
+addresses that are equal, which is only right when both locations have
+the same size: for (bits 0, size 8) and (bits 0, size 16) the answer was
+false, although the second location strictly contains the first.
+
+- Ask Addresses.Bits.overlaps for a partial overlap only when the two
+  sizes are equal (or one is zero, as before); two non-empty locations
+  of different sizes that overlap always overlap partially.
+- Add regression test tests/misc/locations_overlaps_partial_sizes.i.
+---
+ .../services/abstract_interp/locations.ml     | 11 ++++++-
+ tests/misc/locations_overlaps_partial_sizes.i |  5 ++++
+ .../misc/locations_overlaps_partial_sizes.ml  | 29 +++++++++++++++++++
+ ...ations_overlaps_partial_sizes.0.res.oracle | 10 +++++++
+ 4 files changed, 54 insertions(+), 1 deletion(-)
+ create mode 100644 tests/misc/locations_overlaps_partial_sizes.i
+ create mode 100644 tests/misc/locations_overlaps_partial_sizes.ml
+ create mode 100644 tests/misc/oracle/locations_overlaps_partial_sizes.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/locations.ml b/src/kernel/services/abstract_interp/locations.ml
+index aa3e50de..ffd380cb 100644
+--- a/src/kernel/services/abstract_interp/locations.ml
++++ b/src/kernel/services/abstract_interp/locations.ml
+@@ -274,7 +274,16 @@ let is_volatile loc =
+ 
+ let overlaps ~partial l1 l2 =
+   try
+-    let size = Z.max (Z_or_top.project l1.size) (Z_or_top.project l2.size) in
++    let size1 = Z_or_top.project l1.size in
++    let size2 = Z_or_top.project l2.size in
++    (* Two non-empty locations of different sizes are never the same location:
++       any overlap between them is partial. [Addresses.Bits.overlaps] takes
++       one size only, and with [~partial:true] would exclude the addresses
++       that are equal. *)
++    let partial =
++      partial && (Z.equal size1 size2 || Z.is_zero size1 || Z.is_zero size2)
++    in
++    let size = Z.max size1 size2 in
+     Addresses.Bits.overlaps ~partial ~size l1.addr l2.addr
+   with Abstract_interp.Error_Top -> true
+ 
+diff --git a/tests/misc/locations_overlaps_partial_sizes.i b/tests/misc/locations_overlaps_partial_sizes.i
+new file mode 100644
+index 00000000..76c4c137
+--- /dev/null
++++ b/tests/misc/locations_overlaps_partial_sizes.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Locations.overlaps ~partial:true on locations of different sizes: two locations that start at the same address and have different sizes overlap partially.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/locations_overlaps_partial_sizes.ml b/tests/misc/locations_overlaps_partial_sizes.ml
+new file mode 100644
+index 00000000..468cf965
+--- /dev/null
++++ b/tests/misc/locations_overlaps_partial_sizes.ml
+@@ -0,0 +1,29 @@
++let z = Z.of_int
++
++let g32 = Base.of_varinfo (Cil.makeGlobalVar "overlaps_g32" Cil_const.intType)
++
++let loc o n =
++  Locations.make
++    (Addresses.Bits.inject g32 (Ival.inject_singleton (z o))) (`Value (z n))
++
++let check label ~partial (o1, s1) (o2, s2) expected =
++  let res = Locations.overlaps ~partial (loc o1 s1) (loc o2 s2) in
++  Format.printf
++    "%s: overlaps ~partial:%b (bits %d, size %d) (bits %d, size %d) = %b \
++     expected=%b (ok: %b)@."
++    label partial o1 s1 o2 s2 res expected (res = expected)
++
++let run () =
++  (* Same start, different sizes: the locations overlap and cannot be equal. *)
++  check "prefix" ~partial:true (0, 8) (0, 16) true;
++  check "prefix_sym" ~partial:true (0, 16) (0, 8) true;
++  check "prefix_wide" ~partial:true (8, 8) (8, 24) true;
++  (* Unchanged cases. *)
++  check "prefix_not_partial" ~partial:false (0, 8) (0, 16) true;
++  check "equal" ~partial:true (0, 8) (0, 8) false;
++  check "equal_not_partial" ~partial:false (0, 8) (0, 8) true;
++  check "inner" ~partial:true (0, 16) (8, 8) true;
++  check "disjoint" ~partial:true (0, 8) (8, 8) false;
++  check "zero_size" ~partial:true (0, 0) (0, 8) false
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/locations_overlaps_partial_sizes.0.res.oracle b/tests/misc/oracle/locations_overlaps_partial_sizes.0.res.oracle
+new file mode 100644
+index 00000000..53377c3e
+--- /dev/null
++++ b/tests/misc/oracle/locations_overlaps_partial_sizes.0.res.oracle
+@@ -0,0 +1,10 @@
++[kernel] Parsing locations_overlaps_partial_sizes.i (no preprocessing)
++prefix: overlaps ~partial:true (bits 0, size 8) (bits 0, size 16) = true expected=true (ok: true)
++prefix_sym: overlaps ~partial:true (bits 0, size 16) (bits 0, size 8) = true expected=true (ok: true)
++prefix_wide: overlaps ~partial:true (bits 8, size 8) (bits 8, size 24) = true expected=true (ok: true)
++prefix_not_partial: overlaps ~partial:false (bits 0, size 8) (bits 0, size 16) = true expected=true (ok: true)
++equal: overlaps ~partial:true (bits 0, size 8) (bits 0, size 8) = false expected=false (ok: true)
++equal_not_partial: overlaps ~partial:false (bits 0, size 8) (bits 0, size 8) = true expected=true (ok: true)
++inner: overlaps ~partial:true (bits 0, size 16) (bits 8, size 8) = true expected=true (ok: true)
++disjoint: overlaps ~partial:true (bits 0, size 8) (bits 8, size 8) = false expected=false (ok: true)
++zero_size: overlaps ~partial:true (bits 0, size 0) (bits 0, size 8) = false expected=false (ok: true)
+-- 
+2.47.3
+

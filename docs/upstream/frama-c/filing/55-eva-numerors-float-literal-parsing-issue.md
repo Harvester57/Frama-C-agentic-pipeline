@@ -1,24 +1,27 @@
-# [Eva] `numerors` domain: decimal-only literal parser drops a sure alarm on `DBL_MAX` and crashes on `FLT_MAX`, `INFINITY`, `0x1.ep0`, and `1.5d`
+# [Eva] `numerors` domain: decimal-only literal parser turns hex floats (`DBL_MAX`, `FLT_MAX`, `0x1.8p1`) and non-finite constants into `0` and drops a sure alarm
 
 <!-- Everything below this line is the issue description. -->
 
 ### Summary
 
 The Eva `numerors` domain (`-eva-domains numerors`) parses floating-point constant source text with
-`Rational.of_string` (`src/lib/arithmetic/rational.ml`), which only splits decimal numbers on `'e'`
-and only strips `f`/`l`/`f32`/`f64` suffixes. In addition, `IEEE754.Make.constant`
+`Rational.of_string` (`src/lib/arithmetic/rational.ml`), which uses decimal-only regular expressions
+that stop before `'x'` and accept the empty string. In addition, `IEEE754.Make.constant`
 (`plugins/eva/src/values/non_integer_arithmetic/IEEE754.ml`) passes non-finite `CReal` source text
-directly to `Scalar.of_string`. This causes:
+directly to `Scalar.of_string`. On `master` `28dbd8c23b` (after commit `9c34e464`), this causes:
 
 1. **Silent loss of a sure out-of-bounds alarm** on standard `<float.h>` `DBL_MAX`
-   (`0x1.fffffffffffffp+1023` is misparsed as `8.096e+304`, making a live comparison `x < DBL_MAX`
-   dead);
-2. **Wrong real intervals** on hexadecimal floating-point literals without digit `e` (e.g.
-   `0x1.8p1` is parsed as `0.048` instead of `3.0`);
-3. **Uncaught OCaml exceptions (exit status 125)** on `<float.h>` `FLT_MAX` and `0x1.ep0`
-   (`Failure("int_of_string")`), and on GCC `d`-suffixed literals (`1.5d` under `-machdep gcc_x86_64`)
-   as well as `<math.h>` `INFINITY`, `NAN`, and `HUGE_VAL`
-   (`Invalid_argument("Z.of_substring_base: invalid digit")`).
+   (`0x1.fffffffffffffp+1023` is matched as `"0"` and parsed as `0.0`, making a live comparison
+   `x < DBL_MAX` dead);
+2. **Silent zero real intervals** for every hexadecimal floating-point literal (`0x1.8p1`,
+   `0x1.ep0`, `<float.h>` `FLT_MAX`, and `DBL_MAX` all evaluate to `Real : [0. .. 0.]`);
+3. **Silent zero real intervals for non-finite constants** under `-warn-special-float none`
+   (`<math.h>` `INFINITY`, `NAN`, and `HUGE_VAL` match the empty string and pass `""` to
+   `Q.of_string`, evaluating to `Real : [0. .. 0.]` instead of `Top`).
+
+On `34.0~beta` (before `9c34e464`), `DBL_MAX` is misparsed as `8.096e+304` (still losing the sure
+alarm), `0x1.8p1` is misparsed as `0.048`, and `FLT_MAX`, `0x1.ep0`, `1.5d`, and `INFINITY` crash
+with uncaught OCaml exceptions (exit 125).
 
 ### Steps to reproduce the issue
 
@@ -46,81 +49,48 @@ frama-c -eva alarm.c
 frama-c -eva -eva-domains numerors alarm.c
 ```
 
-Wrong real interval (`hex.c`):
+Silent zero intervals on hex literals and non-finite constants (`literals.c`):
 
 ```c
+#include <float.h>
+#include <math.h>
 #include "__fc_builtin.h"
 
-void main(void) {
+int main(void) {
   double x = Frama_C_double_interval(1.0, 2.0);
   double h = x * 0x1.8p1;
   double d = x * 3.0;
+  double he = 0x1.ep0;
+  float fm = FLT_MAX;
+  float inf = INFINITY;
+  float nanv = NAN;
   Frama_C_domain_show_each_hex(h);
   Frama_C_domain_show_each_dec(d);
+  Frama_C_domain_show_each_he(he);
+  Frama_C_domain_show_each_fm(fm);
+  Frama_C_domain_show_each_inf(inf);
+  Frama_C_domain_show_each_nan(nanv);
+  return 0;
 }
 ```
 
 ```sh
-frama-c -eva -eva-domains numerors -eva-msg-key=d-numerors hex.c
-```
-
-Crash reproducers (`crash_hex.c`, `crash_fltmax.c`, `crash_d.c`, `crash_inf.c`):
-
-```c
-/* crash_hex.c */
-int main(void) {
-  double z = 0x1.ep0;
-  return z > 0.0;
-}
-```
-
-```c
-/* crash_fltmax.c */
-#include <float.h>
-int main(void) {
-  float f = FLT_MAX;
-  return f > 0.0f;
-}
-```
-
-```c
-/* crash_d.c */
-int main(void) {
-  double x = 1.5d;
-  return x > 0.0;
-}
-```
-
-```c
-/* crash_inf.c */
-#include <math.h>
-int main(void) {
-  float f = INFINITY;
-  return f > 0.0f;
-}
-```
-
-```sh
-OCAMLRUNPARAM=b frama-c -eva -eva-domains numerors -debug 1 crash_hex.c
-OCAMLRUNPARAM=b frama-c -eva -eva-domains numerors -debug 1 crash_fltmax.c
-OCAMLRUNPARAM=b frama-c -machdep gcc_x86_64 -eva -eva-domains numerors -debug 1 crash_d.c
-OCAMLRUNPARAM=b frama-c -eva -eva-domains numerors -debug 1 crash_inf.c
+frama-c -machdep gcc_x86_64 -warn-special-float none \
+  -eva -eva-domains numerors -eva-msg-key=d-numerors literals.c
 ```
 
 ### Expected behaviour
 
 - On `alarm.c`, `-eva -eva-domains numerors` preserves the sure out-of-bounds alarm
   `accessing out of bounds index. assert i < 2;` just like plain `-eva`.
-- On `hex.c`, `h` and `d` both have `numerors: Real : [3. .. 6.]`.
-- On `crash_hex.c`, `crash_fltmax.c`, and `crash_d.c`, Eva finishes with exit status 0 and exact
-  `numerors` values (`1.875`, `FLT_MAX`, `1.5`).
-- On `crash_inf.c`, Eva finishes with exit status 0 and emits the expected `is_nan_or_infinite`
-  alarm instead of crashing.
+- On `literals.c`, `h` and `d` both have `numerors: Real : [3. .. 6.]`, `he` has `[1.875 .. 1.875]`,
+  `fm` has `[3.40282346639e+38 .. 3.40282346639e+38]`, and `inf` and `nanv` yield `Top` (`⊤`) in
+  `numerors`.
 
 ### Actual behaviour
 
-On `alarm.c`, plain `-eva` reports the sure out-of-bounds alarm, while `-eva -eva-domains numerors`
-reports zero alarms and marks the out-of-bounds write unreachable:
+On `alarm.c` (`master` `28dbd8c23b`), plain `-eva` reports the sure out-of-bounds alarm, while
+`-eva -eva-domains numerors` reports zero alarms and marks the out-of-bounds write unreachable:
 
 ```text
 # plain -eva:
@@ -138,144 +108,37 @@ reports zero alarms and marks the out-of-bounds write unreachable:
   0 alarms generated by the analysis.
 ```
 
-On `hex.c`:
+On `literals.c` (`master` `28dbd8c23b`):
 
 ```text
   Frama_C_domain_show_each_hex:
-      # numerors: Real     : [0.048 .. 0.096]
+  h : # cvalue: [3. .. 6.]
+      # numerors: Real     : [0. .. 0.]
   Frama_C_domain_show_each_dec:
+  d : # cvalue: [3. .. 6.]
       # numerors: Real     : [3. .. 6.]
+  Frama_C_domain_show_each_he:
+  he : # cvalue: {1.875}
+       # numerors: Real     : [0. .. 0.]
+  Frama_C_domain_show_each_fm:
+  fm : # cvalue: {3.40282346639e+38}
+       # numerors: Real     : [0. .. 0.]
+  Frama_C_domain_show_each_inf:
+  inf : # cvalue: {inf}
+        # numerors: Real     : [0. .. 0.]
+  Frama_C_domain_show_each_nan:
+  nanv : # cvalue: NaN
+         # numerors: Real     : [0. .. 0.]
 ```
 
-On `crash_hex.c` and `crash_fltmax.c` (exit status 125):
-
-```text
-[kernel] Unexpected error (Failure("int_of_string")).
-```
-
-On `crash_d.c` and `crash_inf.c` (exit status 125):
-
-```text
-[kernel] Unexpected error (Invalid_argument("Z.of_substring_base: invalid digit")).
-```
-
-<details>
-<summary>Full backtraces (`crash_hex.c` and `crash_inf.c`)</summary>
-
-```text
-# crash_hex.c (same top frames for crash_fltmax.c):
-[kernel:backtrace] 
-  Current location was: <generated by Frama-C kernel>
-  The full backtrace is:
-  Raised by primitive operation at Fclib__Rational.split_significant_exponent in file "src/lib/arithmetic/rational.ml", line 37, characters 20-35
-  Called from Fclib__Rational.of_string in file "src/lib/arithmetic/rational.ml", line 59, characters 23-53
-  Called from Eva__IEEE754.Make.constant in file "plugins/eva/src/values/non_integer_arithmetic/IEEE754.ml", line 582, characters 18-38
-  Called from Eva__Value_product.Make.constant in file "plugins/eva/src/values/value_product.ml", line 96, characters 16-52
-  Called from Eva__Evaluation.Make.internal_forward_eval_constant in file "plugins/eva/src/engine/evaluation.ml", line 995, characters 20-60
-  Called from Eva__Evaluation.Make.coop_forward_eval in file "plugins/eva/src/engine/evaluation.ml", line 911, characters 45-76
-  Called from Eva__Evaluation.Make.root_forward_eval in file "plugins/eva/src/engine/evaluation.ml", line 847, characters 27-54
-  Called from Eva__Evaluation.Make.Forward_Evaluation.evaluate in file "plugins/eva/src/engine/evaluation.ml", line 1183, characters 22-49
-  Called from Eva__Eval.(>>=) in file "plugins/eva/src/eval.ml", line 37, characters 29-32
-  Called from Eva__Evaluation.Make.evaluate in file "plugins/eva/src/engine/evaluation.ml", line 1630, characters 23-77
-  Called from Eva__Transfer_stmt.Make.evaluate_and_check in file "plugins/eva/src/engine/transfer_stmt.ml", line 138, characters 14-59
-  Called from Eva__Transfer_stmt.Make.assign_by_eval in file "plugins/eva/src/engine/transfer_stmt.ml", line 158, characters 4-54
-  Called from Eva__Transfer_stmt.Make.assign_lv_or_ret in file "plugins/eva/src/engine/transfer_stmt.ml", line 231, characters 10-55
-  Called from Eva__Initialization.Make.apply_eva_single_initializer in file "plugins/eva/src/engine/initialization.ml", line 108, characters 10-58
-  Called from Eva__Initialization.Make.initialize_local_variable in file "plugins/eva/src/engine/initialization.ml", line 368, characters 15-76
-  Called from Eva__Iterator.Make_Dataflow.lift'.(fun) in file "plugins/eva/src/engine/iterator.ml", line 209, characters 33-36
-  Called from Eva__Partition.MakeFlow.transfer.(fun) in file "plugins/eva/src/partitioning/partition.ml", line 795, characters 47-52
-  Called from Stdlib__List.concat_map in file "list.ml", line 298, characters 32-37
-  Called from Eva__Iterator.Make_Dataflow.process_edge in file "plugins/eva/src/engine/iterator.ml", line 369, characters 6-70
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Eva__Iterator.Make_Dataflow.process_vertex.process_source in file "plugins/eva/src/engine/iterator.ml", line 435, characters 18-35
-  Called from Stdlib__List.map in file "list.ml", line 85, characters 15-19
-  Called from Eva__Iterator.Make_Dataflow.process_vertex in file "plugins/eva/src/engine/iterator.ml", line 437, characters 18-60
-  Called from Eva__Iterator.Make_Dataflow.iterate_element in file "plugins/eva/src/engine/iterator.ml", line 484, characters 13-31
-  Called from Stdlib__List.iter in file "list.ml", line 114, characters 12-15
-  Called from Eva__Iterator.Make_Dataflow.iterate_list in file "plugins/eva/src/engine/iterator.ml" (inlined), line 481, characters 4-31
-  Called from Eva__Iterator.Make_Dataflow.compute in file "plugins/eva/src/engine/iterator.ml", line 538, characters 6-32
-  Called from Eva__Iterator.Make.compute.compute in file "plugins/eva/src/engine/iterator.ml", line 633, characters 20-39
-  Called from Eva__Signal.protect in file "plugins/eva/src/engine/signal.ml", line 66, characters 6-10
-  Called from Eva__Compute_functions.Make.compute_using_spec_or_body in file "plugins/eva/src/engine/compute_functions.ml", line 119, characters 38-56
-  Called from Eva__Compute_functions.Make.compute_and_cache_call in file "plugins/eva/src/engine/compute_functions.ml", line 49, characters 24-47
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Eva__Compute_functions.Make.compute_main_call.(fun) in file "plugins/eva/src/engine/compute_functions.ml", line 237, characters 25-58
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", lines 263-264, characters 8-46
-  Re-raised at Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", line 273, characters 13-56
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1033, characters 9-13
-  Re-raised at Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1041, characters 9-18
-  Called from Stdlib__Queue.iter.iter in file "queue.ml", line 130, characters 6-15
-  Called from Frama_c_kernel_base__Boot.play_analysis in file "src/kernel/internals/runtime/boot.ml", line 24, characters 4-17
-  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel_one_shot in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 946, characters 2-9
-  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 979, characters 18-64
-  Called from Frama_c_kernel_base__Cmdline.catch_toplevel_run in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 189, characters 4-8
-
-# crash_inf.c (same top frames via rational.ml:45 for crash_d.c):
-[kernel:backtrace] 
-  Current location was: <generated by Frama-C kernel>
-  The full backtrace is:
-  Raised by primitive operation at Q.of_string.of_scientific_notation in file "q.ml", line 475, characters 18-78
-  Called from Fclib__Rational.of_string in file "src/lib/arithmetic/rational.ml", line 60, characters 20-53
-  Called from Eva__IEEE754.Make.constant in file "plugins/eva/src/values/non_integer_arithmetic/IEEE754.ml", line 582, characters 18-38
-  Called from Eva__Value_product.Make.constant in file "plugins/eva/src/values/value_product.ml", line 96, characters 16-52
-  Called from Eva__Evaluation.Make.internal_forward_eval_constant in file "plugins/eva/src/engine/evaluation.ml", line 995, characters 20-60
-  Called from Eva__Evaluation.Make.coop_forward_eval in file "plugins/eva/src/engine/evaluation.ml", line 911, characters 45-76
-  Called from Eva__Evaluation.Make.root_forward_eval in file "plugins/eva/src/engine/evaluation.ml", line 847, characters 27-54
-  Called from Eva__Evaluation.Make.Forward_Evaluation.evaluate in file "plugins/eva/src/engine/evaluation.ml", line 1183, characters 22-49
-  Called from Eva__Eval.(>>=) in file "plugins/eva/src/eval.ml", line 37, characters 29-32
-  Called from Eva__Evaluation.Make.evaluate in file "plugins/eva/src/engine/evaluation.ml", line 1630, characters 23-77
-  Called from Eva__Transfer_stmt.Make.evaluate_and_check in file "plugins/eva/src/engine/transfer_stmt.ml", line 138, characters 14-59
-  Called from Eva__Transfer_stmt.Make.assign_by_eval in file "plugins/eva/src/engine/transfer_stmt.ml", line 158, characters 4-54
-  Called from Eva__Transfer_stmt.Make.assign_lv_or_ret in file "plugins/eva/src/engine/transfer_stmt.ml", line 231, characters 10-55
-  Called from Eva__Initialization.Make.apply_eva_single_initializer in file "plugins/eva/src/engine/initialization.ml", line 108, characters 10-58
-  Called from Eva__Initialization.Make.initialize_local_variable in file "plugins/eva/src/engine/initialization.ml", line 368, characters 15-76
-  Called from Eva__Iterator.Make_Dataflow.lift'.(fun) in file "plugins/eva/src/engine/iterator.ml", line 209, characters 33-36
-  Called from Eva__Partition.MakeFlow.transfer.(fun) in file "plugins/eva/src/partitioning/partition.ml", line 795, characters 47-52
-  Called from Stdlib__List.concat_map in file "list.ml", line 298, characters 32-37
-  Called from Eva__Iterator.Make_Dataflow.process_edge in file "plugins/eva/src/engine/iterator.ml", line 369, characters 6-70
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Eva__Iterator.Make_Dataflow.process_vertex.process_source in file "plugins/eva/src/engine/iterator.ml", line 435, characters 18-35
-  Called from Stdlib__List.map in file "list.ml", line 85, characters 15-19
-  Called from Eva__Iterator.Make_Dataflow.process_vertex in file "plugins/eva/src/engine/iterator.ml", line 437, characters 18-60
-  Called from Eva__Iterator.Make_Dataflow.iterate_element in file "plugins/eva/src/engine/iterator.ml", line 484, characters 13-31
-  Called from Stdlib__List.iter in file "list.ml", line 114, characters 12-15
-  Called from Eva__Iterator.Make_Dataflow.iterate_list in file "plugins/eva/src/engine/iterator.ml" (inlined), line 481, characters 4-31
-  Called from Eva__Iterator.Make_Dataflow.compute in file "plugins/eva/src/engine/iterator.ml", line 538, characters 6-32
-  Called from Eva__Iterator.Make.compute.compute in file "plugins/eva/src/engine/iterator.ml", line 633, characters 20-39
-  Called from Eva__Signal.protect in file "plugins/eva/src/engine/signal.ml", line 66, characters 6-10
-  Called from Eva__Compute_functions.Make.compute_using_spec_or_body in file "plugins/eva/src/engine/compute_functions.ml", line 119, characters 38-56
-  Called from Eva__Compute_functions.Make.compute_and_cache_call in file "plugins/eva/src/engine/compute_functions.ml", line 49, characters 24-47
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Eva__Compute_functions.Make.compute_main_call.(fun) in file "plugins/eva/src/engine/compute_functions.ml", line 237, characters 25-58
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", lines 263-264, characters 8-46
-  Re-raised at Eva__Analysis.compute_from.(fun) in file "plugins/eva/src/engine/analysis.ml", line 273, characters 13-56
-  Called from Stdlib__Fun.protect in file "fun.ml", line 34, characters 8-15
-  Re-raised at Stdlib__Fun.protect in file "fun.ml", line 39, characters 6-52
-  Called from Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1033, characters 9-13
-  Re-raised at Fclib__State_builder.apply_once.(fun) in file "src/lib/project/state_builder.ml", line 1041, characters 9-18
-  Called from Stdlib__Queue.iter.iter in file "queue.ml", line 130, characters 6-15
-  Called from Frama_c_kernel_base__Boot.play_analysis in file "src/kernel/internals/runtime/boot.ml", line 24, characters 4-17
-  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel_one_shot in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 946, characters 2-9
-  Called from Frama_c_kernel_base__Cmdline.play_in_toplevel in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 979, characters 18-64
-  Called from Frama_c_kernel_base__Cmdline.catch_toplevel_run in file "src/kernel/services/cmdline_parameters/cmdline.ml", line 189, characters 4-8
-```
-
-</details>
+On `34.0~beta` (before commit `9c34e464`), `0x1.8p1` produces `[0.048 .. 0.096]` while `0x1.ep0`
+and `FLT_MAX` abort with exit status 125 (`Failure("int_of_string")`), and `1.5d`, `INFINITY`, and
+`NAN` abort with exit status 125 (`Invalid_argument("Z.of_substring_base: invalid digit")`).
 
 ### Contextual information
 
 - Frama-C installation mode: from source (`master`) and opam (Docker image based on `framac/frama-c:dev`)
-- Frama-C version: 35.0~~dev (Bromine), `master` at `189053d4a2`; also 34.0~beta (Selenium), identical behaviour
+- Frama-C version: 35.0~~dev (Bromine), `master` at `28dbd8c23b`; also 34.0~beta (Selenium)
 - Plug-in used: Eva (`-eva-domains numerors`)
 - OS name: Debian GNU/Linux
 - OS version: 13 (trixie; glibc 2.41, gcc 14.2.0)
@@ -284,26 +147,27 @@ On `crash_d.c` and `crash_inf.c` (exit status 125):
 
 **Cause.**
 
-1. `Rational.of_string` (`src/lib/arithmetic/rational.ml`, lines 33-62 on `189053d4a2`) splits on
-   `'e'` (`split_significant_exponent`) and on `'.'` (`significant_of_string`, dividing by
-   `10^(String.length fractional)`). On hexadecimal floating-point literals without `'e'`, it
-   concatenates the `p` exponent into the fractional part and divides by a power of 10
-   (`0x1.8p1` -> `0x18p1 / 1000 = 0.048`; `DBL_MAX = 0x1.fffffffffffffp+1023` -> `8.096e+304`); on
-   literals containing hex digit `'e'` (`0x1.ep0`, `FLT_MAX`), `int_of_string` fails on the rest of
-   the string. `remove_float_suffix` also omits `'d'`/`'D'`.
+1. `Rational.of_string` (`src/lib/arithmetic/rational.ml`, lines 35-77 on `28dbd8c23b`, rewritten in
+   commit `9c34e464`) matches `Str.regexp {|\([+-]?\)\([0-9]*[.]?[0-9]*\)|}` at offset 0 and passes
+   group 2 directly to `Q.of_string`. On any hexadecimal floating-point literal (`0x1.8p1`,
+   `0x1.ep0`, `FLT_MAX`, `DBL_MAX`), the regex stops before `'x'`, passes `"0"` to `Q.of_string`,
+   and returns `0`. On non-numeric tokens such as `"INFINITY"` or `"NAN"`, the regex matches the
+   empty string `""`, for which Zarith's `Q.of_string ""` also silently returns `0`.
 2. `IEEE754.Make.constant` (`plugins/eva/src/values/non_integer_arithmetic/IEEE754.ml`, lines
-   567-583) ignores the `float` value in `CReal (_, fkind, Some str)` and calls `Scalar.of_string str`
-   unconditionally even when the constant is non-finite (`INFINITY`, `NAN`, `HUGE_VAL`), and also
-   does not guard `CReal (f, fkind, None)` for non-finite folded values.
+   574-591) ignores the `float` value in `CReal (f, fkind, Some str)` and calls `Scalar.of_string`
+   unconditionally even when `f` is non-finite (`INFINITY`, `NAN`, `HUGE_VAL`), and does not guard
+   folded non-finite `CReal (f, fkind, None)` values either.
 
 **Fix.**
 
 - In `src/lib/arithmetic/rational.ml`, strip C floating-point suffixes (`f`/`d`/`l`/`f32`/`f64`,
-  without stripping trailing hex digits from integer literals) and delegate parsing to Zarith's
-  `Q.of_string`, which handles decimal, scientific, hexadecimal-float (`0x...p...`), and rational
-  notations natively.
-- In `plugins/eva/src/values/non_integer_arithmetic/IEEE754.ml`, return `Top` in `Make.constant`
-  whenever `not (Float.is_finite f)`.
+  without stripping hex digits from integer literals), reject empty or digitless strings, delegate
+  parsing to Zarith `Q.of_string` (which handles decimal, scientific, hexadecimal-float
+  `0x...p...`, and rational notations natively), and handle `Z.Overflow` for overflowing decimal
+  and hexadecimal exponents (preserving `plugins/eva/tests/float/dr.i`).
+- In `plugins/eva/src/values/non_integer_arithmetic/IEEE754.ml`, check `not (Float.is_finite f)`
+  in `Make.constant`, call `ignore (format_of_fkind fkind)` so long-double warnings (as in
+  `plugins/eva/tests/float/parse.i`) are preserved, and return `Top`.
 
 Related to #2831 (same literal-parsing family in WP). A merge request with this fix and a regression
 test (`plugins/eva/tests/numerors/float_literals.c`) is ready.

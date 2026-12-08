@@ -1,0 +1,228 @@
+From bb1498dabd666f00433dce8f4fca3aa5765e4579 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 20:21:31 +0000
+Subject: [PATCH] [eva] taint: taint full valid buffer suffix for
+ -eva-taint-auto char/void pointers
+
+TransferSingleTaint.arg_to_zone computed the tainted zone using Bit_utils.sizeof_pointed arg.formal.vtype, which is 8 bits (1 byte) for char * and void * buffer arguments of fgets, gets, fgets_unlocked, fread, fread_unlocked, read, and scanf/fscanf %s conversions. Bytes 1..N-1 of the destination buffer remained untainted.
+
+- Add buffer_zone and is_buffer_ptr in TransferSingleTaint so char * and void * arguments taint from the minimum valid write offset through the upper valid bound of each pointed base, while typed scalar pointers such as int * in scanf("%d", ...) retain sizeof_pointed.
+
+- Add regression test plugins/eva/tests/value/taint_auto_buffer.c.
+---
+ plugins/eva/src/domains/taint_domain.ml       | 45 ++++++++-
+ .../oracle/taint_auto_buffer.0.res.oracle     | 94 +++++++++++++++++++
+ plugins/eva/tests/value/taint_auto_buffer.c   | 39 ++++++++
+ 3 files changed, 175 insertions(+), 3 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/taint_auto_buffer.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/taint_auto_buffer.c
+
+diff --git a/plugins/eva/src/domains/taint_domain.ml b/plugins/eva/src/domains/taint_domain.ml
+index 96a3b3a6..b12cda9e 100644
+--- a/plugins/eva/src/domains/taint_domain.ml
++++ b/plugins/eva/src/domains/taint_domain.ml
+@@ -503,14 +503,53 @@ module TransferSingleTaint = struct
+     let vi = Kernel_function.get_vi kf in
+     List.mem vi.vorig_name auto_taint_arg_functions
+ 
++  let buffer_zone addr_bits =
++    let add_base_suffix base offs acc =
++      let valid_offs =
++        Ival.narrow offs (Base.valid_offset (Base.Write Z.one) base)
++      in
++      if Ival.is_bottom valid_offs then
++        acc
++      else
++        match Base.valid_range (Base.validity base) with
++        | Base.Invalid_range | Base.Valid_range None -> acc
++        | Base.Valid_range (Some (mn_valid, mx_valid)) ->
++          let mn =
++            match Ival.min_int valid_offs with
++            | Some m -> Z.max m mn_valid
++            | None -> mn_valid
++          in
++          if Z.leq mn mx_valid then
++            Memory_zone.add base (Int_Intervals.inject_bounds mn mx_valid) acc
++          else
++            acc
++    in
++    match addr_bits with
++    | Addresses.Bits.Top (Base.SetLattice.Top, _) -> Memory_zone.top
++    | Addresses.Bits.Top (Base.SetLattice.Set bases, _) ->
++      Base.Hptset.fold
++        (fun b acc -> add_base_suffix b Ival.top acc)
++        bases Memory_zone.bottom
++    | Addresses.Bits.Map _ ->
++      Addresses.Bits.fold_topset_ok add_base_suffix addr_bits Memory_zone.bottom
++
++  let is_buffer_ptr typ =
++    match Ast_types.C.unroll_node typ with
++    | TPtr t | TArray (t, _) ->
++      Ast_types.C.is_any_char t || Ast_types.C.is_void t
++    | _ -> false
++
+   let arg_to_zone arg =
+     match Eval.(value_assigned arg.avalue) with
+     | `Bottom -> Memory_zone.bottom (* should not happen *)
+     | `Value value ->
+       let addr_bits = Addresses.Bits.of_bytes value in
+-      let size = Bit_utils.sizeof_pointed arg.formal.vtype in
+-      let loc = Locations.make addr_bits size in
+-      Locations.enumerate_valid_bits Write loc
++      if is_buffer_ptr arg.formal.vtype then
++        buffer_zone addr_bits
++      else
++        let size = Bit_utils.sizeof_pointed arg.formal.vtype in
++        let loc = Locations.make addr_bits size in
++        Locations.enumerate_valid_bits Write loc
+ 
+   let rec get_n_first l n =
+     match l with
+diff --git a/plugins/eva/tests/value/oracle/taint_auto_buffer.0.res.oracle b/plugins/eva/tests/value/oracle/taint_auto_buffer.0.res.oracle
+new file mode 100644
+index 00000000..fb4b2e6c
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/taint_auto_buffer.0.res.oracle
+@@ -0,0 +1,94 @@
++[kernel] Parsing taint_auto_buffer.c (with preprocessing)
++[eva:experimental] Warning: The taint domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function fgets <- main.
++  Called from taint_auto_buffer.c:18.
++[eva] using specification for function fgets
++[eva:alarm] taint_auto_buffer.c:18: Warning: 
++  function fgets: precondition 'valid_stream' got status unknown.
++[eva:progress] taint_auto_buffer.c:18: 
++  function fgets: precondition 'room_s' got status valid.
++[eva:progress] Done for function fgets
++[eva:alarm] taint_auto_buffer.c:22: Warning: check got status unknown.
++[eva:alarm] taint_auto_buffer.c:23: Warning: check got status unknown.
++[eva:alarm] taint_auto_buffer.c:24: Warning: check got status unknown.
++[eva:progress] 
++  computing for function scanf_va_1 <- main.
++  Called from taint_auto_buffer.c:26.
++[eva] using specification for function scanf
++[eva:progress] taint_auto_buffer.c:26: 
++  function scanf_va_1: precondition got status valid.
++[eva:progress] Done for function scanf_va_1
++[eva:alarm] taint_auto_buffer.c:28: Warning: check got status unknown.
++[eva:progress] 
++  computing for function fread <- main.
++  Called from taint_auto_buffer.c:30.
++[eva] using specification for function fread
++[eva:progress] taint_auto_buffer.c:30: 
++  function fread: precondition 'valid_ptr_block' got status valid.
++[eva:progress] taint_auto_buffer.c:30: 
++  function fread: precondition 'valid_stream' got status valid.
++[eva:progress] Done for function fread
++[eva:alarm] taint_auto_buffer.c:32: Warning: check got status unknown.
++[eva:progress] 
++  computing for function fgets <- main.
++  Called from taint_auto_buffer.c:34.
++[eva:progress] taint_auto_buffer.c:34: 
++  function fgets: precondition 'valid_stream' got status valid.
++[eva:progress] taint_auto_buffer.c:34: 
++  function fgets: precondition 'room_s' got status valid.
++[eva:progress] Done for function fgets
++[eva:progress] taint_auto_buffer.c:35: check got status valid.
++[eva:alarm] taint_auto_buffer.c:36: Warning: check got status unknown.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  buf[0..15] ∈ [--..--]
++  sbuf[0..15] ∈ [--..--]
++  fbuf[0..15] ∈ [--..--]
++  p.clean ∈ {0}
++   .buf[0..15] ∈ [--..--]
++  c0 ∈ [--..--]
++  c1 ∈ [--..--]
++  c15 ∈ [--..--]
++  s1 ∈ [--..--]
++  f1 ∈ [--..--]
++  __retres ∈ [-768..762]
++  S___fc_stdin[0..1] ∈ [--..--]
++[from] Computing for function main
++[from] Computing for function fgets <-main
++[from] Done for function fgets
++[from] Computing for function scanf_va_1 <-main
++[from] Done for function scanf_va_1
++[from] Computing for function fread <-main
++[from] Done for function fread
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function fgets:
++  buf[0..15] FROM size; S___fc_stdin[0] (and SELF)
++  p.buf[0..15] FROM size; S___fc_stdin[0] (and SELF)
++  \result FROM s; size; S___fc_stdin[0]
++[from] Function fread:
++  fbuf[0..15] FROM size; nmemb; S___fc_stdin[0]
++  S___fc_stdin[0] FROM size; nmemb; S___fc_stdin[0] (and SELF)
++  \result FROM size; S___fc_stdin[0]
++[from] Function scanf_va_1:
++  sbuf[0..15] FROM S___fc_stdin[0]
++  S___fc_stdin[0].__fc_FILE_data FROM S___fc_stdin[0] (and SELF)
++  \result FROM S___fc_stdin[0]
++[from] Function main:
++  S___fc_stdin[0] FROM S___fc_stdin[0] (and SELF)
++  \result FROM S___fc_stdin[0]
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    buf[0..15]; sbuf[0..15]; fbuf[0..15]; p; c0; c1; c15; s1; f1; __retres;
++    S___fc_stdin[0]
++[inout] Inputs for function main:
++    stdin; S___fc_stdin[0]
+diff --git a/plugins/eva/tests/value/taint_auto_buffer.c b/plugins/eva/tests/value/taint_auto_buffer.c
+new file mode 100644
+index 00000000..c7561b05
+--- /dev/null
++++ b/plugins/eva/tests/value/taint_auto_buffer.c
+@@ -0,0 +1,39 @@
++/* run.config*
++   STDOPT: +"-eva-domains taint -eva-taint-auto"
++*/
++#include <stdio.h>
++
++struct pair {
++  int clean;
++  char buf[16];
++};
++
++int main(void) {
++  char buf[16] = {0};
++  char sbuf[16] = {0};
++  char fbuf[16] = {0};
++  struct pair p = { 0, {0} };
++  char c0, c1, c15, s1, f1;
++
++  fgets(buf, 16, stdin);
++  c0 = buf[0];
++  c1 = buf[1];
++  c15 = buf[15];
++  /*@ check !\tainted(auto:c0); */
++  /*@ check !\tainted(auto:c1); */
++  /*@ check !\tainted(auto:c15); */
++
++  scanf("%15s", sbuf);
++  s1 = sbuf[1];
++  /*@ check !\tainted(auto:s1); */
++
++  fread(fbuf, 1, 16, stdin);
++  f1 = fbuf[1];
++  /*@ check !\tainted(auto:f1); */
++
++  fgets(p.buf, 16, stdin);
++  /*@ check !\tainted(auto:p.clean); */
++  /*@ check !\tainted(auto:p.buf[1]); */
++
++  return (int)c0 + (int)c1 + (int)c15 + (int)s1 + (int)f1 + p.clean + (int)p.buf[1];
++}
+-- 
+2.47.3
+

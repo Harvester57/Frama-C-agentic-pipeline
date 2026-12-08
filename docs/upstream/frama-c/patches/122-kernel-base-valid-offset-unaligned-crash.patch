@@ -1,0 +1,134 @@
+From f00f0da35c2ab6fbd0ec022076d3c648af269f61 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:53:22 +0000
+Subject: [PATCH] [kernel] Ival.inject_interval: bottom when no integer matches
+ the congruence
+
+Ival.inject_interval returned bottom when min > max, but compared
+the bounds before Int_val.inject_interval rounds them to the
+congruence. A non-empty range that contains no integer equal to rem
+modulo modu, such as [1..6] with 0 modulo 8, reached Int_val.make with
+min > max and failed its assertion. Base.valid_offset ~bitfield:false
+builds such an interval for a base whose validity holds no multiple of
+8, for instance Known (1, 6).
+
+- Round the bounds before comparing them.
+- Add regression test tests/misc/ival_inject_interval_empty_congruence.i.
+---
+ src/kernel/services/abstract_interp/ival.ml   |  4 ++
+ .../ival_inject_interval_empty_congruence.i   |  5 ++
+ .../ival_inject_interval_empty_congruence.ml  | 56 +++++++++++++++++++
+ ...ect_interval_empty_congruence.0.res.oracle | 11 ++++
+ 4 files changed, 76 insertions(+)
+ create mode 100644 tests/misc/ival_inject_interval_empty_congruence.i
+ create mode 100644 tests/misc/ival_inject_interval_empty_congruence.ml
+ create mode 100644 tests/misc/oracle/ival_inject_interval_empty_congruence.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/ival.ml b/src/kernel/services/abstract_interp/ival.ml
+index d3ee5d1f..d6ec8554 100644
+--- a/src/kernel/services/abstract_interp/ival.ml
++++ b/src/kernel/services/abstract_interp/ival.ml
+@@ -219,6 +219,10 @@ let inject_top min max rem modu =
+   | _, _ -> inject_int (Int_val.make ~min ~max ~rem ~modu)
+ 
+ let inject_interval ~min ~max ~rem ~modu =
++  (* The bounds are rounded to the congruence before they are compared: a
++     non-empty range may contain no integer equal to [rem] modulo [modu]. *)
++  let min = Option.map (fun min -> Z.round_up_to_r ~min ~r:rem ~modu) min in
++  let max = Option.map (fun max -> Z.round_down_to_r ~max ~r:rem ~modu) max in
+   match min, max with
+   | Some mn, Some mx when Z.gt mn mx -> bottom
+   | _, _ -> inject_int (Int_val.inject_interval ~min ~max ~rem ~modu)
+diff --git a/tests/misc/ival_inject_interval_empty_congruence.i b/tests/misc/ival_inject_interval_empty_congruence.i
+new file mode 100644
+index 00000000..79000875
+--- /dev/null
++++ b/tests/misc/ival_inject_interval_empty_congruence.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Ival.inject_interval on a range that contains no integer of the congruence must be bottom, also through Base.valid_offset.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/ival_inject_interval_empty_congruence.ml b/tests/misc/ival_inject_interval_empty_congruence.ml
+new file mode 100644
+index 00000000..8321a61e
+--- /dev/null
++++ b/tests/misc/ival_inject_interval_empty_congruence.ml
+@@ -0,0 +1,56 @@
++let z = Z.of_int
++
++let memory_var name validity =
++  let vi = Cil.makeGlobalVar ~source:false name Cil_const.charType in
++  Base.register_memory_var vi validity
++
++let check label compute expected =
++  let res =
++    try Format.asprintf "%a" Ival.pretty (compute ())
++    with e -> "exception " ^ Printexc.to_string e
++  in
++  Format.printf "%s: %s expected=%s (ok: %b)@."
++    label res expected (res = expected)
++
++let interval min max () =
++  Ival.inject_interval
++    ~min:(Some (z min)) ~max:(Some (z max)) ~rem:Z.zero ~modu:(z 8)
++
++let valid_offset base () =
++  Base.valid_offset ~bitfield:false (Base.Read Z.one) base
++
++let run () =
++  let bottom = Format.asprintf "%a" Ival.pretty Ival.bottom in
++  (* No multiple of 8 between the bounds: the set of integers is empty. *)
++  check "inject_interval_1_6_mod_8" (interval 1 6) bottom;
++  check "inject_interval_9_14_mod_8" (interval 9 14) bottom;
++  (* Same computation through the validity of a base: no byte-aligned
++     offset is valid. *)
++  let known_1_6 = memory_var "valid_offset_k_1_6" (Base.Known (Z.one, z 6)) in
++  let known_9_14 = memory_var "valid_offset_k_9_14" (Base.Known (z 9, z 14)) in
++  check "valid_offset_known_1_6" (valid_offset known_1_6) bottom;
++  check "valid_offset_known_9_14" (valid_offset known_9_14) bottom;
++  let loc =
++    Locations.make
++      (Addresses.Bits.inject known_1_6
++         (Ival.inject_range (Some Z.zero) (Some (z 8))))
++      (`Value Z.one)
++  in
++  let res =
++    try
++      let valid = Locations.valid_part Locations.Read ~bitfield:false loc in
++      if Locations.is_bottom valid then "bottom" else "not bottom"
++    with e -> "exception " ^ Printexc.to_string e
++  in
++  Format.printf "valid_part_known_1_6: %s expected=bottom (ok: %b)@."
++    res (res = "bottom");
++  (* Unchanged cases. *)
++  check "inject_interval_6_1_mod_8" (interval 6 1) bottom;
++  check "inject_interval_1_22_mod_8" (interval 1 22) "{8; 16}";
++  check "inject_interval_8_8_mod_8" (interval 8 8) "{8}";
++  let known_1_22 = memory_var "valid_offset_k_1_22" (Base.Known (Z.one, z 22)) in
++  check "valid_offset_known_1_22" (valid_offset known_1_22) "{8; 16}";
++  let known_0_31 = memory_var "valid_offset_k_0_31" (Base.Known (Z.zero, z 31)) in
++  check "valid_offset_known_0_31" (valid_offset known_0_31) "{0; 8; 16; 24}"
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/ival_inject_interval_empty_congruence.0.res.oracle b/tests/misc/oracle/ival_inject_interval_empty_congruence.0.res.oracle
+new file mode 100644
+index 00000000..9157695c
+--- /dev/null
++++ b/tests/misc/oracle/ival_inject_interval_empty_congruence.0.res.oracle
+@@ -0,0 +1,11 @@
++[kernel] Parsing ival_inject_interval_empty_congruence.i (no preprocessing)
++inject_interval_1_6_mod_8: BottomMod expected=BottomMod (ok: true)
++inject_interval_9_14_mod_8: BottomMod expected=BottomMod (ok: true)
++valid_offset_known_1_6: BottomMod expected=BottomMod (ok: true)
++valid_offset_known_9_14: BottomMod expected=BottomMod (ok: true)
++valid_part_known_1_6: bottom expected=bottom (ok: true)
++inject_interval_6_1_mod_8: BottomMod expected=BottomMod (ok: true)
++inject_interval_1_22_mod_8: {8; 16} expected={8; 16} (ok: true)
++inject_interval_8_8_mod_8: {8} expected={8} (ok: true)
++valid_offset_known_1_22: {8; 16} expected={8; 16} (ok: true)
++valid_offset_known_0_31: {0; 8; 16; 24} expected={0; 8; 16; 24} (ok: true)
+-- 
+2.47.3
+

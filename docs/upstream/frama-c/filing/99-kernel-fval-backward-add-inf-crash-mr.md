@@ -1,7 +1,7 @@
 # [kernel] avoid NaN bounds in Float_interval.backward_add_one
 
 - Source branch: `fix/kernel-fval-backward-add-inf-crash` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/99-kernel-fval-backward-add-inf-crash.patch`](../patches/99-kernel-fval-backward-add-inf-crash.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/99-kernel-fval-backward-add-inf-crash.patch`](../patches/99-kernel-fval-backward-add-inf-crash.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -28,6 +28,32 @@ with a positive default NaN, the symmetric `+DBL_MAX`/`+FLT_MAX` with `{+inf}` c
 crash with `-inf .. nan`. The crash is reachable directly from Eva under `-warn-special-float none`
 or `-warn-special-float nan`.
 
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <float.h>
+#include <math.h>
+
+volatile int nondet;
+volatile double any_double;
+
+void main(void) {
+  double x = any_double;
+  double y = nondet ? -INFINITY : 0.0;
+  if ((y == -INFINITY) + ((x + y) == -DBL_MAX) == 2) {
+  }
+}
+```
+
+```sh
+frama-c -eva -warn-special-float none repro.c
+```
+
+- **Before (also with `-warn-special-float nan`):** crashes with exit status 4 (`Kernel.fatal: Invalid bounds for float interval: -nan .. inf` in `Float_interval.Make.FRange.inject`, called from `backward_add_one`).
+- **Expected / after:** finishes cleanly with exit status 0 and the branch dead.
+
 ## Change
 
 - In `src/kernel/services/abstract_interp/float_interval.ml`, narrow `other` inside
@@ -43,7 +69,9 @@ or `-warn-special-float nan`.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), upstream `master` at `382121def1`:
+All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), verified on upstream `master` at `28dbd8c23b` (originally drafted on `382121def1`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/misc` passes cleanly with zero diffs on existing oracles. Stacks cleanly via `git am --3way` with the sibling `float_interval.ml` fix (`fix/kernel-fval-backward-cast-inf`).
 
 - **Standalone OCaml reproducer (10 cases across Single/Double, add/sub, singleton infinity with and without NaN):**
   - Before (`master` `382121def1` and 34.0~beta): all 10 cases abort with `Invalid bounds for float interval: -nan .. inf` (exit 1).

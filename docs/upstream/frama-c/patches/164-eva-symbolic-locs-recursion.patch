@@ -1,0 +1,246 @@
+From d541f94110e7ffe763dc630bbacc254757bfcd7d Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 21:10:03 +0000
+Subject: [PATCH] [eva] symbolic-locs: clear recursion base dependencies on
+ call start and return
+
+At a recursive call, Memory.remove_variables only consulted syntactic_deps,
+leaving bindings such as *p -> {5} (whose zone includes caller locals x/y)
+alive in start_call when modified through an alias in the callee. On return,
+D.finalize_call ignored recursion entirely, keeping bindings over the
+reverted shadow copy bases (\copy<x>[1]) alive to contradict subsequent
+writes in the caller.
+
+- Update Memory.remove_variables to remove bindings referencing a variable
+  in either deps or syntactic_deps.
+- In D.start_call and D.finalize_call, remove bindings referencing any
+  recursion base (substituted locals/formals, shadow copies, and withdrawn
+  variables).
+- Add regression test plugins/eva/tests/value/symbolic_locs_recursion.c.
+---
+ plugins/eva/src/domains/symbolic_locs.ml      |  31 ++++--
+ .../symbolic_locs_recursion.0.res.oracle      | 103 ++++++++++++++++++
+ .../eva/tests/value/symbolic_locs_recursion.c |  48 ++++++++
+ 3 files changed, 175 insertions(+), 7 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/symbolic_locs_recursion.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/symbolic_locs_recursion.c
+
+diff --git a/plugins/eva/src/domains/symbolic_locs.ml b/plugins/eva/src/domains/symbolic_locs.ml
+index 16cdb24a..8d593d60 100644
+--- a/plugins/eva/src/domains/symbolic_locs.ml
++++ b/plugins/eva/src/domains/symbolic_locs.ml
+@@ -343,7 +343,11 @@ module Memory = struct
+   let remove_variables l state =
+     let aux_vi state vi =
+       let b = Base.of_varinfo vi in
+-      let keys = B2K.find_default b state.syntactic_deps in
++      let keys =
++        K.HCESet.union
++          (B2K.find_default b state.deps)
++          (B2K.find_default b state.syntactic_deps)
++      in
+       remove_keys keys state
+     in
+     List.fold_left aux_vi state l
+@@ -535,16 +539,29 @@ module D : Abstract_domain.Leaf
+ 
+   let assume ~pos:_ _exp _pos valuation state = update valuation state
+ 
+-  let start_recursive_call recursion state =
+-    let vars = List.map fst recursion.substitution @ recursion.withdrawal in
++  let remove_recursion_vars recursion state =
++    let vars =
++      List.map fst recursion.substitution
++      @ List.map snd recursion.substitution
++      @ recursion.withdrawal
++    in
+     Memory.remove_variables vars state
+ 
+   let start_call ~pos:_ _call recursion valuation state =
+     update valuation state >>-: fun state ->
+-    let start_recursive_call r = start_recursive_call r state in
+-    Option.fold ~some:start_recursive_call ~none:state recursion
+-
+-  let finalize_call ~pos:_ _call _recursion ~pre:_ ~post = `Value post
++    Option.fold
++      ~some:(fun r -> remove_recursion_vars r state)
++      ~none:state
++      recursion
++
++  let finalize_call ~pos:_ _call recursion ~pre:_ ~post =
++    let post =
++      Option.fold
++        ~some:(fun r -> remove_recursion_vars r post)
++        ~none:post
++        recursion
++    in
++    `Value post
+ 
+   let top_query = `Value (V.top, None), Alarmset.all
+ 
+diff --git a/plugins/eva/tests/value/oracle/symbolic_locs_recursion.0.res.oracle b/plugins/eva/tests/value/oracle/symbolic_locs_recursion.0.res.oracle
+new file mode 100644
+index 00000000..17116580
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/symbolic_locs_recursion.0.res.oracle
+@@ -0,0 +1,103 @@
++[kernel] Parsing symbolic_locs_recursion.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nd ∈ [--..--]
++  p ∈ {0}
++  g ∈ {0}
++  res ∈ {0}
++[eva:progress] 
++  computing for function rec_start <- main.
++  Called from symbolic_locs_recursion.c:41.
++[eva:recursion] symbolic_locs_recursion.c:21: 
++  detected recursive call of function rec_start.
++[eva:progress] 
++  computing for function rec_start <- rec_start <- main.
++  Called from symbolic_locs_recursion.c:21.
++[eva:progress] Recording results for rec_start
++[eva:progress] Done for function rec_start
++[eva:progress] Recording results for rec_start
++[eva:progress] Done for function rec_start
++[eva:locals-escaping] symbolic_locs_recursion.c:41: Warning: 
++  locals {x, y} escaping the scope of rec_start through p
++[eva:alarm] symbolic_locs_recursion.c:42: Warning: check got status unknown.
++[eva:progress] 
++  computing for function rec_finalize <- main.
++  Called from symbolic_locs_recursion.c:44.
++[eva:recursion] symbolic_locs_recursion.c:34: 
++  detected recursive call of function rec_finalize.
++[eva:progress] 
++  computing for function rec_finalize <- rec_finalize <- main.
++  Called from symbolic_locs_recursion.c:34.
++[eva:progress] Recording results for rec_finalize
++[eva:progress] Done for function rec_finalize
++[eva:progress] Recording results for rec_finalize
++[eva:progress] Done for function rec_finalize
++[eva:locals-escaping] symbolic_locs_recursion.c:44: Warning: 
++  locals {x, y} escaping the scope of rec_finalize through p
++[eva:locals-escaping] symbolic_locs_recursion.c:44: Warning: 
++  locals {x, y} escaping the scope of rec_finalize through g
++[eva:progress] symbolic_locs_recursion.c:45: check got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function rec_finalize:
++  p ∈ {{ &x ; &y ; &\copy<x>[1] ; &\copy<y>[1] }}
++  g ∈ {{ &x ; &y ; &\copy<x>[1] ; &\copy<y>[1] }}
++  res ∈ {1; 5; 7; 9}
++  x ∈ {1; 9}
++  y ∈ {1; 9}
++[eva:final-states] Values at end of function rec_start:
++  p ∈ {{ &x ; &y ; &\copy<x>[1] ; &\copy<y>[1] }}
++  res ∈ {1; 5; 7}
++  x ∈ {1; 5; 7} or UNINITIALIZED
++  y ∈ {1; 5; 7} or UNINITIALIZED
++[eva:final-states] Values at end of function main:
++  p ∈ ESCAPINGADDR
++  g ∈ ESCAPINGADDR
++  res ∈ {9}
++  ok1 ∈ {0; 1}
++  ok2 ∈ {1}
++  __retres ∈ {0; 1}
++[from] Computing for function rec_finalize
++[from] Computing for function rec_finalize <-rec_finalize
++[from] Done for function rec_finalize
++[from] Done for function rec_finalize
++[from] Computing for function rec_start
++[from] Computing for function rec_start <-rec_start
++[from] Done for function rec_start
++[from] Done for function rec_start
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function rec_finalize:
++  p FROM nd; n (and SELF)
++  g FROM p; n (and SELF)
++  res FROM g; n (and SELF)
++  x FROM n
++  y FROM n
++[from] Function rec_start:
++  p FROM nd; n (and SELF)
++  res FROM p; n (and SELF)
++  x FROM nd; n
++  y FROM nd; n
++[from] Function main:
++  p FROM nd (and SELF)
++  g FROM nd; p (and SELF)
++  res FROM p; g (and SELF)
++  \result FROM p; g; res
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function rec_finalize:
++    p; g; res; x; y
++[inout] Inputs for function rec_finalize:
++    nd; p; g; n; x; y
++[inout] Out (internal) for function rec_start:
++    p; res; x; y; q
++[inout] Inputs for function rec_start:
++    nd; p; n; q
++[inout] Out (internal) for function main:
++    p; g; res; ok1; ok2; __retres
++[inout] Inputs for function main:
++    nd; p; g; res
+diff --git a/plugins/eva/tests/value/symbolic_locs_recursion.c b/plugins/eva/tests/value/symbolic_locs_recursion.c
+new file mode 100644
+index 00000000..d578b6b1
+--- /dev/null
++++ b/plugins/eva/tests/value/symbolic_locs_recursion.c
+@@ -0,0 +1,48 @@
++/* run.config*
++   STDOPT: +"-eva-domains symbolic-locations -eva-unroll-recursive-calls 2"
++*/
++volatile int nd;
++int *p;
++int *g;
++int res;
++
++void rec_start(int n) {
++  int x, y;
++  if (n == 0) {
++    int *q = p;
++    *q = 7;
++    res = *p;
++    return;
++  }
++  x = 1;
++  y = 1;
++  p = nd ? &x : &y;
++  *p = 5;
++  rec_start(n - 1);
++}
++
++void rec_finalize(int n) {
++  int x, y;
++  x = 1;
++  y = 1;
++  if (n == 0) {
++    g = p;
++    *g = 7;
++    return;
++  }
++  p = nd ? &x : &y;
++  rec_finalize(n - 1);
++  x = 9;
++  y = 9;
++  res = *g;
++}
++
++int main(void) {
++  rec_start(1);
++  /*@ check res == 7; */
++  int ok1 = (res == 7);
++  rec_finalize(1);
++  /*@ check res == 9; */
++  int ok2 = (res == 9);
++  return (ok1 + ok2) != 2;
++}
+-- 
+2.47.3
+

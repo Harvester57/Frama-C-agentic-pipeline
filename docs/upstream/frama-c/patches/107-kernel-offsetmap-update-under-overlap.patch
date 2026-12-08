@@ -1,0 +1,133 @@
+From 44da3d4d8f7f8bb9e8b8411c0911b91ddf160b9a Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 07:11:51 +0000
+Subject: [PATCH] [kernel] avoid over-approximating Overlap offsets in
+ Offsetmap.update_under
+
+Offsetmap.update_aux_tr_offsets_approximates returned false for
+Tr_offset.Overlap, causing Offsetmap.update_under to call
+update_aux_tr_offsets, which topifies the value via V.topify_with_origin
+and writes across the full contiguous span [mn..mx]. This violates the
+contract of Offsetmap_sig.S.update_under (no over-approximation of the
+written offsets or value; leave the map unchanged on imprecision).
+
+- Return true for Tr_offset.Overlap in update_aux_tr_offsets_approximates.
+- Add regression test tests/misc/offsetmap_update_under_overlap.i.
+---
+ .../services/abstract_interp/offsetmap.ml     |  4 +-
+ tests/misc/offsetmap_update_under_overlap.i   |  5 ++
+ tests/misc/offsetmap_update_under_overlap.ml  | 58 +++++++++++++++++++
+ ...ffsetmap_update_under_overlap.0.res.oracle |  7 +++
+ 4 files changed, 72 insertions(+), 2 deletions(-)
+ create mode 100644 tests/misc/offsetmap_update_under_overlap.i
+ create mode 100644 tests/misc/offsetmap_update_under_overlap.ml
+ create mode 100644 tests/misc/oracle/offsetmap_update_under_overlap.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/offsetmap.ml b/src/kernel/services/abstract_interp/offsetmap.ml
+index 6cb9a916..e4c11c6e 100644
+--- a/src/kernel/services/abstract_interp/offsetmap.ml
++++ b/src/kernel/services/abstract_interp/offsetmap.ml
+@@ -1789,10 +1789,10 @@ module Make
+   exception Update_Result_is_bottom
+ 
+   (* Returns [true] iff [update_aux_tr_offsets] will approximate the set
+-     of offsets written *)
++     of offsets written or the value written *)
+   let update_aux_tr_offsets_approximates offsets size =
+     match offsets with
+-    | Tr_offset.Overlap _ -> false
++    | Tr_offset.Overlap _ -> true
+     | Tr_offset.Interval(mn, mx, period) ->
+       let number = Z.succ ((mx -~ mn) /~ period) in
+       let plevel = !plevel in
+diff --git a/tests/misc/offsetmap_update_under_overlap.i b/tests/misc/offsetmap_update_under_overlap.i
+new file mode 100644
+index 00000000..02295bcd
+--- /dev/null
++++ b/tests/misc/offsetmap_update_under_overlap.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Offsetmap.update_under on Tr_offset.Overlap offsets
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/offsetmap_update_under_overlap.ml b/tests/misc/offsetmap_update_under_overlap.ml
+new file mode 100644
+index 00000000..e63ca5b0
+--- /dev/null
++++ b/tests/misc/offsetmap_update_under_overlap.ml
+@@ -0,0 +1,58 @@
++open Cvalue
++
++let v0 = V_Or_Uninitialized.initialized V.singleton_zero
++let v1 = V_Or_Uninitialized.initialized (V.inject_int Z.one)
++let v42 = V_Or_Uninitialized.initialized (V.inject_int (Z.of_int 42))
++
++let check_unchanged label ~validity ~exact ~offsets ~size ~v ~dst_size =
++  let dst = V_Offsetmap.create_isotropic ~size:(Z.of_int dst_size) v0 in
++  match
++    V_Offsetmap.update_under ~validity ~exact ~offsets ~size:(Z.of_int size) v dst
++  with
++  | `Bottom -> Format.printf "%s: UNEXPECTED Bottom@." label
++  | `Value res ->
++    let unchanged = V_Offsetmap.equal res dst in
++    Format.printf "%s: unchanged=%b@." label unchanged
++
++let run () =
++  let offs_0_64_mod4 =
++    Ival.scale (Z.of_int 4) (Ival.inject_range (Some Z.zero) (Some (Z.of_int 16)))
++  in
++  let offs_0_128_mod8 =
++    Ival.scale (Z.of_int 8) (Ival.inject_range (Some Z.zero) (Some (Z.of_int 16)))
++  in
++  let offs_over_plevel =
++    Ival.scale (Z.of_int 16) (Ival.inject_range (Some Z.zero) (Some (Z.of_int 250)))
++  in
++  check_unchanged "overlap_weak_8"
++    ~validity:(Base.Known (Z.zero, Z.of_int 71))
++    ~exact:false ~offsets:offs_0_64_mod4 ~size:8 ~v:v1 ~dst_size:72;
++  check_unchanged "overlap_exact_8"
++    ~validity:(Base.Known (Z.zero, Z.of_int 71))
++    ~exact:true ~offsets:offs_0_64_mod4 ~size:8 ~v:v1 ~dst_size:72;
++  check_unchanged "overlap_weak_32"
++    ~validity:(Base.Known (Z.zero, Z.of_int 159))
++    ~exact:false ~offsets:offs_0_128_mod8 ~size:32 ~v:v42 ~dst_size:160;
++  check_unchanged "interval_over_plevel"
++    ~validity:(Base.Known (Z.zero, Z.of_int 4095))
++    ~exact:false ~offsets:offs_over_plevel ~size:8 ~v:v1 ~dst_size:4096;
++  let dst32 = V_Offsetmap.create_isotropic ~size:(Z.of_int 32) v0 in
++  let validity32 = Base.Known (Z.zero, Z.of_int 31) in
++  (match
++     V_Offsetmap.update_under ~validity:validity32 ~exact:true
++       ~offsets:Ival.zero ~size:(Z.of_int 8) v42 dst32
++   with
++   | `Bottom -> Format.printf "exact_singleton: UNEXPECTED Bottom@."
++   | `Value res ->
++     match V_Offsetmap.find ~validity:validity32 ~offsets:Ival.zero ~size:(Z.of_int 8) res with
++     | `Bottom -> Format.printf "exact_singleton: UNEXPECTED find Bottom@."
++     | `Value rv ->
++       Format.printf "exact_singleton: %a@." V_Or_Uninitialized.pretty rv);
++  (match
++     V_Offsetmap.update_under ~validity:Base.Invalid ~exact:true
++       ~offsets:Ival.zero ~size:(Z.of_int 8) v42 dst32
++   with
++   | `Bottom -> Format.printf "invalid_validity: Bottom@."
++   | `Value _ -> Format.printf "invalid_validity: UNEXPECTED Value@.")
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/offsetmap_update_under_overlap.0.res.oracle b/tests/misc/oracle/offsetmap_update_under_overlap.0.res.oracle
+new file mode 100644
+index 00000000..162b4444
+--- /dev/null
++++ b/tests/misc/oracle/offsetmap_update_under_overlap.0.res.oracle
+@@ -0,0 +1,7 @@
++[kernel] Parsing offsetmap_update_under_overlap.i (no preprocessing)
++overlap_weak_8: unchanged=true
++overlap_exact_8: unchanged=true
++overlap_weak_32: unchanged=true
++interval_over_plevel: unchanged=true
++exact_singleton: {42}
++invalid_validity: Bottom
+-- 
+2.47.3
+

@@ -1,0 +1,131 @@
+From 898e84478c7684ece983991af65096189693f9eb Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 11:39:28 +0000
+Subject: [PATCH] [eva] equality: keep modified_zone across Deleted kills in
+ kill
+
+In Equality_domain.Make.kill, Hcexprs.Deleted subtracted the unscoped
+variables' zone from modified_zone. On a recursive call where the callee
+modifies a caller's local variable through a pointer, leaving the callee
+scope unscoped the same varinfo and erased the write from modified_zone.
+finalize_call then failed to invalidate stale equalities in pre under
+-eva-equality-through-calls formals or none, deriving bottom without
+alarms.
+
+- Keep modified_zone unchanged on Hcexprs.Deleted in kill.
+- Add regression test plugins/eva/tests/value/equality_recursive_unscope.c.
+---
+ .../src/domains/equality/equality_domain.ml   |  2 +-
+ .../tests/value/equality_recursive_unscope.c  | 23 ++++++++
+ .../equality_recursive_unscope.0.res.oracle   | 56 +++++++++++++++++++
+ 3 files changed, 80 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/eva/tests/value/equality_recursive_unscope.c
+ create mode 100644 plugins/eva/tests/value/oracle/equality_recursive_unscope.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/equality/equality_domain.ml b/plugins/eva/src/domains/equality/equality_domain.ml
+index 4060026a..db03cfcc 100644
+--- a/plugins/eva/src/domains/equality/equality_domain.ml
++++ b/plugins/eva/src/domains/equality/equality_domain.ml
+@@ -261,7 +261,7 @@ struct
+       let modified_zone =
+         match kt with
+         | Hcexprs.Modified -> Memory_zone.join modified_zone zone
+-        | Hcexprs.Deleted -> Memory_zone.diff modified_zone zone
++        | Hcexprs.Deleted -> modified_zone
+       in
+       match Deps.intersect_zone deps zone with
+       | [] -> equalities, deps, modified_zone
+diff --git a/plugins/eva/tests/value/equality_recursive_unscope.c b/plugins/eva/tests/value/equality_recursive_unscope.c
+new file mode 100644
+index 00000000..e94beacd
+--- /dev/null
++++ b/plugins/eva/tests/value/equality_recursive_unscope.c
+@@ -0,0 +1,23 @@
++/* run.config*
++   STDOPT: +"-eva-domains equality -eva-unroll-recursive-calls 2"
++*/
++volatile int v;
++int out_diff;
++
++void f(int n, int *p) {
++  int x = v ? 1 : 2;
++  int y = x;
++  if (n > 0) {
++    f(n - 1, &x);
++    out_diff = x - y;
++    /*@ check out_diff != 0; */
++  } else {
++    *p = 99;
++  }
++}
++
++int main(void) {
++  int dummy = 0;
++  f(1, &dummy);
++  return out_diff == 0;
++}
+diff --git a/plugins/eva/tests/value/oracle/equality_recursive_unscope.0.res.oracle b/plugins/eva/tests/value/oracle/equality_recursive_unscope.0.res.oracle
+new file mode 100644
+index 00000000..7233e11c
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/equality_recursive_unscope.0.res.oracle
+@@ -0,0 +1,56 @@
++[kernel] Parsing equality_recursive_unscope.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  out_diff ∈ {0}
++[eva:progress] 
++  computing for function f <- main.
++  Called from equality_recursive_unscope.c:21.
++[eva:recursion] equality_recursive_unscope.c:11: 
++  detected recursive call of function f.
++[eva:progress] 
++  computing for function f <- f <- main.
++  Called from equality_recursive_unscope.c:11.
++[eva:progress] Recording results for f
++[eva:progress] Done for function f
++[eva:progress] equality_recursive_unscope.c:13: check got status valid.
++[eva:progress] Recording results for f
++[eva:progress] Done for function f
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f:
++  out_diff ∈ {0; 97; 98}
++  x ∈ {1; 2; 99}
++  y ∈ {1; 2}
++[eva:final-states] Values at end of function main:
++  out_diff ∈ {97; 98}
++  dummy ∈ {0}
++  __retres ∈ {0}
++[from] Computing for function f
++[from] Computing for function f <-f
++[from] Done for function f
++[from] Done for function f
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function f:
++  out_diff FROM v; n (and SELF)
++  x FROM v
++  tmp FROM v
++  y FROM v
++[from] Function main:
++  out_diff FROM v (and SELF)
++  \result FROM v; out_diff
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function f:
++    out_diff; x; tmp; y
++[inout] Inputs for function f:
++    v; n; p; x; tmp; y
++[inout] Out (internal) for function main:
++    out_diff; dummy; __retres
++[inout] Inputs for function main:
++    v; out_diff
+-- 
+2.47.3
+

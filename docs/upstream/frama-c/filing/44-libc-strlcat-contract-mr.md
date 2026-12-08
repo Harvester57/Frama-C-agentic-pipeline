@@ -1,7 +1,7 @@
 # [libc] strlcat: result from the pre-state, no write past n bytes
 
 - Source branch: `fix/libc-strlcat-contract` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `b80fcac74f`. Patch: [`../patches/44-libc-strlcat-contract.patch`](../patches/44-libc-strlcat-contract.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/44-libc-strlcat-contract.patch`](../patches/44-libc-strlcat-contract.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -35,6 +35,46 @@ And one is too weak:
   to its NUL to compute the result. `strlcat(buf + 16, buf, 8)` on
   `char buf[32] = "0123456789abcdefghij";` writes over the NUL of `src` with every precondition
   valid.
+
+## Reproducer
+
+`cat.c` and `append.c` (reproduce identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <string.h>
+
+struct s { char d[4]; char next; };
+
+int main(void) {
+  char f[8] = "abcdef";
+  size_t rf = strlcat(f, "x", 3); /* no NUL within 3 bytes: returns 3 + 1 */
+  //@ check no_nul_within_n: rf == 4;
+
+  struct s v = {"a", 'Z'};
+  strlcat(v.d, "b", sizeof v.d);
+  //@ check next_kept: v.next == 'Z';
+  return 0;
+}
+```
+
+```c
+#include <string.h>
+
+/*@ requires valid_string(d) && \valid(d + (0 .. 15)) && valid_read_string(s);
+    requires strlen(d) + strlen(s) < 16;
+    requires \separated(d + (0 .. 16), s + (0 .. strlen(s)));
+    assigns d[0 .. 16];
+    ensures \result == strlen(d) + strlen(s); */
+size_t append(char *d, const char *s) { return strlcat(d, s, 16); }
+```
+
+```sh
+frama-c -eva cat.c
+frama-c -wp append.c
+```
+
+- **Before:** Eva gives `rf == {7}` (`no_nul_within_n` invalid without alarm) and `next_kept` unknown; WP proves the false postcondition in `append.c` (10 / 10 goals).
+- **Expected / after:** Eva validates both checks; WP rejects the false postcondition and proves `\result == \old(strlen(d) + strlen(s))`.
 
 ## Change
 
@@ -84,7 +124,9 @@ overlap with !45 or !56.
 
 ## Testing
 
-On a build of `b80fcac74f` with the patch (Debian 13, OCaml 5.5 switch, gcc 14.2, glibc 2.41):
+Verified on `master` `28dbd8c23b` (originally drafted on `b80fcac74f`; Debian 13, OCaml 5.5 switch, gcc 14.2, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/libc` passes cleanly with zero unintended oracle diffs.
 
 - **Reproducer from the issue:**
   - `cat.c`: before, `no_nul_within_n` is invalid, `appended` and `next_kept` are unknown. After,

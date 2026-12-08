@@ -1,7 +1,7 @@
 # [kernel] preserve infinities in Float_interval.backward_cast
 
 - Source branch: `fix/kernel-fval-backward-cast-inf` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/91-kernel-fval-backward-cast-inf.patch`](../patches/91-kernel-fval-backward-cast-inf.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/91-kernel-fval-backward-cast-inf.patch`](../patches/91-kernel-fval-backward-cast-inf.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -30,6 +30,43 @@ the minimum finite value in `src` (and symmetrically for `+inf`), `-inf` was dro
 lower bound and `+inf` from the upper bound. Under `-warn-special-float none` or
 `-warn-special-float nan`, Eva could falsely prove assertions such as `d != -INFINITY` or
 `d != INFINITY` and drop reachable NULL-pointer dereferences as dead code.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <math.h>
+
+volatile int v;
+
+int main(void) {
+  double d1 = v ? -INFINITY : 0.0;
+  if ((float)d1 <= -1.0f) {
+    /*@ check d1 != -INFINITY; */
+    if (d1 == -INFINITY) {
+      int *p = 0;
+      *p = 1;
+    }
+  }
+  double d2 = v ? INFINITY : 0.0;
+  if ((float)d2 >= 1.0f) {
+    /*@ check d2 != INFINITY; */
+    if (d2 == INFINITY) {
+      int *q = 0;
+      *q = 1;
+    }
+  }
+  return 0;
+}
+```
+
+```sh
+frama-c -eva -warn-special-float none repro.c
+```
+
+- **Before (also with `-warn-special-float nan`):** 0 alarms, both false checks proved valid, 20 of 24 statements reached (both NULL dereferences dropped as dead code).
+- **Expected / after:** 2 sure invalid memory access alarms (`\valid(p)` and `\valid(q)`), 0 valid and 2 unknown checks, 24 of 24 statements reached.
 
 ## Change
 
@@ -59,7 +96,9 @@ lower bound and `+inf` from the upper bound. Under `-warn-special-float none` or
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), upstream `master` at `382121def1`:
+All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), verified on upstream `master` at `28dbd8c23b` (originally drafted on `382121def1`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p plugins/eva/tests/float` passes cleanly with zero diffs on existing oracles. Stacks cleanly via `git am --3way` with the sibling `float_interval.ml` fix (`fix/kernel-fval-backward-add-inf-crash`).
 
 - **Standalone reproducer (`91-kernel-fval-backward-cast-inf.c` with `-eva -warn-special-float none`):**
   - Before (`master` `382121def1` and `34.0~beta`): 0 alarms, 2 false checks valid, 20 of 24

@@ -1,0 +1,236 @@
+From 4c80822e7881e5261fbdcb7ff3690877bd90c8d7 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 18:01:27 +0000
+Subject: [PATCH] [eva] octagon: revert recursive copy bases in finalize_call
+
+In Octagons.Domain.finalize_call, _recursion was ignored, so
+post.modified still referenced recursive copy bases (\copy<x>[k])
+rather than the caller bases they stand for. When a recursive callee
+modified a caller local through a pointer, kill post.modified pre did
+not invalidate octagonal relations on the caller local, leaving stale
+relations alive and leading to bottom without alarms.
+
+- Revert copy bases in post.modified via recursion.substitution before
+  calling kill in finalize_call (and before joining modified in
+  interprocedural mode).
+- Add regression test plugins/eva/tests/value/octagon_recursive_modified.c.
+---
+ plugins/eva/src/domains/octagons.ml           | 30 +++++++++-
+ .../tests/value/octagon_recursive_modified.c  | 32 +++++++++++
+ .../octagon_recursive_modified.0.res.oracle   | 57 +++++++++++++++++++
+ .../octagon_recursive_modified.1.res.oracle   | 57 +++++++++++++++++++
+ 4 files changed, 173 insertions(+), 3 deletions(-)
+ create mode 100644 plugins/eva/tests/value/octagon_recursive_modified.c
+ create mode 100644 plugins/eva/tests/value/oracle/octagon_recursive_modified.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/oracle/octagon_recursive_modified.1.res.oracle
+
+diff --git a/plugins/eva/src/domains/octagons.ml b/plugins/eva/src/domains/octagons.ml
+index 5b185bb7..60fddcf8 100644
+--- a/plugins/eva/src/domains/octagons.ml
++++ b/plugins/eva/src/domains/octagons.ml
+@@ -1825,11 +1825,35 @@ module Domain = struct
+         in
+         List.fold_left assign_formal (`Value state) call.arguments
+ 
+-  let finalize_call ~pos:_ _call _recursion ~pre ~post =
++  (* Revert copy bases created for recursive calls back to the caller bases
++     they represent before using [post.modified] to invalidate [pre]. *)
++  let revert_modified recursion zone =
++    match zone with
++    | Memory_zone.Top (Base.SetLattice.Top, _) -> zone
++    | Memory_zone.Top _ | Memory_zone.Map _ ->
++      let revert acc (copy_vi, orig_vi) =
++        let copy_base = Base.of_varinfo copy_vi in
++        if not (Memory_zone.mem_base copy_base acc)
++        then acc
++        else
++          let itv = Memory_zone.find copy_base acc in
++          let orig_base = Base.of_varinfo orig_vi in
++          let acc = Memory_zone.add copy_base Int_Intervals.bottom acc in
++          let old_itv = Memory_zone.find orig_base acc in
++          Memory_zone.add orig_base (Int_Intervals.join old_itv itv) acc
++      in
++      List.fold_left revert zone recursion.substitution
++
++  let finalize_call ~pos:_ _call recursion ~pre ~post =
++    let modified =
++      Option.fold ~none:post.modified
++        ~some:(fun r -> revert_modified r post.modified)
++        recursion
++    in
+     if intraprocedural ()
+-    then `Value (kill post.modified pre)
++    then `Value (kill modified pre)
+     else
+-      let modified = Memory_zone.join post.modified pre.modified in
++      let modified = Memory_zone.join modified pre.modified in
+       `Value { post with modified }
+ 
+   let logic_assign _logic_assign location state =
+diff --git a/plugins/eva/tests/value/octagon_recursive_modified.c b/plugins/eva/tests/value/octagon_recursive_modified.c
+new file mode 100644
+index 00000000..d23bebdf
+--- /dev/null
++++ b/plugins/eva/tests/value/octagon_recursive_modified.c
+@@ -0,0 +1,32 @@
++/* run.config*
++   ENV: FRAMAC_DETERMINISTIC yes
++   STDOPT: +"-eva-domains octagon -eva-unroll-recursive-calls 2"
++   STDOPT: +"-eva-domains octagon -eva-octagon-through-calls -eva-unroll-recursive-calls 2"
++*/
++
++volatile int v;
++int reached = 0;
++
++void rec(int n, int *p) {
++  if (p != (int*)0) {
++    *p = v ? 10 : 20;
++    return;
++  }
++  int a = v ? 1 : 2;
++  int x = a;
++  int y = x + 1;
++  if (n > 0) {
++    rec(n - 1, &x);
++    int d = x - y;
++    /*@ check d >= 7 && d <= 18; */
++    if (x == 10) {
++      reached = 1;
++    }
++  }
++}
++
++int main(void) {
++  rec(1, (int*)0);
++  /*@ check reached == 0 || reached == 1; */
++  return reached;
++}
+diff --git a/plugins/eva/tests/value/oracle/octagon_recursive_modified.0.res.oracle b/plugins/eva/tests/value/oracle/octagon_recursive_modified.0.res.oracle
+new file mode 100644
+index 00000000..8440e256
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/octagon_recursive_modified.0.res.oracle
+@@ -0,0 +1,57 @@
++[kernel] Parsing octagon_recursive_modified.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  reached ∈ {0}
++[eva:progress] 
++  computing for function rec <- main.
++  Called from octagon_recursive_modified.c:29.
++[eva:recursion] octagon_recursive_modified.c:19: 
++  detected recursive call of function rec.
++[eva:progress] 
++  computing for function rec <- rec <- main.
++  Called from octagon_recursive_modified.c:19.
++[eva:progress] Recording results for rec
++[eva:progress] Done for function rec
++[eva:progress] octagon_recursive_modified.c:21: check got status valid.
++[eva:progress] Recording results for rec
++[eva:progress] Done for function rec
++[eva:progress] octagon_recursive_modified.c:30: check got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function rec:
++  reached ∈ {0; 1}
++  a ∈ {1; 2} or UNINITIALIZED
++  x ∈ {10; 20} or UNINITIALIZED
++  y ∈ {2; 3} or UNINITIALIZED
++[eva:final-states] Values at end of function main:
++  reached ∈ {0; 1}
++[from] Computing for function rec
++[from] Computing for function rec <-rec
++[from] Done for function rec
++[from] Done for function rec
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function rec:
++  reached FROM v; n; p (and SELF)
++  a FROM v; p
++  tmp FROM v; p
++  x FROM v; p
++  y FROM v; p
++[from] Function main:
++  reached FROM v (and SELF)
++  \result FROM v; reached
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function rec:
++    reached; a; tmp; x; y; d
++[inout] Inputs for function rec:
++    v; n; p; a; tmp; x; y
++[inout] Out (internal) for function main:
++    reached
++[inout] Inputs for function main:
++    v; reached
+diff --git a/plugins/eva/tests/value/oracle/octagon_recursive_modified.1.res.oracle b/plugins/eva/tests/value/oracle/octagon_recursive_modified.1.res.oracle
+new file mode 100644
+index 00000000..8440e256
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/octagon_recursive_modified.1.res.oracle
+@@ -0,0 +1,57 @@
++[kernel] Parsing octagon_recursive_modified.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  reached ∈ {0}
++[eva:progress] 
++  computing for function rec <- main.
++  Called from octagon_recursive_modified.c:29.
++[eva:recursion] octagon_recursive_modified.c:19: 
++  detected recursive call of function rec.
++[eva:progress] 
++  computing for function rec <- rec <- main.
++  Called from octagon_recursive_modified.c:19.
++[eva:progress] Recording results for rec
++[eva:progress] Done for function rec
++[eva:progress] octagon_recursive_modified.c:21: check got status valid.
++[eva:progress] Recording results for rec
++[eva:progress] Done for function rec
++[eva:progress] octagon_recursive_modified.c:30: check got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function rec:
++  reached ∈ {0; 1}
++  a ∈ {1; 2} or UNINITIALIZED
++  x ∈ {10; 20} or UNINITIALIZED
++  y ∈ {2; 3} or UNINITIALIZED
++[eva:final-states] Values at end of function main:
++  reached ∈ {0; 1}
++[from] Computing for function rec
++[from] Computing for function rec <-rec
++[from] Done for function rec
++[from] Done for function rec
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function rec:
++  reached FROM v; n; p (and SELF)
++  a FROM v; p
++  tmp FROM v; p
++  x FROM v; p
++  y FROM v; p
++[from] Function main:
++  reached FROM v (and SELF)
++  \result FROM v; reached
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function rec:
++    reached; a; tmp; x; y; d
++[inout] Inputs for function rec:
++    v; n; p; a; tmp; x; y
++[inout] Out (internal) for function main:
++    reached
++[inout] Inputs for function main:
++    v; reached
+-- 
+2.47.3
+

@@ -1,7 +1,7 @@
 # [libc] pclose: add __fc_pipe_status reads/assigns for is_open_pipe
 
 - Source branch: `fix/libc-pclose-pipe-status-soundness` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/72-libc-pclose-pipe-status-soundness.patch`](../patches/72-libc-pclose-pipe-status-soundness.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/72-libc-pclose-pipe-status-soundness.patch`](../patches/72-libc-pclose-pipe-status-soundness.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -19,6 +19,30 @@ In `share/libc/stdio.h:607-634`, `predicate is_open_pipe{L}(FILE *stream);` has 
 and `pclose` only assigns `\result` while requiring `is_open_pipe(stream)` and ensuring
 `!is_open_pipe(stream)`. WP interprets `is_open_pipe` as reading nothing and derives a
 contradiction at every `pclose()` call, proving `\false` by Qed and failing `-wp-smoke-tests`.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <stdio.h>
+
+int main(void) {
+  FILE *p = popen("ls", "r");
+  if (p == NULL) return 1;
+  pclose(p);
+  //@ assert unreachable_false: \false;
+  return 0;
+}
+```
+
+```sh
+frama-c repro.c -wp -wp-prover none -wp-print -wp-prop unreachable_false
+frama-c repro.c -wp -wp-rte -wp-smoke-tests
+```
+
+- **Before:** WP warns `No definition for 'is_open_pipe' interpreted as reads nothing`, proves `assert unreachable_false: \false` by Qed (`Prove: true.`), and flags `pclose` as doomed under `-wp-smoke-tests`.
+- **Expected / after:** no reads-nothing warning, `unreachable_false` is not proved, and intermediate stream operations (`fread`, `fwrite`, etc.) preserve `is_open_pipe(p)`.
 
 ## Change
 
@@ -41,7 +65,9 @@ contradiction at every `pclose()` call, proving `\false` by Qed and failing `-wp
 
 ## Testing
 
-Validated on a fresh build of `master` `189053d4a2` (Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+Validated on a fresh build of `master` `28dbd8c23b` (originally drafted on `189053d4a2`; Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/libc` passes cleanly with zero existing oracle diffs. Stacks cleanly via `git am --3way` with the sibling `stdio.h` fixes (`fix/libc-freopen-fdopen-assigns` and `fix/libc-format-length-reads`).
 
 - **Reproducer (`72-libc-pclose-pipe-status-soundness.sh`):** fails before on both `189053d4a2` and
   `34.0~beta` (`RESULT: bug present (2 of 3 checks fail)`); passes after installing the patch

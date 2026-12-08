@@ -1,0 +1,144 @@
+From f3dc2ddfe4aa9b8ab929a791753624723edfa395 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 07:11:29 +0000
+Subject: [PATCH] [kernel] handle bottom offsets and Invalid validity in
+ Offsetmap.paste_slice
+
+Offsetmap.paste_slice checked Z.is_zero size before checking validity
+and evaluated Ival.min_max_r_mod offsets without guarding against
+Ival.bottom, raising an unhandled Abstract_interp.Error_Bottom when
+called with bottom offsets and returning `Value dst on Base.Invalid
+with size = 0 (inconsistent with Offsetmap.update).
+
+- Return `Bottom immediately in Offsetmap.paste_slice when validity is
+  Base.Invalid or Ival.is_bottom offsets holds, before checking
+  Z.is_zero size and calling Ival.min_max_r_mod.
+- Add regression test tests/misc/offsetmap_paste_slice_bottom.i.
+---
+ .../services/abstract_interp/offsetmap.ml     |  7 +-
+ tests/misc/offsetmap_paste_slice_bottom.i     |  5 ++
+ tests/misc/offsetmap_paste_slice_bottom.ml    | 66 +++++++++++++++++++
+ .../offsetmap_paste_slice_bottom.0.res.oracle |  8 +++
+ 4 files changed, 84 insertions(+), 2 deletions(-)
+ create mode 100644 tests/misc/offsetmap_paste_slice_bottom.i
+ create mode 100644 tests/misc/offsetmap_paste_slice_bottom.ml
+ create mode 100644 tests/misc/oracle/offsetmap_paste_slice_bottom.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/offsetmap.ml b/src/kernel/services/abstract_interp/offsetmap.ml
+index 6cb9a916..2760fe3d 100644
+--- a/src/kernel/services/abstract_interp/offsetmap.ml
++++ b/src/kernel/services/abstract_interp/offsetmap.ml
+@@ -2016,8 +2016,11 @@ module Make
+ 
+   (** pastes [from] (of size [size]) at all [offsets] in [dst] *)
+   let paste_slice ~validity ~exact ~from:src ~size ~offsets dst =
+-    if Z.is_zero size then (* nothing to do *) `Value dst
+-    else
++    match validity with
++    | Base.Invalid -> `Bottom
++    | _ when Ival.is_bottom offsets -> `Bottom
++    | _ when Z.is_zero size -> (* nothing to do *) `Value dst
++    | _ ->
+       let size_ok =
+         Ival.is_singleton_int offsets
+         || let _, _, _, modu = Ival.min_max_r_mod offsets in size =~ modu
+diff --git a/tests/misc/offsetmap_paste_slice_bottom.i b/tests/misc/offsetmap_paste_slice_bottom.i
+new file mode 100644
+index 00000000..08ee1764
+--- /dev/null
++++ b/tests/misc/offsetmap_paste_slice_bottom.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Offsetmap.paste_slice with bottom offsets and Invalid validity
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/offsetmap_paste_slice_bottom.ml b/tests/misc/offsetmap_paste_slice_bottom.ml
+new file mode 100644
+index 00000000..e9066673
+--- /dev/null
++++ b/tests/misc/offsetmap_paste_slice_bottom.ml
+@@ -0,0 +1,66 @@
++open Cvalue
++
++let v0 = V_Or_Uninitialized.initialized V.singleton_zero
++let v1 = V_Or_Uninitialized.initialized (V.inject_int Z.one)
++let v2 = V_Or_Uninitialized.initialized (V.inject_int (Z.of_int 2))
++
++let dst32 = V_Offsetmap.create_isotropic ~size:(Z.of_int 32) v0
++let src8_iso = V_Offsetmap.create_isotropic ~size:(Z.of_int 8) v0
++let src8_noniso = V_Offsetmap.create ~size:(Z.of_int 8) v1 ~size_v:(Z.of_int 8)
++
++let src16_multi =
++  let m = V_Offsetmap.create ~size:(Z.of_int 16) v1 ~size_v:(Z.of_int 8) in
++  V_Offsetmap.add ~exact:true
++    (Z.of_int 8, Z.of_int 15) (v2, Z.of_int 8, Abstract_interp.Rel.zero) m
++
++let known32 = Base.Known (Z.zero, Z.of_int 31)
++
++let check_bottom label ~validity ~exact ~from ~size ~offsets =
++  match
++    V_Offsetmap.paste_slice ~validity ~exact ~from ~size ~offsets dst32
++  with
++  | `Bottom -> Format.printf "%s: Bottom@." label
++  | `Value _ -> Format.printf "%s: UNEXPECTED Value@." label
++  | exception Abstract_interp.Error_Bottom ->
++    Format.printf "%s: UNEXPECTED Error_Bottom@." label
++
++let run () =
++  check_bottom "bottom_offsets_iso"
++    ~validity:known32 ~exact:true ~from:src8_iso ~size:(Z.of_int 8)
++    ~offsets:Ival.bottom;
++  check_bottom "bottom_offsets_noniso"
++    ~validity:known32 ~exact:false ~from:src8_noniso ~size:(Z.of_int 8)
++    ~offsets:Ival.bottom;
++  check_bottom "bottom_offsets_multi"
++    ~validity:known32 ~exact:true ~from:src16_multi ~size:(Z.of_int 16)
++    ~offsets:Ival.bottom;
++  check_bottom "invalid_validity_zero_size"
++    ~validity:Base.Invalid ~exact:true ~from:V_Offsetmap.empty ~size:Z.zero
++    ~offsets:Ival.zero;
++  check_bottom "bottom_offsets_zero_size"
++    ~validity:known32 ~exact:true ~from:V_Offsetmap.empty ~size:Z.zero
++    ~offsets:Ival.bottom;
++  (match
++     V_Offsetmap.paste_slice ~validity:known32 ~exact:true
++       ~from:V_Offsetmap.empty ~size:Z.zero ~offsets:Ival.zero dst32
++   with
++   | `Bottom -> Format.printf "valid_zero_size: UNEXPECTED Bottom@."
++   | `Value m ->
++     Format.printf "valid_zero_size: unchanged=%b@." (V_Offsetmap.equal m dst32));
++  (match
++     V_Offsetmap.paste_slice ~validity:known32 ~exact:true
++       ~from:src8_noniso ~size:(Z.of_int 8)
++       ~offsets:(Ival.inject_singleton (Z.of_int 8)) dst32
++   with
++   | `Bottom -> Format.printf "valid_paste_8: UNEXPECTED Bottom@."
++   | `Value m ->
++     let r =
++       V_Offsetmap.find ~validity:known32
++         ~offsets:(Ival.inject_singleton (Z.of_int 8)) ~size:(Z.of_int 8) m
++     in
++     match r with
++     | `Bottom -> Format.printf "valid_paste_8: UNEXPECTED find Bottom@."
++     | `Value v ->
++       Format.printf "valid_paste_8: %a@." V_Or_Uninitialized.pretty v)
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/offsetmap_paste_slice_bottom.0.res.oracle b/tests/misc/oracle/offsetmap_paste_slice_bottom.0.res.oracle
+new file mode 100644
+index 00000000..18f9dc58
+--- /dev/null
++++ b/tests/misc/oracle/offsetmap_paste_slice_bottom.0.res.oracle
+@@ -0,0 +1,8 @@
++[kernel] Parsing offsetmap_paste_slice_bottom.i (no preprocessing)
++bottom_offsets_iso: Bottom
++bottom_offsets_noniso: Bottom
++bottom_offsets_multi: Bottom
++invalid_validity_zero_size: Bottom
++bottom_offsets_zero_size: Bottom
++valid_zero_size: unchanged=true
++valid_paste_8: {1}
+-- 
+2.47.3
+

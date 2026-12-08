@@ -1,0 +1,1052 @@
+From 5377f4c687738504c7a93d11ed95bb3a005bc19a Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Fri, 4 Dec 2026 01:22:59 +0000
+Subject: [PATCH] [e-acsl] guard __gmpq_set_d against non-finite floats
+
+When a C float or double variable holds a non-finite value (+inf, -inf, or
+NaN) at run time and is promoted to a GMP rational (for example in a
+comparison or arithmetic expression involving a real literal), E-ACSL calls
+__gmpq_set_d directly. GMP's mpq_set_d cannot represent non-finite IEEE-754
+values and raises SIGFPE (exit 136) without any E-ACSL diagnostic.
+
+Add an RTL wrapper __e_acsl_mpq_set_d in e_acsl_floating_point.{h,c} that
+checks isfinite(d) and aborts via private_abort (SIGABRT, exit 134) with a
+diagnostic naming the non-finite kind (+inf, -inf, or NaN) before calling
+__gmpq_set_d, and route non-constant float/double-to-mpq_t assignments in
+Gmp.generic_assign through __e_acsl_mpq_set_d (keeping finite CReal
+constants on direct __gmpq_set_d).
+
+New test: plugins/e-acsl/tests/arith/non_finite_float.c.
+---
+ .../numerical_model/e_acsl_floating_point.c   |  11 +
+ .../numerical_model/e_acsl_floating_point.h   |   9 +
+ plugins/e-acsl/src/code_generator/gmp.ml      |  12 +-
+ .../e-acsl/tests/acsl-rte/oracle/gen_rte.0.c  |  10 +-
+ plugins/e-acsl/tests/arith/non_finite_float.c |  80 ++++
+ plugins/e-acsl/tests/arith/oracle/gen_let.1.c |   4 +-
+ .../tests/arith/oracle/gen_neg_rte_int.0.c    |   2 +-
+ .../arith/oracle/gen_non_finite_float.0.c     | 427 ++++++++++++++++++
+ .../tests/arith/oracle/gen_rationals.0.c      |  20 +-
+ .../oracle/non_finite_float.0.res.oracle      |  63 +++
+ .../non_finite_float.0.e-acsl.err.log         |   8 +
+ .../e-acsl/tests/bts/oracle/gen_bts1307.0.c   |  12 +-
+ .../tests/constructs/oracle/gen_functions.0.c |  12 +-
+ .../tests/constructs/oracle/gen_functions.1.c |  14 +-
+ 14 files changed, 646 insertions(+), 38 deletions(-)
+ create mode 100644 plugins/e-acsl/tests/arith/non_finite_float.c
+ create mode 100644 plugins/e-acsl/tests/arith/oracle/gen_non_finite_float.0.c
+ create mode 100644 plugins/e-acsl/tests/arith/oracle/non_finite_float.0.res.oracle
+ create mode 100644 plugins/e-acsl/tests/arith/oracle_dev/non_finite_float.0.e-acsl.err.log
+
+diff --git a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c
+index e2e224c0..74ed1a87 100644
+--- a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c
++++ b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c
+@@ -10,6 +10,7 @@
+ #include <math.h>
+ #include <stddef.h>
+ 
++#include "../internals/e_acsl_private_assert.h"
+ #include "../internals/e_acsl_rtl_io.h"
+ 
+ #include "e_acsl_floating_point.h"
+@@ -52,3 +53,13 @@ void eacsl_floating_point_exception(const char *exp) {
+   }
+   feclearexcept(FE_ALL_EXCEPT);
+ }
++
++void eacsl_mpq_set_d(eacsl_mpq_t q, double d) {
++  if (!isfinite(d)) {
++    const char *kind = isnan(d) ? "NaN" : (signbit(d) ? "-inf" : "+inf");
++    private_abort("Non-finite floating-point value (%s) cannot be converted "
++                  "to rational\n",
++                  kind);
++  }
++  __gmpq_set_d(q, d);
++}
+diff --git a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.h b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.h
+index 8bbf82e2..6e94ce85 100644
+--- a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.h
++++ b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.h
+@@ -15,11 +15,13 @@
+ #define E_ACSL_FLOATING_POINT_H
+ 
+ #include "../internals/e_acsl_alias.h"
++#include "e_acsl_gmp_api.h"
+ 
+ #define eacsl_math_HUGE_VAL            export_alias(math_HUGE_VAL)
+ #define eacsl_math_HUGE_VALF           export_alias(math_HUGE_VALF)
+ #define eacsl_math_INFINITY            export_alias(math_INFINITY)
+ #define eacsl_floating_point_exception export_alias(floating_point_exception)
++#define eacsl_mpq_set_d                export_alias(mpq_set_d)
+ 
+ /* Below variables hold infinity values for floating points defined in math.h.
+    Most of them are defined as macros that expand to built-in function calls.
+@@ -53,4 +55,11 @@ void init_infinity_values(void);
+ void eacsl_floating_point_exception(const char *exp)
+     __attribute__((FC_BUILTIN));
+ 
++/*! \brief Convert a finite double \p d into a GMP rational \p q, aborting
++ *  with a diagnostic on non-finite inputs (NaN or +/-infinity). */
++/*@ requires \valid(q);
++  @ ensures \initialized(q);
++  @ assigns *q \from d; */
++void eacsl_mpq_set_d(eacsl_mpq_t q, double d) __attribute__((FC_BUILTIN));
++
+ #endif // E_ACSL_FLOATING_POINT_H
+diff --git a/plugins/e-acsl/src/code_generator/gmp.ml b/plugins/e-acsl/src/code_generator/gmp.ml
+index c832a335..ee2b54c8 100644
+--- a/plugins/e-acsl/src/code_generator/gmp.ml
++++ b/plugins/e-acsl/src/code_generator/gmp.ml
+@@ -68,11 +68,21 @@ let get_set_suffix_and_arg res_ty e =
+     | _ ->
+       Options.fatal "expected char* instead of type %a" Printer.pp_typ ty
+ 
++let is_finite_float_const e =
++  match e.enode with
++  | Const (CReal (f, _, _)) -> Floating_point.is_finite f
++  | _ -> false
++
+ let generic_assign ~loc fname lv ev e =
+   let ty = Cil.typeOf ev in
+   if Gmp_types.Z.is_t ty || Gmp_types.Q.is_t ty then begin
+     let suf, args = get_set_suffix_and_arg ty e in
+-    Smart_stmt.rtl_call ~loc ~prefix:"" (fname ^ suf) (ev :: args)
++    let call_name =
++      if Gmp_types.Q.is_t ty && suf = "_d" && not (is_finite_float_const e)
++      then Functions.RTL.mk_api_name "mpq_set_d"
++      else fname ^ suf
++    in
++    Smart_stmt.rtl_call ~loc ~prefix:"" call_name (ev :: args)
+   end else
+     Smart_stmt.assigns ~loc:e.eloc ~result:lv e
+ 
+diff --git a/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c b/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c
+index 76402e6f..0b084276 100644
+--- a/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c
++++ b/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c
+@@ -2302,11 +2302,11 @@ double __gen_e_acsl_avg(double a, double b)
+     __e_acsl_mpq_t __gen_e_acsl_b;
+     __e_acsl_mpq_t __gen_e_acsl_a;
+     __gmpq_init(__gen_e_acsl_b);
+-    __gmpq_set_d(__gen_e_acsl_b,b);
++    __e_acsl_mpq_set_d(__gen_e_acsl_b,b);
+     __gmpq_init(__gen_e_acsl_at);
+     __gmpq_set(__gen_e_acsl_at,(__e_acsl_mpq_struct const *)(__gen_e_acsl_b));
+     __gmpq_init(__gen_e_acsl_a);
+-    __gmpq_set_d(__gen_e_acsl_a,a);
++    __e_acsl_mpq_set_d(__gen_e_acsl_a,a);
+     __gmpq_init(__gen_e_acsl_at_2);
+     __gmpq_set(__gen_e_acsl_at_2,
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_a));
+@@ -2347,7 +2347,7 @@ double __gen_e_acsl_avg(double a, double b)
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_avg_real),
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_delta_2));
+     __gmpq_init(__gen_e_acsl___retres);
+-    __gmpq_set_d(__gen_e_acsl___retres,__retres);
++    __e_acsl_mpq_set_d(__gen_e_acsl___retres,__retres);
+     __gen_e_acsl_lt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_sub),
+                                  (__e_acsl_mpq_struct const *)(__gen_e_acsl___retres));
+     __e_acsl_assert_register_mpq(& __gen_e_acsl_assert_data,"avg_real",
+@@ -2362,7 +2362,7 @@ double __gen_e_acsl_avg(double a, double b)
+       __e_acsl_mpq_t __gen_e_acsl_add_2;
+       int __gen_e_acsl_lt_2;
+       __gmpq_init(__gen_e_acsl___retres_2);
+-      __gmpq_set_d(__gen_e_acsl___retres_2,__retres);
++      __e_acsl_mpq_set_d(__gen_e_acsl___retres_2,__retres);
+       __gmpq_init(__gen_e_acsl_delta_3);
+       __gmpq_set_si(__gen_e_acsl_delta_3,(long)__gen_e_acsl_delta,1UL);
+       __gmpq_init(__gen_e_acsl_add_2);
+@@ -4828,7 +4828,7 @@ double __gen_e_acsl_f2(double x)
+   __gmpq_init(__gen_e_acsl__4);
+   __gmpq_set_str(__gen_e_acsl__4,"1",10);
+   __gmpq_init(__gen_e_acsl_x);
+-  __gmpq_set_d(__gen_e_acsl_x,x);
++  __e_acsl_mpq_set_d(__gen_e_acsl_x,x);
+   __e_acsl_assert_data_t __gen_e_acsl_assert_data_23 = {.values = (void *)0};
+   __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_23,"x",x);
+   /*@ assert E_ACSL: "division by zero": x != 0; */
+diff --git a/plugins/e-acsl/tests/arith/non_finite_float.c b/plugins/e-acsl/tests/arith/non_finite_float.c
+new file mode 100644
+index 00000000..1a459e2d
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/non_finite_float.c
+@@ -0,0 +1,80 @@
++extern int fork(void);
++extern int waitpid(int pid, int *status, int options);
++extern void _exit(int status);
++
++static void run_case(int which) {
++  switch (which) {
++  case 0: {
++    double d = __builtin_inf();
++    /*@ assert d > 0.1; */
++    break;
++  }
++  case 1: {
++    double d = -__builtin_inf();
++    /*@ assert d < 0.1; */
++    break;
++  }
++  case 2: {
++    double d = __builtin_nan("");
++    /*@ assert !(d > 0.1); */
++    break;
++  }
++  case 3: {
++    float f = __builtin_inff();
++    /*@ assert f > 0.1; */
++    break;
++  }
++  case 4: {
++    float f = -__builtin_inff();
++    /*@ assert f < 0.1; */
++    break;
++  }
++  case 5: {
++    float f = __builtin_nanf("");
++    /*@ assert !(f > 0.1); */
++    break;
++  }
++  case 6: {
++    double d = __builtin_inf();
++    /*@ assert (real)d > 0.1; */
++    break;
++  }
++  case 7: {
++    double d = __builtin_inf();
++    /*@ assert d + 0.1 > 0; */
++    break;
++  }
++  }
++}
++
++static int check_abrt(int which) {
++  int pid = fork();
++  if (pid == 0) {
++    run_case(which);
++    _exit(0);
++  }
++  int status = 0;
++  if (waitpid(pid, &status, 0) < 0)
++    return 1;
++  /* Expect SIGABRT (6), not SIGFPE (8) or normal exit. */
++  if ((status & 0x7f) != 6)
++    return 1;
++  return 0;
++}
++
++int main(void) {
++  int fail = 0;
++  for (int i = 0; i < 8; i++)
++    fail |= check_abrt(i);
++
++  double d_inf = __builtin_inf();
++  /*@ assert \true || d_inf > 0.1; */
++  /*@ assert d_inf > 1.0d; */
++
++  double ok_d = 2.5;
++  float ok_f = 1.5f;
++  /*@ assert ok_d > 0.1; */
++  /*@ assert ok_f > 0.1; */
++
++  return fail;
++}
+diff --git a/plugins/e-acsl/tests/arith/oracle/gen_let.1.c b/plugins/e-acsl/tests/arith/oracle/gen_let.1.c
+index adb899a0..67637cff 100644
+--- a/plugins/e-acsl/tests/arith/oracle/gen_let.1.c
++++ b/plugins/e-acsl/tests/arith/oracle/gen_let.1.c
+@@ -338,9 +338,9 @@ int main(void)
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_9 =
+       {.values = (void *)0};
+     __gmpq_init(__gen_e_acsl_u_9);
+-    __gmpq_set_d(__gen_e_acsl_u_9,(double)f);
++    __e_acsl_mpq_set_d(__gen_e_acsl_u_9,(double)f);
+     __gmpq_init(__gen_e_acsl_f);
+-    __gmpq_set_d(__gen_e_acsl_f,(double)f);
++    __e_acsl_mpq_set_d(__gen_e_acsl_f,(double)f);
+     __gen_e_acsl_eq_5 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_u_9),
+                                    (__e_acsl_mpq_struct const *)(__gen_e_acsl_f));
+     __e_acsl_assert_register_mpq(& __gen_e_acsl_assert_data_9,"u",
+diff --git a/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c b/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c
+index 32ad66b7..1053d4b8 100644
+--- a/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c
++++ b/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c
+@@ -23,7 +23,7 @@ void main(void)
+     __gmpq_init(__gen_e_acsl_);
+     __gmpq_set_str(__gen_e_acsl_,"-129",10);
+     __gmpq_init(__gen_e_acsl__2);
+-    __gmpq_set_d(__gen_e_acsl__2,(double)f);
++    __e_acsl_mpq_set_d(__gen_e_acsl__2,(double)f);
+     __gmpq_init(__gen_e_acsl__3);
+     __gmpq_set_d(__gen_e_acsl__3,0.5);
+     __gmpq_init(__gen_e_acsl_add);
+diff --git a/plugins/e-acsl/tests/arith/oracle/gen_non_finite_float.0.c b/plugins/e-acsl/tests/arith/oracle/gen_non_finite_float.0.c
+new file mode 100644
+index 00000000..c91d9767
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/oracle/gen_non_finite_float.0.c
+@@ -0,0 +1,427 @@
++/* Generated by Frama-C */
++#include "pthread.h"
++#include "stddef.h"
++#include "stdint.h"
++#include "stdio.h"
++#include "time.h"
++extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
++
++/* compiler builtin: 
++   double __builtin_inf(void);   */
++/* compiler builtin: 
++   float __builtin_inff(void);   */
++/* compiler builtin: 
++   double __builtin_nan(char const *);   */
++/* compiler builtin: 
++   float __builtin_nanf(char const *);   */
++/*@ assigns \result;
++    assigns \result \from \nothing; */
++extern int fork(void);
++
++/*@ assigns \result, *status;
++    assigns \result \from *status, pid, options;
++    assigns *status \from *status, pid, options;
++ */
++extern int waitpid(int pid, int *status, int options);
++
++/*@ assigns \nothing; */
++extern void _exit(int status);
++
++static void run_case(int which)
++{
++  switch (which) {
++    case 0:
++    {
++      double d = __builtin_inf();
++      {
++        __e_acsl_mpq_t __gen_e_acsl_d;
++        __e_acsl_mpq_t __gen_e_acsl_;
++        int __gen_e_acsl_gt;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_d);
++        /*@ assert Eva: is_nan_or_infinite: \is_finite(d); */
++        __e_acsl_mpq_set_d(__gen_e_acsl_d,d);
++        __gmpq_init(__gen_e_acsl_);
++        __gmpq_set_str(__gen_e_acsl_,"01/10",10);
++        __gen_e_acsl_gt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_d),
++                                     (__e_acsl_mpq_struct const *)(__gen_e_acsl_));
++        __e_acsl_assert_register_double(& __gen_e_acsl_assert_data,"d",d);
++        __gen_e_acsl_assert_data.blocking = 1;
++        __gen_e_acsl_assert_data.kind = "Assertion";
++        __gen_e_acsl_assert_data.pred_txt = "d > 0.1";
++        __gen_e_acsl_assert_data.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data.fct = "run_case";
++        __gen_e_acsl_assert_data.line = 9;
++        __e_acsl_assert(__gen_e_acsl_gt > 0,& __gen_e_acsl_assert_data);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
++        __gmpq_clear(__gen_e_acsl_d);
++        __gmpq_clear(__gen_e_acsl_);
++      }
++      /*@ assert d > 0.1; */ ;
++      break;
++    }
++    case 1:
++    {
++      double tmp_0;
++      tmp_0 = __builtin_inf();
++      /*@ assert Eva: is_nan_or_infinite: \is_finite(tmp_0); */
++      double d_0 = - tmp_0;
++      {
++        __e_acsl_mpq_t __gen_e_acsl_d_2;
++        __e_acsl_mpq_t __gen_e_acsl__2;
++        int __gen_e_acsl_lt;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_d_2);
++        __e_acsl_mpq_set_d(__gen_e_acsl_d_2,d_0);
++        __gmpq_init(__gen_e_acsl__2);
++        __gmpq_set_str(__gen_e_acsl__2,"01/10",10);
++        __gen_e_acsl_lt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_d_2),
++                                     (__e_acsl_mpq_struct const *)(__gen_e_acsl__2));
++        __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_2,"d_0",
++                                        d_0);
++        __gen_e_acsl_assert_data_2.blocking = 1;
++        __gen_e_acsl_assert_data_2.kind = "Assertion";
++        __gen_e_acsl_assert_data_2.pred_txt = "d_0 < 0.1";
++        __gen_e_acsl_assert_data_2.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_2.fct = "run_case";
++        __gen_e_acsl_assert_data_2.line = 14;
++        __e_acsl_assert(__gen_e_acsl_lt < 0,& __gen_e_acsl_assert_data_2);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
++        __gmpq_clear(__gen_e_acsl_d_2);
++        __gmpq_clear(__gen_e_acsl__2);
++      }
++      /*@ assert d_0 < 0.1; */ ;
++      break;
++    }
++    case 2:
++    {
++      double d_1 = __builtin_nan("");
++      {
++        __e_acsl_mpq_t __gen_e_acsl_d_3;
++        __e_acsl_mpq_t __gen_e_acsl__3;
++        int __gen_e_acsl_gt_2;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_3 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_d_3);
++        /*@ assert Eva: is_nan_or_infinite: \is_finite(d_1); */
++        __e_acsl_mpq_set_d(__gen_e_acsl_d_3,d_1);
++        __gmpq_init(__gen_e_acsl__3);
++        __gmpq_set_str(__gen_e_acsl__3,"01/10",10);
++        __gen_e_acsl_gt_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_d_3),
++                                       (__e_acsl_mpq_struct const *)(__gen_e_acsl__3));
++        __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_3,"d_1",
++                                        d_1);
++        __gen_e_acsl_assert_data_3.blocking = 1;
++        __gen_e_acsl_assert_data_3.kind = "Assertion";
++        __gen_e_acsl_assert_data_3.pred_txt = "!(d_1 > 0.1)";
++        __gen_e_acsl_assert_data_3.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_3.fct = "run_case";
++        __gen_e_acsl_assert_data_3.line = 19;
++        __e_acsl_assert(! (__gen_e_acsl_gt_2 > 0),
++                        & __gen_e_acsl_assert_data_3);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
++        __gmpq_clear(__gen_e_acsl_d_3);
++        __gmpq_clear(__gen_e_acsl__3);
++      }
++      /*@ assert !(d_1 > 0.1); */ ;
++      break;
++    }
++    case 3:
++    {
++      float f = __builtin_inff();
++      {
++        __e_acsl_mpq_t __gen_e_acsl_f;
++        __e_acsl_mpq_t __gen_e_acsl__4;
++        int __gen_e_acsl_gt_3;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_4 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_f);
++        /*@ assert Eva: is_nan_or_infinite: \is_finite(f); */
++        __e_acsl_mpq_set_d(__gen_e_acsl_f,(double)f);
++        __gmpq_init(__gen_e_acsl__4);
++        __gmpq_set_str(__gen_e_acsl__4,"01/10",10);
++        __gen_e_acsl_gt_3 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_f),
++                                       (__e_acsl_mpq_struct const *)(__gen_e_acsl__4));
++        __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_4,"f",f);
++        __gen_e_acsl_assert_data_4.blocking = 1;
++        __gen_e_acsl_assert_data_4.kind = "Assertion";
++        __gen_e_acsl_assert_data_4.pred_txt = "f > 0.1";
++        __gen_e_acsl_assert_data_4.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_4.fct = "run_case";
++        __gen_e_acsl_assert_data_4.line = 24;
++        __e_acsl_assert(__gen_e_acsl_gt_3 > 0,& __gen_e_acsl_assert_data_4);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_4);
++        __gmpq_clear(__gen_e_acsl_f);
++        __gmpq_clear(__gen_e_acsl__4);
++      }
++      /*@ assert f > 0.1; */ ;
++      break;
++    }
++    case 4:
++    {
++      float tmp_3;
++      tmp_3 = __builtin_inff();
++      /*@ assert Eva: is_nan_or_infinite: \is_finite(tmp_3); */
++      float f_0 = - tmp_3;
++      {
++        __e_acsl_mpq_t __gen_e_acsl_f_2;
++        __e_acsl_mpq_t __gen_e_acsl__5;
++        int __gen_e_acsl_lt_2;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_5 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_f_2);
++        __e_acsl_mpq_set_d(__gen_e_acsl_f_2,(double)f_0);
++        __gmpq_init(__gen_e_acsl__5);
++        __gmpq_set_str(__gen_e_acsl__5,"01/10",10);
++        __gen_e_acsl_lt_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_f_2),
++                                       (__e_acsl_mpq_struct const *)(__gen_e_acsl__5));
++        __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_5,"f_0",
++                                       f_0);
++        __gen_e_acsl_assert_data_5.blocking = 1;
++        __gen_e_acsl_assert_data_5.kind = "Assertion";
++        __gen_e_acsl_assert_data_5.pred_txt = "f_0 < 0.1";
++        __gen_e_acsl_assert_data_5.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_5.fct = "run_case";
++        __gen_e_acsl_assert_data_5.line = 29;
++        __e_acsl_assert(__gen_e_acsl_lt_2 < 0,& __gen_e_acsl_assert_data_5);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_5);
++        __gmpq_clear(__gen_e_acsl_f_2);
++        __gmpq_clear(__gen_e_acsl__5);
++      }
++      /*@ assert f_0 < 0.1; */ ;
++      break;
++    }
++    case 5:
++    {
++      float f_1 = __builtin_nanf("");
++      {
++        __e_acsl_mpq_t __gen_e_acsl_f_3;
++        __e_acsl_mpq_t __gen_e_acsl__6;
++        int __gen_e_acsl_gt_4;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_6 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_f_3);
++        /*@ assert Eva: is_nan_or_infinite: \is_finite(f_1); */
++        __e_acsl_mpq_set_d(__gen_e_acsl_f_3,(double)f_1);
++        __gmpq_init(__gen_e_acsl__6);
++        __gmpq_set_str(__gen_e_acsl__6,"01/10",10);
++        __gen_e_acsl_gt_4 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_f_3),
++                                       (__e_acsl_mpq_struct const *)(__gen_e_acsl__6));
++        __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_6,"f_1",
++                                       f_1);
++        __gen_e_acsl_assert_data_6.blocking = 1;
++        __gen_e_acsl_assert_data_6.kind = "Assertion";
++        __gen_e_acsl_assert_data_6.pred_txt = "!(f_1 > 0.1)";
++        __gen_e_acsl_assert_data_6.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_6.fct = "run_case";
++        __gen_e_acsl_assert_data_6.line = 34;
++        __e_acsl_assert(! (__gen_e_acsl_gt_4 > 0),
++                        & __gen_e_acsl_assert_data_6);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_6);
++        __gmpq_clear(__gen_e_acsl_f_3);
++        __gmpq_clear(__gen_e_acsl__6);
++      }
++      /*@ assert !(f_1 > 0.1); */ ;
++      break;
++    }
++    case 6:
++    {
++      double d_2 = __builtin_inf();
++      {
++        __e_acsl_mpq_t __gen_e_acsl_d_4;
++        __e_acsl_mpq_t __gen_e_acsl__7;
++        int __gen_e_acsl_gt_5;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_7 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_d_4);
++        /*@ assert Eva: is_nan_or_infinite: \is_finite(d_2); */
++        __e_acsl_mpq_set_d(__gen_e_acsl_d_4,d_2);
++        __gmpq_init(__gen_e_acsl__7);
++        __gmpq_set_str(__gen_e_acsl__7,"01/10",10);
++        __gen_e_acsl_gt_5 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_d_4),
++                                       (__e_acsl_mpq_struct const *)(__gen_e_acsl__7));
++        __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_7,"d_2",
++                                        d_2);
++        __gen_e_acsl_assert_data_7.blocking = 1;
++        __gen_e_acsl_assert_data_7.kind = "Assertion";
++        __gen_e_acsl_assert_data_7.pred_txt = "d_2 > 0.1";
++        __gen_e_acsl_assert_data_7.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_7.fct = "run_case";
++        __gen_e_acsl_assert_data_7.line = 39;
++        __e_acsl_assert(__gen_e_acsl_gt_5 > 0,& __gen_e_acsl_assert_data_7);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_7);
++        __gmpq_clear(__gen_e_acsl_d_4);
++        __gmpq_clear(__gen_e_acsl__7);
++      }
++      /*@ assert d_2 > 0.1; */ ;
++      break;
++    }
++    case 7:
++    {
++      double d_3 = __builtin_inf();
++      {
++        __e_acsl_mpq_t __gen_e_acsl_d_5;
++        __e_acsl_mpq_t __gen_e_acsl__8;
++        __e_acsl_mpq_t __gen_e_acsl_add;
++        __e_acsl_mpq_t __gen_e_acsl__9;
++        int __gen_e_acsl_gt_6;
++        __e_acsl_assert_data_t __gen_e_acsl_assert_data_8 =
++          {.values = (void *)0};
++        __gmpq_init(__gen_e_acsl_d_5);
++        /*@ assert Eva: is_nan_or_infinite: \is_finite(d_3); */
++        __e_acsl_mpq_set_d(__gen_e_acsl_d_5,d_3);
++        __gmpq_init(__gen_e_acsl__8);
++        __gmpq_set_str(__gen_e_acsl__8,"01/10",10);
++        __gmpq_init(__gen_e_acsl_add);
++        __gmpq_add(__gen_e_acsl_add,
++                   (__e_acsl_mpq_struct const *)(__gen_e_acsl_d_5),
++                   (__e_acsl_mpq_struct const *)(__gen_e_acsl__8));
++        __gmpq_init(__gen_e_acsl__9);
++        __gmpq_set_str(__gen_e_acsl__9,"0",10);
++        __gen_e_acsl_gt_6 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_add),
++                                       (__e_acsl_mpq_struct const *)(__gen_e_acsl__9));
++        __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_8,"d_3",
++                                        d_3);
++        __gen_e_acsl_assert_data_8.blocking = 1;
++        __gen_e_acsl_assert_data_8.kind = "Assertion";
++        __gen_e_acsl_assert_data_8.pred_txt = "d_3 + 0.1 > 0";
++        __gen_e_acsl_assert_data_8.file = "non_finite_float.c";
++        __gen_e_acsl_assert_data_8.fct = "run_case";
++        __gen_e_acsl_assert_data_8.line = 44;
++        __e_acsl_assert(__gen_e_acsl_gt_6 > 0,& __gen_e_acsl_assert_data_8);
++        __e_acsl_assert_clean(& __gen_e_acsl_assert_data_8);
++        __gmpq_clear(__gen_e_acsl_d_5);
++        __gmpq_clear(__gen_e_acsl__8);
++        __gmpq_clear(__gen_e_acsl_add);
++        __gmpq_clear(__gen_e_acsl__9);
++      }
++      /*@ assert d_3 + 0.1 > 0; */ ;
++      break;
++    }
++  }
++  return;
++}
++
++static int check_abrt(int which)
++{
++  int __retres;
++  int tmp_0;
++  int pid = fork();
++  if (pid == 0) {
++    run_case(which);
++    _exit(0);
++  }
++  int status = 0;
++  tmp_0 = waitpid(pid,& status,0);
++  if (tmp_0 < 0) {
++    __retres = 1;
++    goto return_label;
++  }
++  if ((status & 0x7f) != 6) {
++    __retres = 1;
++    goto return_label;
++  }
++  __retres = 0;
++  return_label: return __retres;
++}
++
++int main(void)
++{
++  __e_acsl_memory_init((int *)0,(char ***)0,8UL);
++  int fail = 0;
++  {
++    int i = 0;
++    while (i < 8) {
++      int tmp;
++      tmp = check_abrt(i);
++      fail |= tmp;
++      i ++;
++    }
++  }
++  double d_inf = __builtin_inf();
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
++    __gen_e_acsl_assert_data.blocking = 1;
++    __gen_e_acsl_assert_data.kind = "Assertion";
++    __gen_e_acsl_assert_data.pred_txt = "\\true";
++    __gen_e_acsl_assert_data.file = "non_finite_float.c";
++    __gen_e_acsl_assert_data.fct = "main";
++    __gen_e_acsl_assert_data.line = 71;
++    __e_acsl_assert(1,& __gen_e_acsl_assert_data);
++  }
++  /*@ assert \true; */ ;
++  {
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
++      {.values = (void *)0};
++    /*@ assert Eva: is_nan_or_infinite: \is_finite(d_inf); */
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_2,"d_inf",
++                                    d_inf);
++    __gen_e_acsl_assert_data_2.blocking = 1;
++    __gen_e_acsl_assert_data_2.kind = "Assertion";
++    __gen_e_acsl_assert_data_2.pred_txt = "d_inf > 1.0d";
++    __gen_e_acsl_assert_data_2.file = "non_finite_float.c";
++    __gen_e_acsl_assert_data_2.fct = "main";
++    __gen_e_acsl_assert_data_2.line = 72;
++    __e_acsl_assert(d_inf > 1.,& __gen_e_acsl_assert_data_2);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
++  }
++  /*@ assert d_inf > 1.0d; */ ;
++  double ok_d = 2.5;
++  float ok_f = 1.5f;
++  {
++    __e_acsl_mpq_t __gen_e_acsl_ok_d;
++    __e_acsl_mpq_t __gen_e_acsl_;
++    int __gen_e_acsl_gt;
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_3 =
++      {.values = (void *)0};
++    __gmpq_init(__gen_e_acsl_ok_d);
++    __e_acsl_mpq_set_d(__gen_e_acsl_ok_d,ok_d);
++    __gmpq_init(__gen_e_acsl_);
++    __gmpq_set_str(__gen_e_acsl_,"01/10",10);
++    __gen_e_acsl_gt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_ok_d),
++                                 (__e_acsl_mpq_struct const *)(__gen_e_acsl_));
++    __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_3,"ok_d",ok_d);
++    __gen_e_acsl_assert_data_3.blocking = 1;
++    __gen_e_acsl_assert_data_3.kind = "Assertion";
++    __gen_e_acsl_assert_data_3.pred_txt = "ok_d > 0.1";
++    __gen_e_acsl_assert_data_3.file = "non_finite_float.c";
++    __gen_e_acsl_assert_data_3.fct = "main";
++    __gen_e_acsl_assert_data_3.line = 76;
++    __e_acsl_assert(__gen_e_acsl_gt > 0,& __gen_e_acsl_assert_data_3);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_3);
++    __gmpq_clear(__gen_e_acsl_ok_d);
++    __gmpq_clear(__gen_e_acsl_);
++  }
++  /*@ assert ok_d > 0.1; */ ;
++  {
++    __e_acsl_mpq_t __gen_e_acsl_ok_f;
++    __e_acsl_mpq_t __gen_e_acsl__2;
++    int __gen_e_acsl_gt_2;
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_4 =
++      {.values = (void *)0};
++    __gmpq_init(__gen_e_acsl_ok_f);
++    __e_acsl_mpq_set_d(__gen_e_acsl_ok_f,(double)ok_f);
++    __gmpq_init(__gen_e_acsl__2);
++    __gmpq_set_str(__gen_e_acsl__2,"01/10",10);
++    __gen_e_acsl_gt_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_ok_f),
++                                   (__e_acsl_mpq_struct const *)(__gen_e_acsl__2));
++    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_4,"ok_f",ok_f);
++    __gen_e_acsl_assert_data_4.blocking = 1;
++    __gen_e_acsl_assert_data_4.kind = "Assertion";
++    __gen_e_acsl_assert_data_4.pred_txt = "ok_f > 0.1";
++    __gen_e_acsl_assert_data_4.file = "non_finite_float.c";
++    __gen_e_acsl_assert_data_4.fct = "main";
++    __gen_e_acsl_assert_data_4.line = 77;
++    __e_acsl_assert(__gen_e_acsl_gt_2 > 0,& __gen_e_acsl_assert_data_4);
++    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_4);
++    __gmpq_clear(__gen_e_acsl_ok_f);
++    __gmpq_clear(__gen_e_acsl__2);
++  }
++  /*@ assert ok_f > 0.1; */ ;
++  __e_acsl_memory_clean();
++  return fail;
++}
++
++
+diff --git a/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c b/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c
+index fd8b6395..0fb0d9fe 100644
+--- a/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c
++++ b/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c
+@@ -95,7 +95,7 @@ int main(void)
+     __gen_e_acsl__5 = __gmpq_get_d((__e_acsl_mpq_struct const *)(__gen_e_acsl__4));
+     __gmpq_init(__gen_e_acsl__6);
+     /*@ assert Eva: is_nan_or_infinite: \is_finite(__gen_e_acsl__5); */
+-    __gmpq_set_d(__gen_e_acsl__6,__gen_e_acsl__5);
++    __e_acsl_mpq_set_d(__gen_e_acsl__6,__gen_e_acsl__5);
+     __gen_e_acsl_ne = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl__6),
+                                  (__e_acsl_mpq_struct const *)(__gen_e_acsl__4));
+     __gen_e_acsl_assert_data_4.blocking = 1;
+@@ -149,7 +149,7 @@ int main(void)
+     __gen_e_acsl__11 = __gmpq_get_d((__e_acsl_mpq_struct const *)(__gen_e_acsl__10));
+     __gmpq_init(__gen_e_acsl__12);
+     /*@ assert Eva: is_nan_or_infinite: \is_finite(__gen_e_acsl__11); */
+-    __gmpq_set_d(__gen_e_acsl__12,__gen_e_acsl__11);
++    __e_acsl_mpq_set_d(__gen_e_acsl__12,__gen_e_acsl__11);
+     __gmpq_init(__gen_e_acsl__13);
+     __gmpq_set_str(__gen_e_acsl__13,"1",10);
+     __gmpq_init(__gen_e_acsl__14);
+@@ -229,11 +229,11 @@ int main(void)
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_8 =
+       {.values = (void *)0};
+     __gmpq_init(__gen_e_acsl_sum);
+-    __gmpq_set_d(__gen_e_acsl_sum,(double)sum);
++    __e_acsl_mpq_set_d(__gen_e_acsl_sum,(double)sum);
+     __gmpq_init(__gen_e_acsl_x);
+-    __gmpq_set_d(__gen_e_acsl_x,(double)x);
++    __e_acsl_mpq_set_d(__gen_e_acsl_x,(double)x);
+     __gmpq_init(__gen_e_acsl_y);
+-    __gmpq_set_d(__gen_e_acsl_y,(double)y);
++    __e_acsl_mpq_set_d(__gen_e_acsl_y,(double)y);
+     __gmpq_init(__gen_e_acsl_mul);
+     __gmpq_mul(__gen_e_acsl_mul,
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_x),
+@@ -358,7 +358,7 @@ int main(void)
+     __gmpq_init(__gen_e_acsl_vl);
+     __gmpq_set_si(__gen_e_acsl_vl,vl,1UL);
+     __gmpq_init(__gen_e_acsl_vd);
+-    __gmpq_set_d(__gen_e_acsl_vd,vd);
++    __e_acsl_mpq_set_d(__gen_e_acsl_vd,vd);
+     __gen_e_acsl_gt_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_vl),
+                                    (__e_acsl_mpq_struct const *)(__gen_e_acsl_vd));
+     __e_acsl_assert_register_long(& __gen_e_acsl_assert_data_12,"vl",0,vl);
+@@ -394,11 +394,11 @@ double __gen_e_acsl_avg(double a, double b)
+     __e_acsl_mpq_t __gen_e_acsl_b;
+     __e_acsl_mpq_t __gen_e_acsl_a;
+     __gmpq_init(__gen_e_acsl_b);
+-    __gmpq_set_d(__gen_e_acsl_b,b);
++    __e_acsl_mpq_set_d(__gen_e_acsl_b,b);
+     __gmpq_init(__gen_e_acsl_at);
+     __gmpq_set(__gen_e_acsl_at,(__e_acsl_mpq_struct const *)(__gen_e_acsl_b));
+     __gmpq_init(__gen_e_acsl_a);
+-    __gmpq_set_d(__gen_e_acsl_a,a);
++    __e_acsl_mpq_set_d(__gen_e_acsl_a,a);
+     __gmpq_init(__gen_e_acsl_at_2);
+     __gmpq_set(__gen_e_acsl_at_2,
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_a));
+@@ -439,7 +439,7 @@ double __gen_e_acsl_avg(double a, double b)
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_avg_real),
+                (__e_acsl_mpq_struct const *)(__gen_e_acsl_delta_2));
+     __gmpq_init(__gen_e_acsl___retres);
+-    __gmpq_set_d(__gen_e_acsl___retres,__retres);
++    __e_acsl_mpq_set_d(__gen_e_acsl___retres,__retres);
+     __gen_e_acsl_lt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_sub),
+                                  (__e_acsl_mpq_struct const *)(__gen_e_acsl___retres));
+     __e_acsl_assert_register_mpq(& __gen_e_acsl_assert_data,"avg_real",
+@@ -454,7 +454,7 @@ double __gen_e_acsl_avg(double a, double b)
+       __e_acsl_mpq_t __gen_e_acsl_add_2;
+       int __gen_e_acsl_lt_2;
+       __gmpq_init(__gen_e_acsl___retres_2);
+-      __gmpq_set_d(__gen_e_acsl___retres_2,__retres);
++      __e_acsl_mpq_set_d(__gen_e_acsl___retres_2,__retres);
+       __gmpq_init(__gen_e_acsl_delta_3);
+       __gmpq_set_si(__gen_e_acsl_delta_3,(long)__gen_e_acsl_delta,1UL);
+       __gmpq_init(__gen_e_acsl_add_2);
+diff --git a/plugins/e-acsl/tests/arith/oracle/non_finite_float.0.res.oracle b/plugins/e-acsl/tests/arith/oracle/non_finite_float.0.res.oracle
+new file mode 100644
+index 00000000..43604b42
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/oracle/non_finite_float.0.res.oracle
+@@ -0,0 +1,63 @@
++[e-acsl] beginning translation.
++[e-acsl] translation done in project "e-acsl".
++[kernel:annot:missing-spec] non_finite_float.c:51: Warning: 
++  Neither code nor specification for function fork, generating default assigns.
++  See -generated-spec-* options for more info.
++[eva:alarm] non_finite_float.c:9: Warning: 
++  non-finite double value. assert \is_finite(d);
++[eva:alarm] non_finite_float.c:9: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:9: Warning: assertion got status unknown.
++[kernel:annot:missing-spec] non_finite_float.c:54: Warning: 
++  Neither code nor specification for function _exit, generating default
++  assigns. See -generated-spec-* options for more info.
++[kernel:annot:missing-spec] non_finite_float.c:57: Warning: 
++  Neither code nor specification for function waitpid, generating default
++  assigns. See -generated-spec-* options for more info.
++[eva:alarm] non_finite_float.c:13: Warning: 
++  non-finite double value.
++  assert \is_finite(tmp_0);
++  (tmp_0 from __builtin_inf())
++[eva:alarm] non_finite_float.c:14: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:14: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:19: Warning: 
++  non-finite double value. assert \is_finite(d_1);
++[eva:alarm] non_finite_float.c:19: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:19: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:24: Warning: 
++  non-finite float value. assert \is_finite(f);
++[eva:alarm] non_finite_float.c:24: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:24: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:28: Warning: 
++  non-finite float value.
++  assert \is_finite(tmp_3);
++  (tmp_3 from __builtin_inff())
++[eva:alarm] non_finite_float.c:29: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:29: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:34: Warning: 
++  non-finite float value. assert \is_finite(f_1);
++[eva:alarm] non_finite_float.c:34: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:34: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:39: Warning: 
++  non-finite double value. assert \is_finite(d_2);
++[eva:alarm] non_finite_float.c:39: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:39: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:44: Warning: 
++  non-finite double value. assert \is_finite(d_3);
++[eva:alarm] non_finite_float.c:44: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:44: Warning: assertion got status unknown.
++[eva:alarm] non_finite_float.c:72: Warning: 
++  non-finite double value. assert \is_finite(d_inf);
++[eva:alarm] non_finite_float.c:72: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:76: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] non_finite_float.c:77: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
+diff --git a/plugins/e-acsl/tests/arith/oracle_dev/non_finite_float.0.e-acsl.err.log b/plugins/e-acsl/tests/arith/oracle_dev/non_finite_float.0.e-acsl.err.log
+new file mode 100644
+index 00000000..8fd69db4
+--- /dev/null
++++ b/plugins/e-acsl/tests/arith/oracle_dev/non_finite_float.0.e-acsl.err.log
+@@ -0,0 +1,8 @@
++Non-finite floating-point value (+inf) cannot be converted to rational
++Non-finite floating-point value (-inf) cannot be converted to rational
++Non-finite floating-point value (NaN) cannot be converted to rational
++Non-finite floating-point value (+inf) cannot be converted to rational
++Non-finite floating-point value (-inf) cannot be converted to rational
++Non-finite floating-point value (NaN) cannot be converted to rational
++Non-finite floating-point value (+inf) cannot be converted to rational
++Non-finite floating-point value (+inf) cannot be converted to rational
+diff --git a/plugins/e-acsl/tests/bts/oracle/gen_bts1307.0.c b/plugins/e-acsl/tests/bts/oracle/gen_bts1307.0.c
+index 9daeb560..3eb1f32f 100644
+--- a/plugins/e-acsl/tests/bts/oracle/gen_bts1307.0.c
++++ b/plugins/e-acsl/tests/bts/oracle/gen_bts1307.0.c
+@@ -619,7 +619,7 @@ void __gen_e_acsl_bar(float *Mtmin_in, float *Mwmin, float *Mtmin_out)
+           __e_acsl_assert_clean(& __gen_e_acsl_assert_data_22);
+         }
+         __gmpq_init(__gen_e_acsl_);
+-        __gmpq_set_d(__gen_e_acsl_,(double)*__gen_e_acsl_at_10);
++        __e_acsl_mpq_set_d(__gen_e_acsl_,(double)*__gen_e_acsl_at_10);
+         __gmpq_init(__gen_e_acsl__2);
+         __gmpq_set_str(__gen_e_acsl__2,"085/100",10);
+         __e_acsl_assert_data_t __gen_e_acsl_assert_data_23 =
+@@ -650,7 +650,7 @@ void __gen_e_acsl_bar(float *Mtmin_in, float *Mwmin, float *Mtmin_out)
+           __e_acsl_assert_clean(& __gen_e_acsl_assert_data_23);
+         }
+         __gmpq_init(__gen_e_acsl__3);
+-        __gmpq_set_d(__gen_e_acsl__3,(double)*__gen_e_acsl_at_7);
++        __e_acsl_mpq_set_d(__gen_e_acsl__3,(double)*__gen_e_acsl_at_7);
+         __gmpq_init(__gen_e_acsl_mul);
+         __gmpq_mul(__gen_e_acsl_mul,
+                    (__e_acsl_mpq_struct const *)(__gen_e_acsl__2),
+@@ -739,7 +739,7 @@ void __gen_e_acsl_bar(float *Mtmin_in, float *Mwmin, float *Mtmin_out)
+           __e_acsl_assert_clean(& __gen_e_acsl_assert_data_25);
+         }
+         __gmpq_init(__gen_e_acsl__5);
+-        __gmpq_set_d(__gen_e_acsl__5,(double)*__gen_e_acsl_at);
++        __e_acsl_mpq_set_d(__gen_e_acsl__5,(double)*__gen_e_acsl_at);
+         __gmpq_init(__gen_e_acsl_mul_2);
+         __gmpq_mul(__gen_e_acsl_mul_2,
+                    (__e_acsl_mpq_struct const *)(__gen_e_acsl__4),
+@@ -1110,7 +1110,7 @@ void __gen_e_acsl_foo(float *Mtmax_in, float *Mwmax, float *Mtmax_out)
+         __e_acsl_assert_clean(& __gen_e_acsl_assert_data_14);
+       }
+       __gmpq_init(__gen_e_acsl_);
+-      __gmpq_set_d(__gen_e_acsl_,(double)*__gen_e_acsl_at_7);
++      __e_acsl_mpq_set_d(__gen_e_acsl_,(double)*__gen_e_acsl_at_7);
+       __e_acsl_assert_data_t __gen_e_acsl_assert_data_15 =
+         {.values = (void *)0};
+       __gen_e_acsl_valid_read_2 = __e_acsl_valid_read((void *)__gen_e_acsl_at_6,
+@@ -1139,7 +1139,7 @@ void __gen_e_acsl_foo(float *Mtmax_in, float *Mwmax, float *Mtmax_out)
+         __e_acsl_assert_clean(& __gen_e_acsl_assert_data_15);
+       }
+       __gmpq_init(__gen_e_acsl__2);
+-      __gmpq_set_d(__gen_e_acsl__2,(double)*__gen_e_acsl_at_4);
++      __e_acsl_mpq_set_d(__gen_e_acsl__2,(double)*__gen_e_acsl_at_4);
+       __gmpq_init(__gen_e_acsl__3);
+       __gmpq_set_d(__gen_e_acsl__3,5.);
+       __gmpq_init(__gen_e_acsl__4);
+@@ -1188,7 +1188,7 @@ void __gen_e_acsl_foo(float *Mtmax_in, float *Mwmax, float *Mtmax_out)
+         __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
+       }
+       __gmpq_init(__gen_e_acsl__5);
+-      __gmpq_set_d(__gen_e_acsl__5,(double)*__gen_e_acsl_at);
++      __e_acsl_mpq_set_d(__gen_e_acsl__5,(double)*__gen_e_acsl_at);
+       __gmpq_init(__gen_e_acsl_mul);
+       __gmpq_mul(__gen_e_acsl_mul,
+                  (__e_acsl_mpq_struct const *)(__gen_e_acsl_div),
+diff --git a/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c b/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c
+index e3bbcd96..5abb0625 100644
+--- a/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c
++++ b/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c
+@@ -487,7 +487,7 @@ int main(void)
+     __gmpq_set_str(__gen_e_acsl__7,"0499999/1000000",10);
+     __gen_e_acsl_f2_2 = __gen_e_acsl_f2(d);
+     __gmpq_init(__gen_e_acsl_app);
+-    __gmpq_set_d(__gen_e_acsl_app,__gen_e_acsl_f2_2);
++    __e_acsl_mpq_set_d(__gen_e_acsl_app,__gen_e_acsl_f2_2);
+     __gen_e_acsl_lt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl__7),
+                                  (__e_acsl_mpq_struct const *)(__gen_e_acsl_app));
+     __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_13,"d",d);
+@@ -500,7 +500,7 @@ int main(void)
+       int __gen_e_acsl_lt_2;
+       __gen_e_acsl_f2_4 = __gen_e_acsl_f2(d);
+       __gmpq_init(__gen_e_acsl_app_2);
+-      __gmpq_set_d(__gen_e_acsl_app_2,__gen_e_acsl_f2_4);
++      __e_acsl_mpq_set_d(__gen_e_acsl_app_2,__gen_e_acsl_f2_4);
+       __gmpq_init(__gen_e_acsl__9);
+       __gmpq_set_str(__gen_e_acsl__9,"0500001/1000000",10);
+       __gen_e_acsl_lt_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_app_2),
+@@ -1306,7 +1306,7 @@ double __gen_e_acsl_f2(double x)
+   __gmpq_init(__gen_e_acsl__8);
+   __gmpq_set_str(__gen_e_acsl__8,"1",10);
+   __gmpq_init(__gen_e_acsl_x_3);
+-  __gmpq_set_d(__gen_e_acsl_x_3,x);
++  __e_acsl_mpq_set_d(__gen_e_acsl_x_3,x);
+   __e_acsl_assert_data_t __gen_e_acsl_assert_data_14 = {.values = (void *)0};
+   __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_14,"x",x);
+   /*@ assert E_ACSL: "division by zero": x != 0; */
+@@ -1366,9 +1366,9 @@ void __gen_e_acsl_over(__e_acsl_mpq_t *__retres_arg, double a, double b)
+   __e_acsl_mpq_t __gen_e_acsl_b;
+   __e_acsl_mpq_t __gen_e_acsl_div_4;
+   __gmpq_init(__gen_e_acsl_a);
+-  __gmpq_set_d(__gen_e_acsl_a,a);
++  __e_acsl_mpq_set_d(__gen_e_acsl_a,a);
+   __gmpq_init(__gen_e_acsl_b);
+-  __gmpq_set_d(__gen_e_acsl_b,b);
++  __e_acsl_mpq_set_d(__gen_e_acsl_b,b);
+   __e_acsl_assert_data_t __gen_e_acsl_assert_data_22 = {.values = (void *)0};
+   __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_22,"b",b);
+   /*@ assert E_ACSL: "division by zero": b != 0; */
+@@ -2051,7 +2051,7 @@ double __gen_e_acsl_f6_here(double *x)
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_18);
+   }
+   __gmpq_init(__gen_e_acsl__11);
+-  __gmpq_set_d(__gen_e_acsl__11,*x);
++  __e_acsl_mpq_set_d(__gen_e_acsl__11,*x);
+   __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 = {.values = (void *)0};
+   __e_acsl_assert_register_double(& __gen_e_acsl_assert_data_19,"*x",*x);
+   /*@ assert E_ACSL: "division by zero": *x != 0; */
+diff --git a/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c b/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c
+index 4a230390..645d03e1 100644
+--- a/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c
++++ b/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c
+@@ -579,7 +579,7 @@ int main(void)
+     __gmpq_init(__gen_e_acsl__14);
+     __gmpq_set_str(__gen_e_acsl__14,"0499999/1000000",10);
+     __gmpq_init(__gen_e_acsl_d);
+-    __gmpq_set_d(__gen_e_acsl_d,d);
++    __e_acsl_mpq_set_d(__gen_e_acsl_d,d);
+     __gen_e_acsl_f2(& __gen_e_acsl_f2_2,
+                     (__e_acsl_mpq_struct *)__gen_e_acsl_d);
+     __gen_e_acsl_lt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl__14),
+@@ -593,7 +593,7 @@ int main(void)
+       __e_acsl_mpq_t __gen_e_acsl__17;
+       int __gen_e_acsl_lt_2;
+       __gmpq_init(__gen_e_acsl_d_2);
+-      __gmpq_set_d(__gen_e_acsl_d_2,d);
++      __e_acsl_mpq_set_d(__gen_e_acsl_d_2,d);
+       __gen_e_acsl_f2(& __gen_e_acsl_f2_4,
+                       (__e_acsl_mpq_struct *)__gen_e_acsl_d_2);
+       __gmpq_init(__gen_e_acsl__17);
+@@ -630,7 +630,7 @@ int main(void)
+     __e_acsl_assert_data_t __gen_e_acsl_assert_data_15 =
+       {.values = (void *)0};
+     __gmpq_init(__gen_e_acsl_d_3);
+-    __gmpq_set_d(__gen_e_acsl_d_3,d);
++    __e_acsl_mpq_set_d(__gen_e_acsl_d_3,d);
+     __gen_e_acsl_f2(& __gen_e_acsl_f2_6,
+                     (__e_acsl_mpq_struct *)__gen_e_acsl_d_3);
+     __gmpq_init(__gen_e_acsl__18);
+@@ -1594,7 +1594,7 @@ void __gen_e_acsl_f2(__e_acsl_mpq_t *__retres_arg, __e_acsl_mpq_struct * x)
+   __gen_e_acsl_cast = __gmpq_get_d((__e_acsl_mpq_struct const *)(__gen_e_acsl_div));
+   __gmpq_init(*__retres_arg);
+   /*@ assert Eva: is_nan_or_infinite: \is_finite(__gen_e_acsl_cast); */
+-  __gmpq_set_d(*__retres_arg,__gen_e_acsl_cast);
++  __e_acsl_mpq_set_d(*__retres_arg,__gen_e_acsl_cast);
+   __gmpq_clear(__gen_e_acsl__15);
+   __gmpq_clear(__gen_e_acsl__16);
+   __gmpq_clear(__gen_e_acsl_div);
+@@ -2558,10 +2558,10 @@ void __gen_e_acsl_f6_here(__e_acsl_mpq_t *__retres_arg, double *x)
+     __e_acsl_assert_clean(& __gen_e_acsl_assert_data_18);
+   }
+   __gmpq_init(__gen_e_acsl__22);
+-  __gmpq_set_d(__gen_e_acsl__22,*x);
++  __e_acsl_mpq_set_d(__gen_e_acsl__22,*x);
+   __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 = {.values = (void *)0};
+   __gmpq_init(__gen_e_acsl__23);
+-  __gmpq_set_d(__gen_e_acsl__23,*x);
++  __e_acsl_mpq_set_d(__gen_e_acsl__23,*x);
+   __gmpq_init(__gen_e_acsl__24);
+   __gmpq_set_str(__gen_e_acsl__24,"0",10);
+   __gen_e_acsl_ne_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl__23),
+@@ -2586,7 +2586,7 @@ void __gen_e_acsl_f6_here(__e_acsl_mpq_t *__retres_arg, double *x)
+   __gen_e_acsl_cast_2 = __gmpq_get_d((__e_acsl_mpq_struct const *)(__gen_e_acsl_div_2));
+   __gmpq_init(*__retres_arg);
+   /*@ assert Eva: is_nan_or_infinite: \is_finite(__gen_e_acsl_cast_2); */
+-  __gmpq_set_d(*__retres_arg,__gen_e_acsl_cast_2);
++  __e_acsl_mpq_set_d(*__retres_arg,__gen_e_acsl_cast_2);
+   __gmpq_clear(__gen_e_acsl__19);
+   __gmpz_clear(__gen_e_acsl__20);
+   __gmpq_clear(__gen_e_acsl__22);
+-- 
+2.47.3
+

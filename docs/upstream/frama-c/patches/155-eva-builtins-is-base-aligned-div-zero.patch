@@ -1,0 +1,123 @@
+From 0bbc42d98296d2e9553df9170cad41f7e377f846 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 21:04:42 +0000
+Subject: [PATCH] [eva] builtins: guard Frama_C_is_base_aligned against
+ non-positive alignment
+
+is_aligned_by computed Z.erem (Z.of_int (Base.alignof base)) alignment without checking alignment > 0, raising an uncaught Division_by_zero whenever the second argument of Frama_C_is_base_aligned contains 0.
+
+Guard is_aligned_by with Z.gt alignment Z.zero so zero or negative alignments return false and Frama_C_is_base_aligned falls back to {0; 1} instead of crashing.
+
+Add regression test plugins/eva/tests/builtins/is_base_aligned.c.
+---
+ .../eva/src/domains/cvalue/builtins_memory.ml |  1 +
+ plugins/eva/tests/builtins/is_base_aligned.c  | 16 +++++
+ .../oracle/is_base_aligned.0.res.oracle       | 61 +++++++++++++++++++
+ 3 files changed, 78 insertions(+)
+ create mode 100644 plugins/eva/tests/builtins/is_base_aligned.c
+ create mode 100644 plugins/eva/tests/builtins/oracle/is_base_aligned.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins_memory.ml b/plugins/eva/src/domains/cvalue/builtins_memory.ml
+index 235e7acb..68735825 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_memory.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_memory.ml
+@@ -582,6 +582,7 @@ let () = register_builtin ~replace:"memset" "Frama_C_memset" frama_c_memset
+ (* -------------------------------------------------------------------------- *)
+ 
+ let is_aligned_by base alignment =
++  Z.gt alignment Z.zero &&
+   Z.is_zero (Z.erem (Z.of_int (Base.alignof base)) alignment)
+ 
+ let frama_C_is_base_aligned _state = function
+diff --git a/plugins/eva/tests/builtins/is_base_aligned.c b/plugins/eva/tests/builtins/is_base_aligned.c
+new file mode 100644
+index 00000000..def7513c
+--- /dev/null
++++ b/plugins/eva/tests/builtins/is_base_aligned.c
+@@ -0,0 +1,16 @@
++/* run.config*
++*/
++#include <__fc_builtin.h>
++
++int Frama_C_is_base_aligned(const void *p, size_t align);
++
++int main(void) {
++  int x = 1;
++  size_t a_ok = Frama_C_size_t_interval(2, 4);
++  size_t a_zero = Frama_C_size_t_interval(0, 4);
++  int r_four = Frama_C_is_base_aligned(&x, 4);
++  int r_ok = Frama_C_is_base_aligned(&x, a_ok);
++  int r_zero = Frama_C_is_base_aligned(&x, 0);
++  int r_itv = Frama_C_is_base_aligned(&x, a_zero);
++  return r_four + r_ok + r_zero + r_itv;
++}
+diff --git a/plugins/eva/tests/builtins/oracle/is_base_aligned.0.res.oracle b/plugins/eva/tests/builtins/oracle/is_base_aligned.0.res.oracle
+new file mode 100644
+index 00000000..d0da811c
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/is_base_aligned.0.res.oracle
+@@ -0,0 +1,61 @@
++[kernel] Parsing is_base_aligned.c (with preprocessing)
++[kernel:annot:missing-spec] is_base_aligned.c:5: Warning: 
++  Neither code nor specification for function Frama_C_is_base_aligned,
++  generating default assigns. See -generated-spec-* options for more info.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from is_base_aligned.c:9.
++[eva] using specification for function Frama_C_size_t_interval
++[eva:progress] is_base_aligned.c:9: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] 
++  computing for function Frama_C_size_t_interval <- main.
++  Called from is_base_aligned.c:10.
++[eva:progress] is_base_aligned.c:10: 
++  function Frama_C_size_t_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_size_t_interval
++[eva:progress] is_base_aligned.c:11: Call to builtin Frama_C_is_base_aligned
++[eva:progress] is_base_aligned.c:12: Call to builtin Frama_C_is_base_aligned
++[eva:progress] is_base_aligned.c:13: Call to builtin Frama_C_is_base_aligned
++[eva:progress] is_base_aligned.c:14: Call to builtin Frama_C_is_base_aligned
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++  x ∈ {1}
++  a_ok ∈ {2; 3; 4}
++  a_zero ∈ {0; 1; 2; 3; 4}
++  r_four ∈ {1}
++  r_ok ∈ {0; 1}
++  r_zero ∈ {0; 1}
++  r_itv ∈ {0; 1}
++  __retres ∈ {1; 2; 3; 4}
++[from] Computing for function main
++[from] Computing for function Frama_C_size_t_interval <-main
++[from] Done for function Frama_C_size_t_interval
++[from] Computing for function Frama_C_is_base_aligned <-main
++[from] Done for function Frama_C_is_base_aligned
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function Frama_C_is_base_aligned:
++  \result FROM align; x
++[from] Function Frama_C_size_t_interval:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source; min; max
++[from] Function main:
++  Frama_C_entropy_source FROM Frama_C_entropy_source (and SELF)
++  \result FROM Frama_C_entropy_source
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    Frama_C_entropy_source; x; a_ok; a_zero; r_four; r_ok; r_zero; r_itv;
++    __retres
++[inout] Inputs for function main:
++    Frama_C_entropy_source
+-- 
+2.47.3
+

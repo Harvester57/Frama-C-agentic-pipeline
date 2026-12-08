@@ -1,0 +1,113 @@
+From 8f791de7901390bf9e2859a9d7ba0781715333ad Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:54:09 +0000
+Subject: [PATCH] [kernel] Memory_zone.of_bases: do not include the bit past
+ the end of each base
+
+Memory_zone.of_bases built the interval of each base with
+Int_Intervals.inject_bounds Z.zero size. The bounds are inclusive, so
+the zone of a base of size bits ran from bit 0 to bit size, one bit
+past the end of the base: of_bases {int x} was x[0..32] instead of
+x[0..31].
+
+- Use size - 1 as upper bound, and bind nothing for a base of size 0.
+- Add regression test tests/misc/memory_zone_of_bases.i.
+---
+ .../services/abstract_interp/memory_zone.ml   | 15 ++++++----
+ tests/misc/memory_zone_of_bases.i             |  5 ++++
+ tests/misc/memory_zone_of_bases.ml            | 29 +++++++++++++++++++
+ .../oracle/memory_zone_of_bases.0.res.oracle  |  7 +++++
+ 4 files changed, 51 insertions(+), 5 deletions(-)
+ create mode 100644 tests/misc/memory_zone_of_bases.i
+ create mode 100644 tests/misc/memory_zone_of_bases.ml
+ create mode 100644 tests/misc/oracle/memory_zone_of_bases.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/memory_zone.ml b/src/kernel/services/abstract_interp/memory_zone.ml
+index 836c5362..21c9e7c6 100644
+--- a/src/kernel/services/abstract_interp/memory_zone.ml
++++ b/src/kernel/services/abstract_interp/memory_zone.ml
+@@ -66,12 +66,17 @@ let mem_base b = function
+ let get_bases = get_keys
+ 
+ let of_bases bases =
+-  let f base _ =
+-    match Base.bits_sizeof base with
+-    | `Top -> Int_Intervals.top
+-    | `Value size -> Int_Intervals.inject_bounds Z.zero size
++  (* The bounds of an interval are inclusive: the last bit of a base of [size]
++     bits is [size - 1]. A base of size 0 has no bits. *)
++  let add_base base acc =
++    let bits =
++      match Base.bits_sizeof base with
++      | `Top -> Int_Intervals.top
++      | `Value size -> Int_Intervals.inject_bounds Z.zero (Z.pred size)
++    in
++    join (inject base bits) acc
+   in
+-  Map (M.from_shape f bases)
++  Base.Hptset.fold add_base bases bottom
+ 
+ let shape x = x
+ 
+diff --git a/tests/misc/memory_zone_of_bases.i b/tests/misc/memory_zone_of_bases.i
+new file mode 100644
+index 00000000..bad225d3
+--- /dev/null
++++ b/tests/misc/memory_zone_of_bases.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Memory_zone.of_bases must be the bits of the given bases, without the bit past their end.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/memory_zone_of_bases.ml b/tests/misc/memory_zone_of_bases.ml
+new file mode 100644
+index 00000000..bba11f45
+--- /dev/null
++++ b/tests/misc/memory_zone_of_bases.ml
+@@ -0,0 +1,29 @@
++let g32 = Base.of_varinfo (Cil.makeGlobalVar "of_bases_g32" Cil_const.intType)
++let g8 = Base.of_varinfo (Cil.makeGlobalVar "of_bases_g8" Cil_const.charType)
++
++let pretty fmt zone =
++  let pp_base base intervals () =
++    Format.fprintf fmt " %a%a" Base.pretty base Int_Intervals.pretty intervals
++  in
++  Memory_zone.fold_i pp_base zone ()
++
++let check label bases =
++  let zone = Memory_zone.of_bases bases in
++  (* The bits of the whole variables. *)
++  let expected =
++    Base.Hptset.fold
++      (fun b acc ->
++         Memory_zone.join acc (Locations.enumerate_bits (Locations.of_base b)))
++      bases Memory_zone.bottom
++  in
++  let ok = Memory_zone.equal zone expected in
++  Format.printf "%s: of_bases =%s@." label (Format.asprintf "%a" pretty zone);
++  Format.printf "%s: expected =%s (ok: %b)@."
++    label (Format.asprintf "%a" pretty expected) ok
++
++let run () =
++  check "int" (Base.Hptset.singleton g32);
++  check "char" (Base.Hptset.singleton g8);
++  check "both" (Base.Hptset.add g8 (Base.Hptset.singleton g32))
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/memory_zone_of_bases.0.res.oracle b/tests/misc/oracle/memory_zone_of_bases.0.res.oracle
+new file mode 100644
+index 00000000..1c4ff882
+--- /dev/null
++++ b/tests/misc/oracle/memory_zone_of_bases.0.res.oracle
+@@ -0,0 +1,7 @@
++[kernel] Parsing memory_zone_of_bases.i (no preprocessing)
++int: of_bases = of_bases_g32{[0..31]}
++int: expected = of_bases_g32{[0..31]} (ok: true)
++char: of_bases = of_bases_g8{[0..7]}
++char: expected = of_bases_g8{[0..7]} (ok: true)
++both: of_bases = of_bases_g32{[0..31]} of_bases_g8{[0..7]}
++both: expected = of_bases_g32{[0..31]} of_bases_g8{[0..7]} (ok: true)
+-- 
+2.47.3
+

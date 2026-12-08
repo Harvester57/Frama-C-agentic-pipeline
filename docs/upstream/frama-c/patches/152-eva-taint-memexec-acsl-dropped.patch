@@ -1,0 +1,366 @@
+From 814ef9b838ac3f3eca3c99212f58b9c5101eed01 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 18:01:09 +0000
+Subject: [PATCH] [eva] taint: preserve ACSL-tainted bases across MemExec cache
+
+Mem_exec.store_computed_call calls Domain.filter all_output_bases using Inout's C outputs. Because Inout does not track Eva's ACSL taint annotations (/*@ taint g; */), Taint_domain.filter stripped newly tainted globals outside C outputs from cached call outputs, so subsequent MemExec cache hits lost their taint.
+
+- Track bases tainted by ACSL annotations during the current call in MultiTaint.acsl_bases (cleared on start_call, merged and recursion-reverted on finalize_call, pruned on remove_bases, and retained by filter).
+- Add regression test plugins/eva/tests/value/taint_memexec_acsl.c.
+---
+ plugins/eva/src/domains/taint_domain.ml       | 158 ++++++++++++++++--
+ .../oracle/taint_memexec_acsl.0.res.oracle    |  69 ++++++++
+ plugins/eva/tests/value/taint_memexec_acsl.c  |  36 ++++
+ 3 files changed, 250 insertions(+), 13 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/taint_memexec_acsl.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/taint_memexec_acsl.c
+
+diff --git a/plugins/eva/src/domains/taint_domain.ml b/plugins/eva/src/domains/taint_domain.ml
+index 96a3b3a6..a7c1d309 100644
+--- a/plugins/eva/src/domains/taint_domain.ml
++++ b/plugins/eva/src/domains/taint_domain.ml
+@@ -327,19 +327,104 @@ module LatticeMultiTaint = struct
+           LatticeSingleTaint.is_included state1 state2 && acc) t1 t2 true
+   end
+ 
+-  include TaintNamespace
+-  include Lattice_bounds.Top.Bound_Lattice (TaintNamespace)
++  module MultiTaint = struct
++    type multi_state = {
++      map: TaintNamespace.t;
++      (* Bases tainted by ACSL annotations during the current call; retained
++         by MemExec [filter] even when absent from C [Inout] outputs. *)
++      acsl_bases: Base.SetLattice.t;
++    }
++
++    include Datatype.Make_with_collections (struct
++        include Datatype.Serializable_undefined
++
++        type t = multi_state
++
++        let name = "multi-taint"
++
++        let reprs =
++          [ { map = TaintNamespace.empty;
++              acsl_bases = Base.SetLattice.empty; } ]
++
++        let structural_descr =
++          Structural_descr.t_record
++            [| TaintNamespace.packed_descr; Base.SetLattice.packed_descr |]
++
++        let compare t1 t2 =
++          let c = TaintNamespace.compare t1.map t2.map in
++          if c = 0 then Base.SetLattice.compare t1.acsl_bases t2.acsl_bases
++          else c
++
++        let equal = Datatype.from_compare
++
++        let pretty fmt t = TaintNamespace.pretty fmt t.map
++
++        let hash t =
++          TaintNamespace.hash t.map + (299 * Base.SetLattice.hash t.acsl_bases)
++
++        let copy c = c
++      end)
++
++    let empty_state =
++      { map = TaintNamespace.empty; acsl_bases = Base.SetLattice.empty }
++
++    let join t1 t2 =
++      { map = TaintNamespace.join t1.map t2.map;
++        acsl_bases = Base.SetLattice.join t1.acsl_bases t2.acsl_bases; }
++
++    let widen kf stmt t1 t2 =
++      { map = TaintNamespace.widen kf stmt t1.map t2.map;
++        acsl_bases = Base.SetLattice.join t1.acsl_bases t2.acsl_bases; }
++
++    let narrow t1 t2 =
++      { map = TaintNamespace.narrow t1.map t2.map;
++        acsl_bases = Base.SetLattice.narrow t1.acsl_bases t2.acsl_bases; }
++
++    let is_included t1 t2 =
++      TaintNamespace.is_included t1.map t2.map
++      && Base.SetLattice.is_included t1.acsl_bases t2.acsl_bases
++  end
++
++  include MultiTaint
++  include Lattice_bounds.Top.Bound_Lattice (MultiTaint)
+   let name = "taint"
+ 
+-  let empty = `Value TaintNamespace.empty
++  let empty = `Value MultiTaint.empty_state
++
++  let find_or_empty key t = TaintNamespace.find_or_empty key t.MultiTaint.map
++
++  let add name state t =
++    { t with MultiTaint.map = TaintNamespace.add name state t.MultiTaint.map }
++
++  let map f t =
++    { t with MultiTaint.map = TaintNamespace.map f t.MultiTaint.map }
++
++  let mapi f t =
++    { t with MultiTaint.map = TaintNamespace.mapi f t.MultiTaint.map }
++
++  let fold f t acc = TaintNamespace.fold f t.MultiTaint.map acc
++
++  let iter f t = TaintNamespace.iter f t.MultiTaint.map
++
++  let merge f t1 t2 =
++    { MultiTaint.map = TaintNamespace.merge f t1.MultiTaint.map t2.MultiTaint.map;
++      acsl_bases = Base.SetLattice.join t1.acsl_bases t2.acsl_bases; }
++
++  let acsl_bases t = t.MultiTaint.acsl_bases
++
++  let with_acsl_bases acsl_bases t = { t with MultiTaint.acsl_bases }
++
++  let add_acsl_zone zone t =
++    let bases = Memory_zone.get_bases zone in
++    { t with MultiTaint.acsl_bases = Base.SetLattice.join t.acsl_bases bases }
+ 
+   let widen kf stmt t1 t2 =
+     let open Lattice_bounds.Top.Operators in
+     let+ t1 and+ t2 in
+-    TaintNamespace.widen kf stmt t1 t2
++    MultiTaint.widen kf stmt t1 t2
+ 
+   let narrow t1 t2 =
+-    `Value (Lattice_bounds.Top.narrow TaintNamespace.narrow t1 t2)
++    `Value (Lattice_bounds.Top.narrow MultiTaint.narrow t1 t2)
+ 
+ end
+ 
+@@ -620,6 +705,25 @@ module TransferMultiTaint = struct
+       in
+       LatticeMultiTaint.mapi assume_per_taint state_map)
+ 
++  let replace_acsl_bases substitution acsl_bases =
++    match substitution, acsl_bases with
++    | [], _ | _, Base.SetLattice.Top -> acsl_bases
++    | _, Base.SetLattice.Set set ->
++      let pairs =
++        List.map
++          (fun (v1, v2) -> Base.of_varinfo v1, Base.of_varinfo v2)
++          substitution
++      in
++      let set =
++        List.fold_left
++          (fun acc (b_old, b_new) ->
++             if Base.Hptset.mem b_old acc
++             then Base.Hptset.add b_new (Base.Hptset.remove b_old acc)
++             else acc)
++          set pairs
++      in
++      Base.SetLattice.inject set
++
+   let start_call ~pos call recursion valuation state =
+     `Value (
+       let open Lattice_bounds.Top.Operators in
+@@ -627,12 +731,23 @@ module TransferMultiTaint = struct
+       let start_call_per_taint namespace =
+         TransferSingleTaint.start_call ~namespace ~pos call recursion valuation
+       in
+-      LatticeMultiTaint.mapi start_call_per_taint state_map)
++      LatticeMultiTaint.mapi start_call_per_taint state_map
++      |> LatticeMultiTaint.with_acsl_bases Base.SetLattice.empty)
+ 
+   let finalize_call ~pos call recursion ~pre ~post =
+     `Value (
+       let open Lattice_bounds.Top.Operators in
+       let+ pre and+ post in
++      let post =
++        match recursion with
++        | None -> post
++        | Some r ->
++          let acsl =
++            replace_acsl_bases r.Eval.substitution
++              (LatticeMultiTaint.acsl_bases post)
++          in
++          LatticeMultiTaint.with_acsl_bases acsl post
++      in
+       let get_or_empty = function
+         | None -> LatticeSingleTaint.empty
+         | Some state -> state
+@@ -768,7 +883,13 @@ module Domain = struct
+   let remove_bases bases state =
+     let open Lattice_bounds.Top.Operators in
+     let+ state_map = state in
++    let acsl_bases =
++      Base.SetLattice.filter
++        (fun b -> not (Base.Hptset.mem b bases))
++        (LatticeMultiTaint.acsl_bases state_map)
++    in
+     LatticeMultiTaint.map (remove_bases_per_taint bases) state_map
++    |> LatticeMultiTaint.with_acsl_bases acsl_bases
+ 
+   let leave_scope _kf vars state =
+     let bases = Base.Hptset.of_list (List.map Base.of_varinfo vars) in
+@@ -787,13 +908,18 @@ module Domain = struct
+   let filter bases state =
+     let open Lattice_bounds.Top.Operators in
+     let+ state_map = state in
+-    let filter_state bases state =
+-      let filter_base = Memory_zone.filter_base (fun b -> Base.Hptset.mem b bases) in
++    let kept =
++      Base.SetLattice.join
++        (Base.SetLattice.inject bases)
++        (LatticeMultiTaint.acsl_bases state_map)
++    in
++    let filter_state state =
++      let filter_base = Memory_zone.filter_base (fun b -> Base.SetLattice.mem b kept) in
+       { state with locs_data = filter_base state.locs_data;
+                    locs_control = filter_base state.locs_control;
+                    assume_stmts = Stmt.Set.empty; }
+     in
+-    LatticeMultiTaint.map (filter_state bases) state_map
++    LatticeMultiTaint.map filter_state state_map
+ 
+   let project = filter
+ 
+@@ -1021,9 +1147,14 @@ module TaintLogic = struct
+       let open Lattice_bounds.Top.Operators in
+       let+ state_map = state in
+       let should_reduce name = List.mem name taint_predicate.namespaces in
+-      LatticeMultiTaint.mapi
+-        (fun name state -> if should_reduce name then reduce state else state)
+-        state_map
++      let state_map =
++        LatticeMultiTaint.mapi
++          (fun name state -> if should_reduce name then reduce state else state)
++          state_map
++      in
++      if taint_predicate.positive
++      then LatticeMultiTaint.add_acsl_zone under state_map
++      else state_map
+ 
+   let rec reduce_by_predicate cvalue_env state predicate positive =
+     match positive, predicate.pred_content with
+@@ -1116,7 +1247,8 @@ module TaintLogic = struct
+           let locs_data = Memory_zone.join taint.locs_data over in
+           LatticeMultiTaint.add name { taint with locs_data } state
+         in
+-        List.fold_left add_taint state_map taint_names
++        let state_map = List.fold_left add_taint state_map taint_names in
++        LatticeMultiTaint.add_acsl_zone over state_map
+     in
+     let open Lattice_bounds.Top.Operators in
+     let+ state_map = state in
+diff --git a/plugins/eva/tests/value/oracle/taint_memexec_acsl.0.res.oracle b/plugins/eva/tests/value/oracle/taint_memexec_acsl.0.res.oracle
+new file mode 100644
+index 00000000..edd10c5b
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/taint_memexec_acsl.0.res.oracle
+@@ -0,0 +1,69 @@
++[kernel] Parsing taint_memexec_acsl.c (with preprocessing)
++[eva:experimental] Warning: The taint domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  g ∈ {0}
++  h ∈ {0}
++  x ∈ {0}
++  y ∈ {0}
++[eva:progress] 
++  computing for function f <- main.
++  Called from taint_memexec_acsl.c:20.
++[eva:progress] Recording results for f
++[eva:progress] Done for function f
++[eva:alarm] taint_memexec_acsl.c:21: Warning: check 'c1' got status unknown.
++[eva:progress] taint_memexec_acsl.c:24: Reusing old results for call to f
++[eva:alarm] taint_memexec_acsl.c:25: Warning: check 'c2' got status unknown.
++[eva:progress] 
++  computing for function wrapper <- main.
++  Called from taint_memexec_acsl.c:29.
++[eva:progress] taint_memexec_acsl.c:13: Reusing old results for call to f
++[eva:progress] Recording results for wrapper
++[eva:progress] Done for function wrapper
++[eva:alarm] taint_memexec_acsl.c:30: Warning: check 'c3' got status unknown.
++[eva:progress] taint_memexec_acsl.c:33: Reusing old results for call to wrapper
++[eva:alarm] taint_memexec_acsl.c:34: Warning: check 'c4' got status unknown.
++[eva:progress] taint_memexec_acsl.c:35: check 'c_h' got status valid.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f:
++  x ∈ {1}
++[eva:final-states] Values at end of function wrapper:
++  x ∈ {1}
++[eva:final-states] Values at end of function main:
++  g ∈ {0}
++  h ∈ {0}
++  x ∈ {1}
++[from] Computing for function f
++[from] Done for function f
++[from] Computing for function wrapper
++[from] Done for function wrapper
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function f:
++  x FROM \nothing
++[from] Function wrapper:
++  x FROM \nothing
++[from] Function main:
++  g FROM \nothing
++  h FROM \nothing
++  x FROM \nothing
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function f:
++    x
++[inout] Inputs for function f:
++    \nothing
++[inout] Out (internal) for function wrapper:
++    x
++[inout] Inputs for function wrapper:
++    \nothing
++[inout] Out (internal) for function main:
++    g; h; x
++[inout] Inputs for function main:
++    v
+diff --git a/plugins/eva/tests/value/taint_memexec_acsl.c b/plugins/eva/tests/value/taint_memexec_acsl.c
+new file mode 100644
+index 00000000..38845339
+--- /dev/null
++++ b/plugins/eva/tests/value/taint_memexec_acsl.c
+@@ -0,0 +1,36 @@
++/* run.config*
++   STDOPT: +"-eva-domains taint"
++*/
++volatile int v;
++int g, h, x, y;
++
++void f(void) {
++  /*@ taint g; */
++  x = 1;
++}
++
++void wrapper(void) {
++  f();
++}
++
++void main(void) {
++  h = v;
++  /*@ taint h; */
++  g = v;
++  f();
++  /*@ check c1: !\tainted(g); */
++  g = 0;
++  g = v;
++  f();
++  /*@ check c2: !\tainted(g); */
++
++  /* Nested call cached by MemExec must also preserve ACSL taint on g,
++     without re-tainting h after h is cleared. */
++  wrapper();
++  /*@ check c3: !\tainted(g); */
++  h = 0;
++  g = 0;
++  wrapper();
++  /*@ check c4: !\tainted(g); */
++  /*@ check c_h: !\tainted(h); */
++}
+-- 
+2.47.3
+

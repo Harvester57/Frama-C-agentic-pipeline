@@ -1,0 +1,112 @@
+From 6b984cf7141dfde53d15a70c13624068d336bc37 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 07:12:11 +0000
+Subject: [PATCH] [kernel] join uninitialized and escaping flags in
+ V_Or_Uninitialized.widen
+
+Cvalue.V_Or_Uninitialized.widen copied only get_flags t2 instead of
+joining the initialized and escaping flags of t1 and t2. When t1
+carries an uninitialized or escaping flag absent from t2 (even when
+V.is_included (get_v t1) (get_v t2) holds), widen silently dropped t1's
+flags and violated the contract in Offsetmap_lattice_with_isotropy.S
+(widen v1 v2 is an over-approximation of join v1 v2).
+
+- Join flags with (get_flags t1) land (get_flags t2) in
+  V_Or_Uninitialized.widen, matching V_Or_Uninitialized.join.
+- Add regression test tests/misc/v_or_uninitialized_widen.i.
+---
+ src/kernel/services/abstract_interp/cvalue.ml |  4 +-
+ .../v_or_uninitialized_widen.0.res.oracle     |  3 ++
+ tests/misc/v_or_uninitialized_widen.i         |  5 +++
+ tests/misc/v_or_uninitialized_widen.ml        | 42 +++++++++++++++++++
+ 4 files changed, 53 insertions(+), 1 deletion(-)
+ create mode 100644 tests/misc/oracle/v_or_uninitialized_widen.0.res.oracle
+ create mode 100644 tests/misc/v_or_uninitialized_widen.i
+ create mode 100644 tests/misc/v_or_uninitialized_widen.ml
+
+diff --git a/src/kernel/services/abstract_interp/cvalue.ml b/src/kernel/services/abstract_interp/cvalue.ml
+index 496d4f4a..897e9abe 100644
+--- a/src/kernel/services/abstract_interp/cvalue.ml
++++ b/src/kernel/services/abstract_interp/cvalue.ml
+@@ -712,7 +712,9 @@ module V_Or_Uninitialized = struct
+ 
+   type widen_hint = V.widen_hint
+   let widen ?size ?hint t1 t2 =
+-    create (get_flags t2) (V.widen ?size ?hint (get_v t1) (get_v t2))
++    create
++      ((get_flags t1) land (get_flags t2))
++      (V.widen ?size ?hint (get_v t1) (get_v t2))
+ 
+   let equal t1 t2 =
+     (get_flags t1) = (get_flags t2) &&
+diff --git a/tests/misc/oracle/v_or_uninitialized_widen.0.res.oracle b/tests/misc/oracle/v_or_uninitialized_widen.0.res.oracle
+new file mode 100644
+index 00000000..5d32c8db
+--- /dev/null
++++ b/tests/misc/oracle/v_or_uninitialized_widen.0.res.oracle
+@@ -0,0 +1,3 @@
++[kernel] Parsing v_or_uninitialized_widen.i (no preprocessing)
++flag_matrix: 16/16 ok
++uninit_bot_to_init: {1} or UNINITIALIZED included=true
+diff --git a/tests/misc/v_or_uninitialized_widen.i b/tests/misc/v_or_uninitialized_widen.i
+new file mode 100644
+index 00000000..56dd4b7c
+--- /dev/null
++++ b/tests/misc/v_or_uninitialized_widen.i
+@@ -0,0 +1,5 @@
++/* run.config
++ COMMENT: test of Cvalue.V_Or_Uninitialized.widen flag preservation
++ MODULE: @PTEST_NAME@
++   OPT:
++ */
+diff --git a/tests/misc/v_or_uninitialized_widen.ml b/tests/misc/v_or_uninitialized_widen.ml
+new file mode 100644
+index 00000000..1a7cbb23
+--- /dev/null
++++ b/tests/misc/v_or_uninitialized_widen.ml
+@@ -0,0 +1,42 @@
++open Cvalue
++
++let iv_01 = V.inject_ival (Ival.inject_range (Some Z.zero) (Some Z.one))
++let iv_02 = V.inject_ival (Ival.inject_range (Some Z.zero) (Some (Z.of_int 2)))
++
++let run () =
++  let bools = [false; true] in
++  let failures = ref 0 in
++  let total = ref 0 in
++  List.iter (fun init1 ->
++      List.iter (fun esc1 ->
++          List.iter (fun init2 ->
++              List.iter (fun esc2 ->
++                  incr total;
++                  let t1 = V_Or_Uninitialized.make ~initialized:init1 ~escaping:esc1 iv_01 in
++                  let t2 = V_Or_Uninitialized.make ~initialized:init2 ~escaping:esc2 iv_02 in
++                  let j = V_Or_Uninitialized.join t1 t2 in
++                  let w = V_Or_Uninitialized.widen t1 t2 in
++                  let ok =
++                    V_Or_Uninitialized.is_included j w
++                    && V_Or_Uninitialized.is_initialized w = (init1 && init2)
++                    && V_Or_Uninitialized.is_noesc w = (not esc1 && not esc2)
++                  in
++                  if not ok then begin
++                    incr failures;
++                    Format.printf
++                      "FAIL (%b,%b) widen (%b,%b): %a@."
++                      init1 esc1 init2 esc2 V_Or_Uninitialized.pretty w
++                  end
++                ) bools
++            ) bools
++        ) bools
++    ) bools;
++  Format.printf "flag_matrix: %d/%d ok@." (!total - !failures) !total;
++  let t1 = V_Or_Uninitialized.uninitialized in
++  let t2 = V_Or_Uninitialized.initialized (V.inject_int Z.one) in
++  let w = V_Or_Uninitialized.widen t1 t2 in
++  Format.printf "uninit_bot_to_init: %a included=%b@."
++    V_Or_Uninitialized.pretty w
++    (V_Or_Uninitialized.is_included (V_Or_Uninitialized.join t1 t2) w)
++
++let () = Boot.Main.extend run
+-- 
+2.47.3
+

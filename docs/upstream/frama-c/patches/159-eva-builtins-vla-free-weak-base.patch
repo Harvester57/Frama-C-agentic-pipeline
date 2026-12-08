@@ -1,0 +1,211 @@
+From 7c278851c806bfc6bfb682a7f8753040b4c0272b Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 20:56:41 +0000
+Subject: [PATCH] [eva] builtins_malloc: avoid strong free on weak VLA bases
+
+frama_c_vla_free passed ~strong:true unconditionally to free_aux,
+ignoring the cardinality returned by resolve_bases_to_free. When VLAs
+share a weak base (such as under -eva-alloc-builtin imprecise), freeing
+an inner VLA strongly invalidated live outer VLAs sharing that base,
+causing false invalid dangling-pointer alarms and dead code.
+
+Use card_to_remove <= 1 for ~strong in frama_c_vla_free, matching
+frama_c_free, and add a regression test.
+---
+ .../eva/src/domains/cvalue/builtins_malloc.ml |  7 +-
+ .../oracle/vla_imprecise.0.res.oracle         | 87 +++++++++++++++++++
+ .../vla_imprecise.0.res.oracle                | 15 ++++
+ .../vla_imprecise.0.res.oracle                | 15 ++++
+ plugins/eva/tests/builtins/vla_imprecise.c    | 21 +++++
+ 5 files changed, 142 insertions(+), 3 deletions(-)
+ create mode 100644 plugins/eva/tests/builtins/oracle/vla_imprecise.0.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle_equality/vla_imprecise.0.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle_symblocs/vla_imprecise.0.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/vla_imprecise.c
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins_malloc.ml b/plugins/eva/src/domains/cvalue/builtins_malloc.ml
+index f93c0513..4d5e0bdc 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_malloc.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_malloc.ml
+@@ -657,12 +657,13 @@ let () =
+     frama_c_free ~typ:(fun () -> (Cil_const.voidType, [Cil_const.voidPtrType]))
+ 
+ (* built-in for [__fc_vla_free] function. By construction, VLA should always
+-   be mapped to a single base. *)
++   be mapped to a single base, though that base may be weak. *)
+ let frama_c_vla_free state actuals =
+   match actuals with
+   | [ _, arg ] ->
+-    let bases_to_remove, _card_to_remove, _null = resolve_bases_to_free arg in
+-    let state, changed = free_aux state ~strong:true bases_to_remove in
++    let bases_to_remove, card_to_remove, _null = resolve_bases_to_free arg in
++    let strong = card_to_remove <= 1 in
++    let state, changed = free_aux state ~strong bases_to_remove in
+     let c_values = [None, state] in
+     let c_clobbered = Base.SetLattice.bottom in
+     let c_assigns = Some changed in
+diff --git a/plugins/eva/tests/builtins/oracle/vla_imprecise.0.res.oracle b/plugins/eva/tests/builtins/oracle/vla_imprecise.0.res.oracle
+new file mode 100644
+index 00000000..3aa8bb48
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/vla_imprecise.0.res.oracle
+@@ -0,0 +1,87 @@
++[kernel] Parsing vla_imprecise.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++  outer_val ∈ {0}
++[eva:progress] vla_imprecise.c:16: assertion 'alloca_bounds' got status valid.
++[eva:progress] vla_imprecise.c:16: Call to builtin __fc_vla_alloc
++[eva:malloc:imprecise] vla_imprecise.c:16: Warning: 
++  allocating a single weak variable for ALL dynamic allocations related to variable-length arrays: __alloc_w_main
++[eva:alarm] vla_imprecise.c:17: Warning: 
++  out of bounds write. assert \valid(v + 0);
++[eva:progress] 
++  computing for function helper <- main.
++  Called from vla_imprecise.c:18.
++[eva:progress] vla_imprecise.c:9: assertion 'alloca_bounds' got status valid.
++[eva:progress] vla_imprecise.c:9: Call to builtin __fc_vla_alloc
++[eva:alarm] vla_imprecise.c:10: Warning: 
++  out of bounds write. assert \valid(v + 0);
++[eva:alarm] vla_imprecise.c:11: Warning: 
++  accessing uninitialized left-value. assert \initialized(v + 0);
++[eva:alarm] vla_imprecise.c:11: Warning: 
++  out of bounds read. assert \valid_read(v + 0);
++[eva:progress] vla_imprecise.c:9: Call to builtin __fc_vla_free
++[eva:debug:malloc] vla_imprecise.c:9: Debug: 
++  weak free on bases: {__alloc_w_main}
++[eva:progress] Recording results for helper
++[eva:progress] Done for function helper
++[eva:alarm] vla_imprecise.c:19: Warning: 
++  accessing left-value that contains escaping addresses. assert ¬\dangling(&v);
++[eva:alarm] vla_imprecise.c:19: Warning: 
++  accessing uninitialized left-value. assert \initialized(v + 0);
++[eva:alarm] vla_imprecise.c:19: Warning: 
++  out of bounds read. assert \valid_read(v + 0);
++[eva:progress] vla_imprecise.c:16: Call to builtin __fc_vla_free
++[eva:debug:malloc] vla_imprecise.c:16: Debug: 
++  weak free on bases: {__alloc_w_main}
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function helper:
++  v ∈ {{ (int *)&__alloc_w_main }} or ESCAPINGADDR
++  __lengthof_v ∈ {2; 4}
++  v ∈ {{ (int *)&__alloc_w_main }} or ESCAPINGADDR
++  __retres ∈ {42; 99}
++  __alloc_w_main[bits 0 to 31] ∈ {42; 99} or UNINITIALIZED
++                [4..4294967295] ∈ UNINITIALIZED
++[eva:final-states] Values at end of function main:
++  outer_val ∈ {84; 141; 198}
++  n ∈ {2; 4}
++  v ∈ {{ (int *)&__alloc_w_main }} or ESCAPINGADDR
++  __lengthof_v ∈ {2; 4}
++  h ∈ {42; 99}
++  __retres ∈ {0}
++  __alloc_w_main[bits 0 to 31] ∈ {42; 99} or UNINITIALIZED
++                [4..4294967295] ∈ UNINITIALIZED
++[from] Computing for function helper
++[from] Computing for function __fc_vla_alloc <-helper
++[from] Done for function __fc_vla_alloc
++[from] Computing for function __fc_vla_free <-helper
++[from] Done for function __fc_vla_free
++[from] Done for function helper
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function __fc_vla_alloc:
++  \result FROM \nothing
++[from] Function __fc_vla_free:
++  NO EFFECTS
++[from] Function helper:
++  __alloc_w_main[0..3] FROM \nothing (and SELF)
++  \result FROM __alloc_w_main[0..3]
++[from] Function main:
++  outer_val FROM __alloc_w_main[0..3]
++  __alloc_w_main[0..3] FROM \nothing (and SELF)
++  \result FROM \nothing
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function helper:
++    v; __lengthof_v; v; __retres; __alloc_w_main[0..3]
++[inout] Inputs for function helper:
++    __alloc_w_main[0..3]
++[inout] Out (internal) for function main:
++    outer_val; n; tmp; v; __lengthof_v; h; __retres; __alloc_w_main[0..3]
++[inout] Inputs for function main:
++    nondet; __alloc_w_main[0..3]
+diff --git a/plugins/eva/tests/builtins/oracle_equality/vla_imprecise.0.res.oracle b/plugins/eva/tests/builtins/oracle_equality/vla_imprecise.0.res.oracle
+new file mode 100644
+index 00000000..d01237be
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle_equality/vla_imprecise.0.res.oracle
+@@ -0,0 +1,15 @@
++22,23d21
++<   accessing uninitialized left-value. assert \initialized(v + 0);
++< [eva:alarm] vla_imprecise.c:11: Warning: 
++46c44
++<   __retres ∈ {42; 99}
++---
++>   __retres ∈ {99}
++50c48
++<   outer_val ∈ {84; 141; 198}
++---
++>   outer_val ∈ {141; 198}
++54c52
++<   h ∈ {42; 99}
++---
++>   h ∈ {99}
+diff --git a/plugins/eva/tests/builtins/oracle_symblocs/vla_imprecise.0.res.oracle b/plugins/eva/tests/builtins/oracle_symblocs/vla_imprecise.0.res.oracle
+new file mode 100644
+index 00000000..d01237be
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle_symblocs/vla_imprecise.0.res.oracle
+@@ -0,0 +1,15 @@
++22,23d21
++<   accessing uninitialized left-value. assert \initialized(v + 0);
++< [eva:alarm] vla_imprecise.c:11: Warning: 
++46c44
++<   __retres ∈ {42; 99}
++---
++>   __retres ∈ {99}
++50c48
++<   outer_val ∈ {84; 141; 198}
++---
++>   outer_val ∈ {141; 198}
++54c52
++<   h ∈ {42; 99}
++---
++>   h ∈ {99}
+diff --git a/plugins/eva/tests/builtins/vla_imprecise.c b/plugins/eva/tests/builtins/vla_imprecise.c
+new file mode 100644
+index 00000000..2cf5515b
+--- /dev/null
++++ b/plugins/eva/tests/builtins/vla_imprecise.c
+@@ -0,0 +1,21 @@
++/* run.config*
++   STDOPT: +"-eva-alloc-builtin imprecise"
++*/
++
++volatile int nondet;
++int outer_val = 0;
++
++int helper(int n) {
++  int v[n];
++  v[0] = 99;
++  return v[0];
++}
++
++int main(void) {
++  int n = nondet ? 2 : 4;
++  int v[n];
++  v[0] = 42;
++  int h = helper(n);
++  outer_val = v[0] + h;
++  return 0;
++}
+-- 
+2.47.3
+

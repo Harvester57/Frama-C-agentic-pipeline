@@ -1,0 +1,130 @@
+From 0aac83a28c795902c55d908d5962f1ffcd6e9bd2 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 18:01:27 +0000
+Subject: [PATCH] [eva] taint: include assume_stmts and tainted_call in
+ is_included
+
+LatticeSingleTaint.is_included compared only locs_data and locs_control, ignoring assume_stmts and tainted_call. Loop fixpoint stabilization could stop prematurely when a subsequent iteration entered a tainted control scope while memory zones had already stabilized, dropping control taint on later assignments.
+
+- Check Stmt.Set.subset on assume_stmts and (not t1.tainted_call || t2.tainted_call) in LatticeSingleTaint.is_included.
+
+- Add regression test plugins/eva/tests/value/taint_is_included.c and update secure_flow/loop3 oracles where loop inclusion now continues to propagate tainted assume_stmts.
+---
+ plugins/eva/src/domains/taint_domain.ml       |  6 ++--
+ .../secure_flow/oracle/loop3.0.res.oracle     |  2 --
+ .../oracle_gauges/loop3.0.res.oracle          |  4 +--
+ .../oracle/taint_is_included.0.res.oracle     | 30 +++++++++++++++++++
+ plugins/eva/tests/value/taint_is_included.c   | 21 +++++++++++++
+ 5 files changed, 57 insertions(+), 6 deletions(-)
+ create mode 100644 plugins/eva/tests/value/oracle/taint_is_included.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/taint_is_included.c
+
+diff --git a/plugins/eva/src/domains/taint_domain.ml b/plugins/eva/src/domains/taint_domain.ml
+index 96a3b3a6..f1adece3 100644
+--- a/plugins/eva/src/domains/taint_domain.ml
++++ b/plugins/eva/src/domains/taint_domain.ml
+@@ -229,10 +229,12 @@ module LatticeSingleTaint = struct
+       tainted_call = t1.tainted_call && t2.tainted_call;
+     }
+ 
+-  (* Inclusion testing: pointwise, on locs only. *)
++  (* Inclusion testing: pointwise. *)
+   let is_included t1 t2 =
+     Memory_zone.is_included t1.locs_data t2.locs_data &&
+-    Memory_zone.is_included t1.locs_control t2.locs_control
++    Memory_zone.is_included t1.locs_control t2.locs_control &&
++    Stmt.Set.subset t1.assume_stmts t2.assume_stmts &&
++    (not t1.tainted_call || t2.tainted_call)
+ 
+   (* Intersection testing: pointwise, on locs only. *)
+   let intersects t e =
+diff --git a/plugins/eva/tests/secure_flow/oracle/loop3.0.res.oracle b/plugins/eva/tests/secure_flow/oracle/loop3.0.res.oracle
+index 79116356..0c7a2214 100644
+--- a/plugins/eva/tests/secure_flow/oracle/loop3.0.res.oracle
++++ b/plugins/eva/tests/secure_flow/oracle/loop3.0.res.oracle
+@@ -12,8 +12,6 @@
+ [eva:secure-flow:condition] loop3.c:15: Warning: 
+   non-interference violation on condition involving {x}
+ [eva:alarm] loop3.c:20: Warning: assertion got status unknown.
+-[eva:progress] loop3.c:20: assertion got status valid.
+-[eva:progress] loop3.c:21: assertion got status valid.
+ [eva:alarm] loop3.c:21: Warning: assertion got status unknown.
+ [eva:progress] Recording results for main
+ [eva:progress] Done for function main
+diff --git a/plugins/eva/tests/secure_flow/oracle_gauges/loop3.0.res.oracle b/plugins/eva/tests/secure_flow/oracle_gauges/loop3.0.res.oracle
+index d01a8630..f8f69449 100644
+--- a/plugins/eva/tests/secure_flow/oracle_gauges/loop3.0.res.oracle
++++ b/plugins/eva/tests/secure_flow/oracle_gauges/loop3.0.res.oracle
+@@ -1,4 +1,4 @@
+ 13a14
+ > [eva:partition] loop3.c:15: starting to merge loop iterations
+-15d15
+-< [eva:progress] loop3.c:20: assertion got status valid.
++14a16
++> [eva:progress] loop3.c:21: assertion got status valid.
+diff --git a/plugins/eva/tests/value/oracle/taint_is_included.0.res.oracle b/plugins/eva/tests/value/oracle/taint_is_included.0.res.oracle
+new file mode 100644
+index 00000000..428171fe
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/taint_is_included.0.res.oracle
+@@ -0,0 +1,30 @@
++[kernel] Parsing taint_is_included.c (with preprocessing)
++[eva:experimental] Warning: The taint domain is experimental.
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  v ∈ [--..--]
++  secret ∈ {0}
++  out ∈ {0}
++[eva:partition] taint_is_included.c:11: starting to merge loop iterations
++[eva:alarm] taint_is_included.c:19: Warning: check got status unknown.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  secret ∈ [--..--]
++  out ∈ {0; 1}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  secret FROM v
++  out FROM v
++  \result FROM v
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    secret; out
++[inout] Inputs for function main:
++    v; secret; out
+diff --git a/plugins/eva/tests/value/taint_is_included.c b/plugins/eva/tests/value/taint_is_included.c
+new file mode 100644
+index 00000000..b0d042a0
+--- /dev/null
++++ b/plugins/eva/tests/value/taint_is_included.c
+@@ -0,0 +1,21 @@
++/* run.config*
++   STDOPT: +"-eva-domains taint"
++*/
++volatile int v;
++int secret, out;
++
++int main(void) {
++  secret = v;
++  /*@ taint secret; */
++  out = v ? 0 : 1;
++  while (v) {
++    if (v) {
++      out = 1;
++    }
++    if (secret) {
++      break;
++    }
++  }
++  /*@ check !\tainted(out); */
++  return out;
++}
+-- 
+2.47.3
+

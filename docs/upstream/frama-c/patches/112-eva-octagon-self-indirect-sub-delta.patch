@@ -1,0 +1,127 @@
+From 66b7369f1c6c0118dbdbf1fd0460502bdb67a164 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 12:37:55 +0000
+Subject: [PATCH] [eva] octagon: remove self-indirect lvalues before sub_delta
+ in assign_variable
+
+In Domain.assign_variable, State.sub_delta and assign_interval were applied
+before checking whether lvalue_deps.data intersects lvalue_deps.indirect.
+When an assignment modifies the index or pointer used to address the lvalue
+itself (such as a[a[0]] = a[a[0]] + 1), the post-assignment lvalue refers to
+a different memory cell than the pre-assignment lvalue, so shifting existing
+octagonal relations via sub_delta is unsound and caused Eva to prove false
+assertions Valid with zero alarms.
+
+- Check Memory_zone.intersects lvalue_deps.data lvalue_deps.indirect before
+  running State.sub_delta and assign_interval, removing the variable from the
+  octagon state when the written data overlaps its indirect dependencies.
+- Add regression test plugins/eva/tests/value/octagon_self_indirect.c.
+---
+ plugins/eva/src/domains/octagons.ml           | 28 +++++++++----------
+ .../eva/tests/value/octagon_self_indirect.c   | 18 ++++++++++++
+ .../oracle/octagon_self_indirect.0.res.oracle | 27 ++++++++++++++++++
+ 3 files changed, 59 insertions(+), 14 deletions(-)
+ create mode 100644 plugins/eva/tests/value/octagon_self_indirect.c
+ create mode 100644 plugins/eva/tests/value/oracle/octagon_self_indirect.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/octagons.ml b/plugins/eva/src/domains/octagons.ml
+index 5b185bb7..8e9d1caf 100644
+--- a/plugins/eva/src/domains/octagons.ml
++++ b/plugins/eva/src/domains/octagons.ml
+@@ -1737,22 +1737,22 @@ module Domain = struct
+     let vars = Deps.intersects_zone state.deps lvalue_deps.data in
+     let vars = List.filter (Fun.negate (Variable.equal variable)) vars in
+     let state = List.fold_left State.remove state vars in
+-    (* Interpret inversible assignment if possible *)
+-    (* TODO: redundant with rewrite_binop below. *)
+-    let env = mk_variable_builder eval_exp state in
+-    let vars = Rewriting.rewrite eval_exp env expr in
+-    let equal_varinfo v = Variable.equal variable v.Rewriting.var in
+-    let state =
+-      try
+-        let var = List.find equal_varinfo vars in
+-        let inverse = not var.Rewriting.sign in
+-        State.sub_delta ~inverse state variable var.Rewriting.coeff
+-      with Not_found -> State.remove state variable
+-    in
+-    let state = assign_interval eval_deps variable assigned state in
+     if Memory_zone.intersects lvalue_deps.data lvalue_deps.indirect
+-    then `Value state
++    then `Value (check "precise assign" (State.remove state variable))
+     else
++      (* Interpret inversible assignment if possible *)
++      (* TODO: redundant with rewrite_binop below. *)
++      let env = mk_variable_builder eval_exp state in
++      let vars = Rewriting.rewrite eval_exp env expr in
++      let equal_varinfo v = Variable.equal variable v.Rewriting.var in
++      let state =
++        try
++          let var = List.find equal_varinfo vars in
++          let inverse = not var.Rewriting.sign in
++          State.sub_delta ~inverse state variable var.Rewriting.coeff
++        with Not_found -> State.remove state variable
++      in
++      let state = assign_interval eval_deps variable assigned state in
+       let left_expr = Eva_ast.Build.lval lvalue in
+       (* On the assignment X = E; if X-E can be rewritten as ±(X±Y-v),
+          then the octagonal constraint [X±Y ∈ v] holds. *)
+diff --git a/plugins/eva/tests/value/octagon_self_indirect.c b/plugins/eva/tests/value/octagon_self_indirect.c
+new file mode 100644
+index 00000000..70d1f703
+--- /dev/null
++++ b/plugins/eva/tests/value/octagon_self_indirect.c
+@@ -0,0 +1,18 @@
++/* run.config*
++   ENV: FRAMAC_DETERMINISTIC yes
++   STDOPT: +"-eva-domains octagon"
++*/
++
++volatile int cond;
++
++int main(void) {
++  int a[4] = {0, 2, 0, 0};
++  if (cond) {
++    a[0] = 1;
++  }
++  int z = a[a[0]];
++  a[a[0]] = a[a[0]] + 1;
++  int diff = a[a[0]] - z;
++  /*@ check diff == 1; */
++  return diff;
++}
+diff --git a/plugins/eva/tests/value/oracle/octagon_self_indirect.0.res.oracle b/plugins/eva/tests/value/oracle/octagon_self_indirect.0.res.oracle
+new file mode 100644
+index 00000000..377dd6ec
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/octagon_self_indirect.0.res.oracle
+@@ -0,0 +1,27 @@
++[kernel] Parsing octagon_self_indirect.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  cond ∈ [--..--]
++[eva:alarm] octagon_self_indirect.c:16: Warning: check got status unknown.
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  a[0] ∈ {0; 1; 2; 3}
++   [1] ∈ {1; 2; 3}
++   [2..3] ∈ {0}
++  z ∈ {0; 1; 2}
++  diff ∈ {-2; -1; 0; 1; 2; 3}
++[from] Computing for function main
++[from] Done for function main
++[from] ====== DEPENDENCIES COMPUTED ======
++  These dependencies hold at termination for the executions that terminate:
++[from] Function main:
++  \result FROM cond
++[from] ====== END OF DEPENDENCIES ======
++[inout] Out (internal) for function main:
++    a[0..3]; z; diff
++[inout] Inputs for function main:
++    cond
+-- 
+2.47.3
+

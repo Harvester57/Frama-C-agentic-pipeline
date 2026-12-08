@@ -1,0 +1,160 @@
+From 497d24ccf87983116b3e22cc02cc66a920183c52 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sun, 6 Dec 2026 20:27:54 +0000
+Subject: [PATCH] [eva] offsm: fall back to kill on Top location size in store
+
+---
+ plugins/eva/src/domains/offsm_domain.ml       | 13 ++-
+ .../tests/value/offsm_domain_store_top_size.i |  7 ++
+ .../value/offsm_domain_store_top_size.ml      | 81 +++++++++++++++++++
+ .../offsm_domain_store_top_size.0.res.oracle  |  9 +++
+ 4 files changed, 102 insertions(+), 8 deletions(-)
+ create mode 100644 plugins/eva/tests/value/offsm_domain_store_top_size.i
+ create mode 100644 plugins/eva/tests/value/offsm_domain_store_top_size.ml
+ create mode 100644 plugins/eva/tests/value/oracle/offsm_domain_store_top_size.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/offsm_domain.ml b/plugins/eva/src/domains/offsm_domain.ml
+index 7de97929..7ff7e452 100644
+--- a/plugins/eva/src/domains/offsm_domain.ml
++++ b/plugins/eva/src/domains/offsm_domain.ml
+@@ -107,17 +107,14 @@ module D : Abstract_domain.Leaf
+ 
+   let store loc state v =
+     let state' =
+-      match v with
+-      | Top -> kill loc state
+-      | O o ->
++      match v, loc.Locations.size with
++      | Top, _ | _, `Top -> kill loc state
++      | O o, `Value size ->
+         if not store_redundant && V_Offsetmap.is_single_interval o then
+           kill loc state
+         else
+-          match loc.Locations.size with
+-          | `Top -> assert false
+-          | `Value size ->
+-            Memory.paste_offsetmap
+-              ~from:o ~dst_addr:loc.addr ~size ~exact:true state
++          Memory.paste_offsetmap
++            ~from:o ~dst_addr:loc.addr ~size ~exact:true state
+     in
+     match state' with
+     | Memory.Bottom -> `Bottom
+diff --git a/plugins/eva/tests/value/offsm_domain_store_top_size.i b/plugins/eva/tests/value/offsm_domain_store_top_size.i
+new file mode 100644
+index 00000000..7cb38611
+--- /dev/null
++++ b/plugins/eva/tests/value/offsm_domain_store_top_size.i
+@@ -0,0 +1,7 @@
++/* run.config
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
++/* run.config*
++   DONTRUN:
++*/
+diff --git a/plugins/eva/tests/value/offsm_domain_store_top_size.ml b/plugins/eva/tests/value/offsm_domain_store_top_size.ml
+new file mode 100644
+index 00000000..876995c4
+--- /dev/null
++++ b/plugins/eva/tests/value/offsm_domain_store_top_size.ml
+@@ -0,0 +1,81 @@
++(* Test for Offsm_domain.D.store when location size is `Top. *)
++
++let empty_valuation :
++  (Eva__Offsm_value.offsm_or_top, Precise_locs.precise_location, _)
++    Eva__Abstract_domain.valuation =
++  {
++    find = (fun _ -> `Top);
++    fold = (fun _ acc -> acc);
++    find_loc = (fun _ -> `Top);
++    find_loc_def = (fun _ -> assert false);
++    is_volatile = (fun _ -> false);
++  }
++
++let run () =
++  let vi = Cil.makeGlobalVar ~source:false "x" Cil_const.uintType in
++  let base = Base.register_memory_var vi (Base.Known (Z.zero, Z.of_int 31)) in
++  let pbits =
++    Precise_locs.combine_base_precise_offset base Precise_locs.offset_zero
++  in
++  let ploc_exact = Precise_locs.make_precise_loc pbits ~size:(`Value (Z.of_int 32)) in
++  let ploc_top = Precise_locs.make_precise_loc pbits ~size:`Top in
++  let lv = Eva__Eva_ast.Build.var vi in
++  let lval_exact = Eva__Eval.{ lval = lv; lloc = ploc_exact } in
++  let lval_top = Eva__Eval.{ lval = lv; lloc = ploc_top } in
++  let lval_ploc_top = Eva__Eval.{ lval = lv; lloc = Eva__Main_locations.PLoc.top } in
++  let exp = Eva__Eva_ast.Build.zero in
++  let v0 = Cvalue.V_Or_Uninitialized.initialized Cvalue.V.singleton_zero in
++  let v1 = Cvalue.V_Or_Uninitialized.initialized Cvalue.V.singleton_one in
++  let o_nonsingle =
++    Cvalue.V_Offsetmap.create_isotropic ~size:(Z.of_int 32) v0
++    |> Cvalue.V_Offsetmap.add ~exact:true (Z.zero, Z.of_int 7)
++      (v1, Z.of_int 8, Abstract_interp.Rel.zero)
++  in
++  let pos = Eva__Position.global_init vi in
++  let eval_ctx =
++    Eva__Abstract_domain.{ root = true; subdivision = 0; subdivided = false }
++  in
++  let oracle _ = `Value Eva__Offsm_value.Offsm.top, Eva__Alarmset.all in
++  let extract st =
++    let res, _ = Eva__Offsm_domain.D.extract_lval ~oracle eval_ctx st lv ploc_exact in
++    match res with
++    | `Bottom -> "Bottom"
++    | `Value (v, _) -> Format.asprintf "%a" Eva__Offsm_value.Offsm.pretty v
++  in
++  let st0 = Eva__Offsm_domain.D.empty () in
++  let st1 =
++    match Eva__Offsm_domain.D.assign ~pos lval_exact exp
++            (Eva__Eval.Assign (O o_nonsingle)) empty_valuation st0 with
++    | `Bottom -> assert false
++    | `Value s -> s
++  in
++  Format.printf "after_exact_assign: %s@." (extract st1);
++  let after_top_size =
++    try
++      match Eva__Offsm_domain.D.assign ~pos lval_top exp
++              (Eva__Eval.Assign (O o_nonsingle)) empty_valuation st1 with
++      | `Bottom -> "Bottom"
++      | `Value s -> extract s
++    with e -> "exception " ^ Printexc.to_string e
++  in
++  Format.printf "after_top_size_assign: %s@." after_top_size;
++  let after_ploc_top =
++    try
++      match Eva__Offsm_domain.D.assign ~pos lval_ploc_top exp
++              (Eva__Eval.Assign (O o_nonsingle)) empty_valuation st1 with
++      | `Bottom -> "Bottom"
++      | `Value s -> extract s
++    with e -> "exception " ^ Printexc.to_string e
++  in
++  Format.printf "after_ploc_top_assign: %s@." after_ploc_top;
++  let after_assign_top =
++    try
++      match Eva__Offsm_domain.D.assign ~pos lval_top exp
++              (Eva__Eval.Assign Eva__Offsm_value.Top) empty_valuation st1 with
++      | `Bottom -> "Bottom"
++      | `Value s -> extract s
++    with e -> "exception " ^ Printexc.to_string e
++  in
++  Format.printf "after_assign_top: %s@." after_assign_top
++
++let () = Boot.Main.extend run
+diff --git a/plugins/eva/tests/value/oracle/offsm_domain_store_top_size.0.res.oracle b/plugins/eva/tests/value/oracle/offsm_domain_store_top_size.0.res.oracle
+new file mode 100644
+index 00000000..a2129365
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/offsm_domain_store_top_size.0.res.oracle
+@@ -0,0 +1,9 @@
++[kernel] Parsing offsm_domain_store_top_size.i (no preprocessing)
++after_exact_assign: O r[0..7] -> (0, 8, {1});
++  [8..31] -> (0, 1, {0});
++  
++after_top_size_assign: TopO
++[kernel:approximation] <generated by Frama-C kernel>: 
++  writing at a completely unknown address
++after_ploc_top_assign: TopO
++after_assign_top: TopO
+-- 
+2.47.3
+

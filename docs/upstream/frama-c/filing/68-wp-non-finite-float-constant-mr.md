@@ -1,7 +1,7 @@
 # [wp] reject non-finite float constants from Qed real simplification
 
 - Source branch: `fix/wp-non-finite-float-constant` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/68-wp-non-finite-float-constant.patch`](../patches/68-wp-non-finite-float-constant.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/68-wp-non-finite-float-constant.patch`](../patches/68-wp-non-finite-float-constant.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -19,6 +19,32 @@ Closes #<issue>.
 
 - Qed proved impossible real equalities (`1e308 * 10.0 + 1.0 == 1e308 * 20.0`, `(float)1e39 + 1.0 == (float)1e39`, `1e40f + 1.0 == 1e40f`) and refuted the true identity `(float)1e39 - (float)1e39 == 0.0`.
 - Any goal exported to Why3 while still containing such a constant — including the RTE `is_nan_or_infinite` guard itself, as well as `float f = 1e40f;` and `-constfold` `1.0 / 0.0` — failed with `[Why3 Error] anomaly: Invalid_argument("Wp.Cfloat.const_float")`.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+/*@ check lemma ovf_f32_plus1: (float)1e39 + 1.0 == (float)1e39;
+    check lemma ovf_f32_sub:   (float)1e39 - (float)1e39 == 0.0;
+    check lemma acsl_1e40f:    1e40f + 1.0 == 1e40f; */
+
+double ovf2(void) {
+  double x = 1e308;
+  double y = x * 10.0;
+  double z = x * 20.0;
+  //@ check f_c_plus1: y + 1.0 == z;
+  return y;
+}
+```
+
+```sh
+frama-c -wp -wp-prover none -wp-print repro.c
+frama-c -wp -wp-rte -wp-prover alt-ergo -wp-fct ovf2 repro.c
+```
+
+- **Before:** Qed proves `ovf_f32_plus1`, `acsl_1e40f`, and `f_c_plus1` (`Prove: true.`), refutes `ovf_f32_sub` (`Prove: false.`), and `-wp-rte -wp-prover alt-ergo` fails with `[Why3 Error] anomaly: Invalid_argument("Wp.Cfloat.const_float")`.
+- **Expected / after:** none of the impossible equalities are proved, `ovf_f32_sub` holds, and Why3 export completes without `const_float` anomalies.
 
 ## Change
 
@@ -38,7 +64,9 @@ Interaction with open merge requests:
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5, Zarith 1.14, gcc 14.2.0, Alt-Ergo 2.6.4), upstream `master` at `189053d4a2`:
+All on Debian 13 (OCaml 5.5, Zarith 1.14, gcc 14.2.0, Alt-Ergo 2.6.4), rebased and verified on upstream `master` at `28dbd8c23b` (originally drafted on `189053d4a2`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p plugins/wp/tests/wp_acsl` passes cleanly with zero diffs on existing oracles (oracles refreshed for commit `e2fd4d38`). Stacks cleanly via `git am --3way` with `!59` and `fix/wp-float-constant-double-rounding`.
 
 - **Reproducer (Qed real equalities + `-wp-rte -wp-prover alt-ergo` Why3 export):**
   - Before (stock `master` `189053d4a2` and stock `34.0~beta`): 6 checks fail (false Qed proofs + `Invalid_argument("Wp.Cfloat.const_float")` `[Failure]` on `ovf_mul` and `ovf_lit`).

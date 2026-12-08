@@ -1,7 +1,7 @@
 # [libc] iconv.h: fix missing \from and broken assigns clauses
 
 - Source branch: `fix/libc-iconv-errno-missing-from` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/97-libc-iconv-errno-missing-from.patch`](../patches/97-libc-iconv-errno-missing-from.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/97-libc-iconv-errno-missing-from.patch`](../patches/97-libc-iconv-errno-missing-from.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -21,6 +21,34 @@ bare `assigns errno;` clauses without a `\from` part, which aborts Eva with a de
 and `iconv` has two further specification defects: unparenthesized `*outbuf[0 .. *outbytesleft-1]`
 and `*inbuf[0 .. *inbytesleft-1]` bind subscripting tighter than dereference (leaving all output
 bytes past index 0 unassigned), and the four updated in-out arguments are missing from `assigns`.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <iconv.h>
+#include <stddef.h>
+
+int main(void) {
+  iconv_t cd = iconv_open("UTF-8", "ISO-8859-1");
+  if (cd == (iconv_t)-1) return 1;
+  char src[4] = "abc", dst[8];
+  char *in = src, *out = dst;
+  size_t inleft = 3, outleft = sizeof(dst);
+  size_t r = iconv(cd, &in, &inleft, &out, &outleft);
+  size_t written = sizeof(dst) - outleft;
+  int c = iconv_close(cd);
+  return (r == (size_t)-1 || c == -1 || written == 0) ? 1 : 0;
+}
+```
+
+```sh
+frama-c -eva repro.c
+```
+
+- **Before:** aborts Eva with three `[eva:assigns:missing]` user errors (`assigns __fc_errno;`), leaves `dst[1..7]` uninitialized, leaves `in`/`out`/`inleft`/`outleft` unchanged (`written == 0`), and reports `__retres ∈ {1}` (making the normal exit-0 path unreachable).
+- **Expected / after:** exits 0 with no `assigns:missing` errors, assigns all bytes of `dst[0..7]` and all four in-out arguments, and keeps both return values 0 and 1 reachable.
 
 ## Change
 
@@ -45,8 +73,9 @@ bytes past index 0 unassigned), and the four updated in-out arguments are missin
 
 ## Testing
 
-Validated on a fresh build of `master` `382121def1` (Debian 13, OCaml 5.5.2, gcc 14.2.0, glibc
-2.41):
+Validated on a fresh build of `master` `28dbd8c23b` (originally drafted on `382121def1`; Debian 13, OCaml 5.5.2, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `tests/libc` passes cleanly with zero diffs on existing oracles.
 
 - **Reproducer:** fails before on both `382121def1` and 34.0~beta (exit 1; all 3 checks fail);
   passes after installing the patch (exit 0; `RESULT: fixed`).

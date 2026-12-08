@@ -1,4 +1,4 @@
-From ae8581711844ac0b65cc0e196b839cc1a228c4df Mon Sep 17 00:00:00 2001
+From 2ef20039d8e1ec21e35e2a93f888b56eb1daffbc Mon Sep 17 00:00:00 2001
 From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
 Date: Mon, 23 Nov 2026 00:03:53 +0000
 Subject: [PATCH] [e-acsl] round rational casts to double and float to
@@ -44,7 +44,7 @@ E-ACSL oracles referencing __gmpq_get_d.
  create mode 100644 plugins/e-acsl/tests/arith/rational_cast.c
 
 diff --git a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c
-index e2e224c0f9..2f893a591c 100644
+index e2e224c0..2f893a59 100644
 --- a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c
 +++ b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_floating_point.c
 @@ -13,6 +13,7 @@
@@ -173,7 +173,7 @@ index e2e224c0f9..2f893a591c 100644
 +  return (float)eacsl_mpq_get_ieee(q, 24, -126, 127);
 +}
 diff --git a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_gmp_api.h b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_gmp_api.h
-index 340e49530a..bf89337986 100644
+index 340e4953..bf893379 100644
 --- a/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_gmp_api.h
 +++ b/plugins/e-acsl/share/e-acsl/numerical_model/e_acsl_gmp_api.h
 @@ -28,6 +28,8 @@
@@ -203,7 +203,7 @@ index 340e49530a..bf89337986 100644
    @ assigns \result \from *z; */
  extern unsigned long __gmpz_get_ui(const eacsl_mpz_t z)
 diff --git a/plugins/e-acsl/src/code_generator/gmp.ml b/plugins/e-acsl/src/code_generator/gmp.ml
-index c832a335c3..1c971b2379 100644
+index c832a335..1c971b23 100644
 --- a/plugins/e-acsl/src/code_generator/gmp.ml
 +++ b/plugins/e-acsl/src/code_generator/gmp.ml
 @@ -337,11 +337,8 @@ module Q = struct
@@ -254,10 +254,10 @@ index c832a335c3..1c971b2379 100644
        (* The biggest C integer type we can extract from GMP is ulong *)
        Error.not_yet "R to unsigned long long"
 diff --git a/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c b/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c
-index 76402e6f7f..3d4e55eed6 100644
+index b98a40d1..64a1d7a7 100644
 --- a/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c
 +++ b/plugins/e-acsl/tests/acsl-rte/oracle/gen_rte.0.c
-@@ -4847,7 +4847,7 @@ double __gen_e_acsl_f2(double x)
+@@ -4792,7 +4792,7 @@ double __gen_e_acsl_f2(double x)
    __gmpq_div(__gen_e_acsl_div_2,
               (__e_acsl_mpq_struct const *)(__gen_e_acsl__4),
               (__e_acsl_mpq_struct const *)(__gen_e_acsl_x));
@@ -268,7 +268,7 @@ index 76402e6f7f..3d4e55eed6 100644
    __gmpq_clear(__gen_e_acsl_div_2);
 diff --git a/plugins/e-acsl/tests/arith/oracle/gen_rational_cast.0.c b/plugins/e-acsl/tests/arith/oracle/gen_rational_cast.0.c
 new file mode 100644
-index 0000000000..79f48bce01
+index 00000000..79f48bce
 --- /dev/null
 +++ b/plugins/e-acsl/tests/arith/oracle/gen_rational_cast.0.c
 @@ -0,0 +1,639 @@
@@ -912,7 +912,7 @@ index 0000000000..79f48bce01
 +
 +
 diff --git a/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c b/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c
-index fd8b639508..13ff94ac70 100644
+index fd8b6395..13ff94ac 100644
 --- a/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c
 +++ b/plugins/e-acsl/tests/arith/oracle/gen_rationals.0.c
 @@ -92,7 +92,7 @@ int main(void)
@@ -964,12 +964,12 @@ index fd8b639508..13ff94ac70 100644
      __gmpq_set_d(__gen_e_acsl__12,__gen_e_acsl__11);
 diff --git a/plugins/e-acsl/tests/arith/oracle/rational_cast.0.res.oracle b/plugins/e-acsl/tests/arith/oracle/rational_cast.0.res.oracle
 new file mode 100644
-index 0000000000..8b6bcf598f
+index 00000000..cd4771e4
 --- /dev/null
 +++ b/plugins/e-acsl/tests/arith/oracle/rational_cast.0.res.oracle
 @@ -0,0 +1,71 @@
 +[kernel:parser:decimal-float] rational_cast.c:9: Warning: 
-+  Floating-point constant 0.1 is not represented exactly. Will use 0x1.999999999999ap-4.
++  Floating-point constant 0.1 is not represented exactly. Will use 0x1.999999999999ap-4 (printed as 0.1).
 +  (warn-once: no further messages from category 'parser:decimal-float' will be emitted)
 +[e-acsl] beginning translation.
 +[e-acsl] translation done in project "e-acsl".
@@ -1040,11 +1040,11 @@ index 0000000000..8b6bcf598f
 +[eva:alarm] rational_cast.c:49: Warning: 
 +  function __e_acsl_assert, behavior blocking: precondition got status invalid.
 diff --git a/plugins/e-acsl/tests/arith/oracle/rationals.0.res.oracle b/plugins/e-acsl/tests/arith/oracle/rationals.0.res.oracle
-index 881c80d535..4d3b0a90c4 100644
+index 4cff3026..3089fb23 100644
 --- a/plugins/e-acsl/tests/arith/oracle/rationals.0.res.oracle
 +++ b/plugins/e-acsl/tests/arith/oracle/rationals.0.res.oracle
 @@ -2,7 +2,6 @@
-   Floating-point constant 0.2f is not represented exactly. Will use 0x1.99999a0000000p-3.
+   Floating-point constant 0.2f is not represented exactly. Will use 0x1.99999a0000000p-3 (printed as 0.20000000298).
    (warn-once: no further messages from category 'parser:decimal-float' will be emitted)
  [e-acsl] beginning translation.
 -[e-acsl] Warning: R to float: double rounding might cause unsoundness
@@ -1066,7 +1066,7 @@ index 881c80d535..4d3b0a90c4 100644
  [eva:alarm] rationals.c:17: Warning: 
 diff --git a/plugins/e-acsl/tests/arith/rational_cast.c b/plugins/e-acsl/tests/arith/rational_cast.c
 new file mode 100644
-index 0000000000..9ddfdea7db
+index 00000000..9ddfdea7
 --- /dev/null
 +++ b/plugins/e-acsl/tests/arith/rational_cast.c
 @@ -0,0 +1,61 @@
@@ -1132,7 +1132,7 @@ index 0000000000..9ddfdea7db
 +  return 0;
 +}
 diff --git a/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c b/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c
-index e3bbcd96aa..2ad3f1cccf 100644
+index e3bbcd96..2ad3f1cc 100644
 --- a/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c
 +++ b/plugins/e-acsl/tests/constructs/oracle/gen_functions.0.c
 @@ -1324,7 +1324,7 @@ double __gen_e_acsl_f2(double x)
@@ -1154,7 +1154,7 @@ index e3bbcd96aa..2ad3f1cccf 100644
    __gmpq_clear(__gen_e_acsl__11);
    __gmpq_clear(__gen_e_acsl_div_3);
 diff --git a/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c b/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c
-index 4a2303904f..b2300e7b4f 100644
+index 4a230390..b2300e7b 100644
 --- a/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c
 +++ b/plugins/e-acsl/tests/constructs/oracle/gen_functions.1.c
 @@ -1591,7 +1591,7 @@ void __gen_e_acsl_f2(__e_acsl_mpq_t *__retres_arg, __e_acsl_mpq_struct * x)

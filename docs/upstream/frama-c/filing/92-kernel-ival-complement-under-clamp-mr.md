@@ -1,7 +1,7 @@
 # [kernel] clamp bounds in Int_interval and Int_set complement_under
 
 - Source branch: `fix/kernel-ival-complement-under-clamp` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `382121def1`. Patch: [`../patches/92-kernel-ival-complement-under-clamp.patch`](../patches/92-kernel-ival-complement-under-clamp.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/92-kernel-ival-complement-under-clamp.patch`](../patches/92-kernel-ival-complement-under-clamp.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -24,6 +24,40 @@ When an input interval or set had bounds or elements outside `[min..max]`, the r
 integers outside the requested range (or even an interval completely disjoint from `[min..max]`, as
 with a two-element set below `min`), and both functions could return non-bottom values when called
 directly with `min > max`.
+
+## Reproducer
+
+`repro.ml` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```ocaml
+let uint8 = Ival.inject_range (Some Z.zero) (Some (Z.of_int 255))
+let range lo hi = Ival.inject_range (Option.map Z.of_int lo) (Option.map Z.of_int hi)
+
+let check label v =
+  match Ival.complement_int_under ~size:8 ~signed:false v with
+  | `Bottom -> Format.printf "%s: Bottom@." label
+  | `Value c ->
+    let ok = Ival.is_included c uint8 && not (Ival.intersects c v) in
+    Format.printf "%s: %a (in [0..255]: %b)@." label Ival.pretty c ok
+
+let () =
+  check "set_below" (Ival.inject_singleton (Z.of_int (-2)));
+  check "set_above" (Ival.inject_singleton (Z.of_int 257));
+  check "set_gap_below"
+    (Ival.join (Ival.inject_singleton (Z.of_int (-2000))) (Ival.inject_singleton (Z.of_int (-500))));
+  check "itv_below" (range (Some (-20)) (Some (-2)));
+  check "itv_above" (range (Some 257) (Some 280));
+  check "itv_half_below" (range None (Some (-2)));
+  check "itv_half_above" (range (Some 257) None)
+```
+
+```sh
+ocamlfind ocamlopt -package frama-c.kernel -shared -open Frama_c_kernel repro.ml -o repro.cmxs
+frama-c -load-module ./repro.cmxs
+```
+
+- **Before:** returns `[-1..255]`, `[0..256]`, and `[-1999..-501]` (completely disjoint from `[0..255]`).
+- **Expected / after:** all 7 cases return `[0..255]`.
 
 ## Change
 
@@ -41,7 +75,9 @@ directly with `min > max`.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), upstream `master` at `382121def1`:
+All on Debian 13 (OCaml 5.5.2, gcc 14.2.0), verified on upstream `master` at `28dbd8c23b` (originally drafted on `382121def1`):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/misc` passes cleanly with zero diffs on existing oracles. Stacks cleanly via `git am --3way` with the sibling `int_interval.ml` fix (`fix/kernel-ival-c-rem-max-zero`).
 
 - **Standalone reproducer (7 cases across set and interval paths):**
   - Before (`master` `382121def1` and 34.0~beta): all 7 cases return integers outside `[0..255]`

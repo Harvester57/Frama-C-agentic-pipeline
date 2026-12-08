@@ -1,0 +1,123 @@
+From 53ab79744224b7b556d23d2d1e3cafb5280b44a1 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:53:49 +0000
+Subject: [PATCH] [kernel] Lmap.paste_offsetmap: report a copy to an entirely
+ invalid destination
+
+In Lmap.paste_offsetmap, the flag returned to say that the copy
+is possible for at least one destination was set before the result of
+Offsetmap.paste_slice was examined. A copy to a destination that is
+entirely invalid therefore returned the state unchanged and reachable,
+whereas add_binding to the same location returns bottom.
+
+- Set the flag only when paste_slice returns an offsetmap.
+- Add regression test tests/misc/lmap_paste_all_invalid.i.
+---
+ src/kernel/services/abstract_interp/lmap.ml   |  2 +-
+ tests/misc/lmap_paste_all_invalid.i           |  5 ++
+ tests/misc/lmap_paste_all_invalid.ml          | 52 +++++++++++++++++++
+ .../lmap_paste_all_invalid.0.res.oracle       |  5 ++
+ 4 files changed, 63 insertions(+), 1 deletion(-)
+ create mode 100644 tests/misc/lmap_paste_all_invalid.i
+ create mode 100644 tests/misc/lmap_paste_all_invalid.ml
+ create mode 100644 tests/misc/oracle/lmap_paste_all_invalid.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/lmap.ml b/src/kernel/services/abstract_interp/lmap.ml
+index b5c00386..45a49cb1 100644
+--- a/src/kernel/services/abstract_interp/lmap.ml
++++ b/src/kernel/services/abstract_interp/lmap.ml
+@@ -481,10 +481,10 @@ struct
+             Offsetmap.paste_slice ~validity ~exact
+               ~from ~size ~offsets:i_dst offsetmap_dst
+           in
+-          had_non_bottom := true;
+           match new_offsetmap with
+           | `Bottom -> acc
+           | `Value new_offsetmap ->
++            had_non_bottom := true;
+             if offsetmap_dst != new_offsetmap then
+               add base_dst new_offsetmap acc
+             else acc
+diff --git a/tests/misc/lmap_paste_all_invalid.i b/tests/misc/lmap_paste_all_invalid.i
+new file mode 100644
+index 00000000..1fa023e4
+--- /dev/null
++++ b/tests/misc/lmap_paste_all_invalid.i
+@@ -0,0 +1,5 @@
++/* run.config
++   COMMENT: Lmap.paste_offsetmap to a destination that is entirely invalid must report that nothing can be written.
++   MODULE: @PTEST_NAME@
++   OPT:
++*/
+diff --git a/tests/misc/lmap_paste_all_invalid.ml b/tests/misc/lmap_paste_all_invalid.ml
+new file mode 100644
+index 00000000..f1eabd13
+--- /dev/null
++++ b/tests/misc/lmap_paste_all_invalid.ml
+@@ -0,0 +1,52 @@
++module Bits = Addresses.Bits
++module Model = Cvalue.Model
++module V = Cvalue.V
++
++let z = Z.of_int
++
++let a = Base.of_varinfo (Cil.makeGlobalVar "paste_invalid_a" Cil_const.intType)
++
++let state =
++  let zero = Cvalue.V_Or_Uninitialized.initialized V.singleton_zero in
++  let offsetmap = Cvalue.V_Offsetmap.create_isotropic ~size:(z 32) zero in
++  Model.add_base a offsetmap Model.empty_map
++
++let five = V.inject_int (z 5)
++
++let from =
++  Cvalue.V_Offsetmap.create ~size:(z 8) ~size_v:(z 8)
++    (Cvalue.V_Or_Uninitialized.initialized five)
++
++let check label m expected =
++  let res = if Model.is_reachable m then "reachable" else "bottom" in
++  Format.printf "%s: %s expected=%s (ok: %b)@."
++    label res expected (res = expected)
++
++let run () =
++  let paste offset =
++    Model.paste_offsetmap ~from
++      ~dst_addr:(Bits.inject a (Ival.inject_singleton (z offset)))
++      ~size:(z 8) ~exact:true state
++  in
++  let write offset =
++    let loc =
++      Locations.make
++        (Bits.inject a (Ival.inject_singleton (z offset))) (`Value (z 8))
++    in
++    Model.add_binding ~exact:true state loc five
++  in
++  (* Bit 800 is outside the 32 bits of the variable: nothing can be
++     written, as add_binding answers for the same location. *)
++  check "paste_invalid_offset" (paste 800) "bottom";
++  check "add_binding_invalid_offset" (write 800) "bottom";
++  (* Unchanged cases. *)
++  check "paste_valid_offset" (paste 8) "reachable";
++  let both =
++    Bits.inject a
++      (Ival.join (Ival.inject_singleton (z 8)) (Ival.inject_singleton (z 800)))
++  in
++  check "paste_valid_or_invalid_offset"
++    (Model.paste_offsetmap ~from ~dst_addr:both ~size:(z 8) ~exact:true state)
++    "reachable"
++
++let () = Boot.Main.extend run
+diff --git a/tests/misc/oracle/lmap_paste_all_invalid.0.res.oracle b/tests/misc/oracle/lmap_paste_all_invalid.0.res.oracle
+new file mode 100644
+index 00000000..e0a7391b
+--- /dev/null
++++ b/tests/misc/oracle/lmap_paste_all_invalid.0.res.oracle
+@@ -0,0 +1,5 @@
++[kernel] Parsing lmap_paste_all_invalid.i (no preprocessing)
++paste_invalid_offset: bottom expected=bottom (ok: true)
++add_binding_invalid_offset: bottom expected=bottom (ok: true)
++paste_valid_offset: reachable expected=reachable (ok: true)
++paste_valid_or_invalid_offset: reachable expected=reachable (ok: true)
+-- 
+2.47.3
+

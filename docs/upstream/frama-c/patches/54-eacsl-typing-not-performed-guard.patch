@@ -1,6 +1,6 @@
-From f310672f09b15475d102b0b66474922f253fec33 Mon Sep 17 00:00:00 2001
-From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
-Date: Sun, 22 Nov 2026 23:59:12 +0000
+From 994f83eb1298440728d7176c85bef0f6fc35b7b0 Mon Sep 17 00:00:00 2001
+From: Florian Stosse <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 06:52:54 +0000
 Subject: [PATCH] [e-acsl] type all sibling subterms and quantifier goals after
  Not_yet
 
@@ -29,20 +29,20 @@ typing/unsupported error.
 
 New test: plugins/e-acsl/tests/constructs/typing_unsupported_sibling.c.
 ---
- plugins/e-acsl/src/analyses/typing.ml         |  215 +--
- .../oracle/gen_typing_unsupported_sibling.0.c | 1161 +++++++++++++++++
- .../typing_unsupported_sibling.0.res.oracle   |  119 ++
+ plugins/e-acsl/src/analyses/typing.ml         |  228 ++--
+ .../oracle/gen_typing_unsupported_sibling.0.c | 1160 +++++++++++++++++
+ .../typing_unsupported_sibling.0.res.oracle   |  123 ++
  .../constructs/typing_unsupported_sibling.c   |   28 +
- 4 files changed, 1444 insertions(+), 79 deletions(-)
+ 4 files changed, 1459 insertions(+), 80 deletions(-)
  create mode 100644 plugins/e-acsl/tests/constructs/oracle/gen_typing_unsupported_sibling.0.c
  create mode 100644 plugins/e-acsl/tests/constructs/oracle/typing_unsupported_sibling.0.res.oracle
  create mode 100644 plugins/e-acsl/tests/constructs/typing_unsupported_sibling.c
 
 diff --git a/plugins/e-acsl/src/analyses/typing.ml b/plugins/e-acsl/src/analyses/typing.ml
-index 749e68ad9e..d3e03b57e5 100644
+index 187540a5..cf895b7c 100644
 --- a/plugins/e-acsl/src/analyses/typing.ml
 +++ b/plugins/e-acsl/src/analyses/typing.ml
-@@ -325,6 +325,37 @@ let type_offset ~profile t =
+@@ -327,6 +327,37 @@ let type_offset ~profile t =
  
  (* type the term [t] in a context [ctx] by taking --e-acsl-O-gmp-only into account
     iff [use_gmp_opt] is true. *)
@@ -80,7 +80,7 @@ index 749e68ad9e..d3e03b57e5 100644
  let rec type_term
      ~use_gmp_opt
      ?(under_lambda=false)
-@@ -393,22 +424,17 @@ let rec type_term
+@@ -395,22 +426,17 @@ let rec type_term
        c_int (* converted into [t == 0] in case of GMP *)
  
      | TUnOp ((Neg | BNot), t') ->
@@ -110,7 +110,7 @@ index 749e68ad9e..d3e03b57e5 100644
        (* it is enough to explicitly coerce when required one operand to [ctx]
           (through [arith_operand]) in order to force the type of the
           operation.  Heuristic: coerce the operand which is not a lval in
-@@ -419,71 +445,90 @@ let rec type_term
+@@ -421,24 +447,34 @@ let rec type_term
          | _ -> true
        in
        let cast_first = cast_first t1 t2 in
@@ -145,7 +145,6 @@ index 749e68ad9e..d3e03b57e5 100644
 -      ignore
 -        (type_term ~use_gmp_opt:true ~arith_operand:false ~ctx ~profile t2);
 -      ctx
--
 +      with_opt_ctx
 +        (fun () ->
 +           mk_ctx ~use_gmp_opt:true @@
@@ -158,21 +157,31 @@ index 749e68ad9e..d3e03b57e5 100644
 +             (fun () ->
 +                ignore (type_term ~use_gmp_opt:true ~arith_operand:false ?ctx ~profile t2)))
  
+ 
      | TBinOp ((Lt | Gt | Le | Ge | Eq | Ne), t1, t2) ->
-       assert
+@@ -446,46 +482,65 @@ let rec type_term
          (match ctx with
           | None -> true
           | Some c -> Number_ty.compare c c_int >= 0);
--      let ctx = ctx_relation ~profile t1 t2 in
--      ignore (type_term ~use_gmp_opt:true ~ctx ~profile t1);
--      ignore (type_term ~use_gmp_opt:true ~ctx ~profile t2);
+-      let ctx, arith_operand = ctx_relation ~profile t1 t2 in
+-      ignore (type_term ~use_gmp_opt:true ~ctx ~arith_operand ~profile t1);
+-      ignore (type_term ~use_gmp_opt:true ~ctx ~arith_operand ~profile t2);
 +      ignore
 +        (with_opt_ctx
 +           (fun () -> ctx_relation ~profile t1 t2)
-+           (fun ctx ->
++           (fun ctx_opt ->
++              let ctx, arith_operand =
++                match ctx_opt with
++                | Some (c, f) -> Some c, f
++                | None -> None, false
++              in
 +              do_both
-+                (fun () -> ignore (type_term ~use_gmp_opt:true ?ctx ~profile t1))
-+                (fun () -> ignore (type_term ~use_gmp_opt:true ?ctx ~profile t2))));
++                (fun () ->
++                   ignore
++                     (type_term ~use_gmp_opt:true ?ctx ~arith_operand ~profile t1))
++                (fun () ->
++                   ignore
++                     (type_term ~use_gmp_opt:true ?ctx ~arith_operand ~profile t2))));
        c_int
  
      | TBinOp ((LAnd | LOr), t1, t2) ->
@@ -240,7 +249,7 @@ index 749e68ad9e..d3e03b57e5 100644
  
      | Tat (t, _) ->
        (type_term ~use_gmp_opt ~arith_operand ?ctx ~profile t).ty
-@@ -501,9 +546,13 @@ let rec type_term
+@@ -503,9 +558,13 @@ let rec type_term
  
      | TBinOp ((PlusPI | MinusPI), t1, t2) ->
        (* both [t1] and [t2] must be typed. *)
@@ -257,7 +266,7 @@ index 749e68ad9e..d3e03b57e5 100644
        Nan
  
      | Tapp(li, _, args) ->
-@@ -667,15 +716,19 @@ let rec type_term
+@@ -669,15 +728,19 @@ let rec type_term
      | Trange(None, _) | Trange(_, None) ->
        Options.abort ~current:true "unbounded ranges are not part of E-ACSl"
      | Trange(Some n1, Some n2) ->
@@ -281,7 +290,7 @@ index 749e68ad9e..d3e03b57e5 100644
      | Tlambda ([ _ ],lt) ->
        (type_term ~use_gmp_opt:true ~under_lambda:true ?ctx ~profile lt).ty
      | Tlambda (_,_) -> Error.not_yet "lambda"
-@@ -772,17 +825,18 @@ and number_ty_bound_variable ~profile (t1, lv, t2) =
+@@ -777,17 +840,18 @@ and number_ty_bound_variable ~profile (t1, lv, t2) =
        Printer.pp_logic_var lv
  
  and type_bound_variables ~profile (t1, lv, t2) =
@@ -308,68 +317,76 @@ index 749e68ad9e..d3e03b57e5 100644
    let p = Logic_normalizer.get_pred p in
    let open Current_loc.Operators in
    let<> UpdatedCurrentLoc = p.pred_loc in
-@@ -791,7 +845,7 @@ and type_predicate ~profile p =
-   | Pfalse | Ptrue -> ()
-   | Papp(li, _, args) ->
-     begin
+@@ -797,7 +861,7 @@ and type_predicate ~profile p =
+     | Pfalse | Ptrue -> ()
+     | Papp(li, _, args) ->
+       begin
+-        List.iter
++        do_all
+           (fun x -> ignore (type_term ~use_gmp_opt: true ~profile x))
+           args;
+         match li.l_body with
+@@ -844,22 +908,24 @@ and type_predicate ~profile p =
+     | Pnot p ->
+       type_predicate ~profile p
+     | Pif(c, p1, p2) ->
+-      ignore (type_predicate ~profile c);
+-      let on p  () = type_predicate ~profile p in
+-      do_both (on p1) (on p2)
++      let on p () = type_predicate ~profile p in
++      do_both (on c) (fun () -> do_both (on p1) (on p2))
+     | Plet(li, p) ->
+       let li_t = Terms.of_li li in
+-      ignore (type_term ~use_gmp_opt:true ~profile li_t);
+-      type_predicate ~profile p
++      do_both
++        (fun () -> ignore (type_term ~use_gmp_opt:true ~profile li_t))
++        (fun () -> type_predicate ~profile p)
+     | Pforall _
+     | Pexists _ ->
+       let guards, goal = Bound_variables.get_preprocessed_quantifier p in
+-      List.iter
+-        (fun (t1, x, t2) -> type_bound_variables ~profile (t1, x, t2))
+-        guards;
+-      type_predicate ~profile goal
++      do_both
++        (fun () ->
++           do_all
++             (fun (t1, x, t2) -> type_bound_variables ~profile (t1, x, t2))
++             guards)
++        (fun () -> type_predicate ~profile goal)
+     | Pseparated tlist ->
 -      List.iter
 +      do_all
-         (fun x -> ignore (type_term ~use_gmp_opt: true ~profile x))
-         args;
-       match li.l_body with
-@@ -835,22 +889,24 @@ and type_predicate ~profile p =
-   | Pnot p ->
-     type_predicate ~profile p
-   | Pif(c, p1, p2) ->
--    ignore (type_predicate ~profile c);
--    let on p  () = type_predicate ~profile p in
--    do_both (on p1) (on p2)
-+    let on p () = type_predicate ~profile p in
-+    do_both (on c) (fun () -> do_both (on p1) (on p2))
-   | Plet(li, p) ->
-     let li_t = Terms.of_li li in
--    ignore (type_term ~use_gmp_opt:true ~profile li_t);
--    type_predicate ~profile p
-+    do_both
-+      (fun () -> ignore (type_term ~use_gmp_opt:true ~profile li_t))
-+      (fun () -> type_predicate ~profile p)
-   | Pforall _
-   | Pexists _ ->
-     let guards, goal = Bound_variables.get_preprocessed_quantifier p in
--    List.iter
--      (fun (t1, x, t2) -> type_bound_variables ~profile (t1, x, t2))
--      guards;
--    type_predicate ~profile goal
-+    do_both
-+      (fun () ->
-+         do_all
-+           (fun (t1, x, t2) -> type_bound_variables ~profile (t1, x, t2))
-+           guards)
-+      (fun () -> type_predicate ~profile goal)
-   | Pseparated tlist ->
--    List.iter
-+    do_all
-       (fun t -> ignore (type_term ~use_gmp_opt:false ~ctx:Nan ~profile t))
-       tlist
-   | Pinitialized(_, t)
-@@ -864,8 +920,9 @@ and type_predicate ~profile p =
-   | Paligned (t, n) ->
-     let sizet_kind = Machine.sizeof_kind () in
-     let size_t = C_integer sizet_kind in
--    ignore (type_term ~use_gmp_opt:false ~ctx:Nan ~profile t);
--    ignore (type_term ~use_gmp_opt:true ~ctx:size_t ~profile n)
-+    do_both
-+      (fun () -> ignore (type_term ~use_gmp_opt:false ~ctx:Nan ~profile t))
-+      (fun () -> ignore (type_term ~use_gmp_opt:true ~ctx:size_t ~profile n))
-   | Pat(p, _) -> type_predicate ~profile p
-   | Pfresh _ -> Error.not_yet "\\fresh"
+         (fun t -> ignore (type_term ~use_gmp_opt:false ~ctx:Nan ~profile t))
+         tlist
+     | Pinitialized(_, t)
+@@ -873,13 +939,15 @@ and type_predicate ~profile p =
+     | Paligned (t, n) ->
+       let sizet_kind = Machine.sizeof_kind () in
+       let size_t = C_integer sizet_kind in
+-      ignore (type_term ~use_gmp_opt:false ~ctx:Nan ~profile t);
+-      ignore (type_term ~use_gmp_opt:true ~ctx:size_t ~profile n)
++      do_both
++        (fun () -> ignore (type_term ~use_gmp_opt:false ~ctx:Nan ~profile t))
++        (fun () -> ignore (type_term ~use_gmp_opt:true ~ctx:size_t ~profile n))
+     | Pat(p, _) -> type_predicate ~profile p
+     | Pfresh _ -> Error.not_yet "\\fresh"
+   in
+-  compute p;
+-  type_rte_guards ~profile (Analyses_types.PoT_pred p)
++  do_both
++    (fun () -> compute p)
++    (fun () -> type_rte_guards ~profile (Analyses_types.PoT_pred p))
  
+ (** When typing a binary relation, generate the context in which the relation
+     should be typed, to avoid spurious casts:
 diff --git a/plugins/e-acsl/tests/constructs/oracle/gen_typing_unsupported_sibling.0.c b/plugins/e-acsl/tests/constructs/oracle/gen_typing_unsupported_sibling.0.c
 new file mode 100644
-index 0000000000..1e022f1175
+index 00000000..7ff15f70
 --- /dev/null
 +++ b/plugins/e-acsl/tests/constructs/oracle/gen_typing_unsupported_sibling.0.c
-@@ -0,0 +1,1161 @@
+@@ -0,0 +1,1160 @@
 +/* Generated by Frama-C */
 +#include "pthread.h"
 +#include "stddef.h"
@@ -576,15 +593,15 @@ index 0000000000..1e022f1175
 +  char const *__gen_e_acsl_at_7;
 +  char *__gen_e_acsl_at_6;
 +  size_t __gen_e_acsl_at_5;
-+  char *__gen_e_acsl_at_4;
-+  __e_acsl_mpz_t __gen_e_acsl_at_3;
-+  size_t __gen_e_acsl_at_2;
++  __e_acsl_mpz_t __gen_e_acsl_at_4;
++  size_t __gen_e_acsl_at_3;
++  char *__gen_e_acsl_at_2;
 +  size_t __gen_e_acsl_at;
 +  char *__retres;
 +  __e_acsl_store_block((void *)(& __retres),8UL);
 +  {
-+    __e_acsl_mpz_t __gen_e_acsl_n;
 +    int __gen_e_acsl_aligned;
++    __e_acsl_mpz_t __gen_e_acsl_n;
 +    int __gen_e_acsl_aligned_2;
 +    int __gen_e_acsl_aligned_3;
 +    int __gen_e_acsl_aligned_4;
@@ -601,16 +618,16 @@ index 0000000000..1e022f1175
 +    __e_acsl_mpz_t __gen_e_acsl_sub;
 +    __e_acsl_mpz_t __gen_e_acsl_add;
 +    unsigned long __gen_e_acsl_if;
-+    int __gen_e_acsl_valid_read;
-+    unsigned long __gen_e_acsl_size_2;
-+    unsigned long __gen_e_acsl_if_2;
 +    int __gen_e_acsl_aligned_14;
-+    unsigned long __gen_e_acsl_size_3;
++    unsigned long __gen_e_acsl_size_2;
 +    __e_acsl_mpz_t __gen_e_acsl_add_2;
++    unsigned long __gen_e_acsl_if_2;
++    unsigned long __gen_e_acsl_size_3;
 +    unsigned long __gen_e_acsl_if_3;
-+    int __gen_e_acsl_valid_read_2;
++    int __gen_e_acsl_valid_read;
 +    unsigned long __gen_e_acsl_size_4;
 +    unsigned long __gen_e_acsl_if_4;
++    int __gen_e_acsl_valid_read_2;
 +    int __gen_e_acsl_separated;
 +    int __gen_e_acsl_forall;
 +    unsigned long __gen_e_acsl_i;
@@ -618,10 +635,6 @@ index 0000000000..1e022f1175
 +    __e_acsl_store_block((void *)(& src),8UL);
 +    __e_acsl_store_block((void *)(& dest),8UL);
 +    __gen_e_acsl_at = n;
-+    __gen_e_acsl_at_2 = n;
-+    __gmpz_init_set_ui(__gen_e_acsl_n,n);
-+    __gmpz_init_set(__gen_e_acsl_at_3,
-+                    (__e_acsl_mpz_struct const *)(__gen_e_acsl_n));
 +    __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
 +    __gen_e_acsl_aligned = __e_acsl_aligned((void *)dest,1UL);
 +    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data,"dest",
@@ -641,7 +654,11 @@ index 0000000000..1e022f1175
 +      __e_acsl_assert(__gen_e_acsl_aligned,& __gen_e_acsl_assert_data);
 +      __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
 +    }
-+    __gen_e_acsl_at_4 = dest;
++    __gen_e_acsl_at_2 = dest;
++    __gen_e_acsl_at_3 = n;
++    __gmpz_init_set_ui(__gen_e_acsl_n,n);
++    __gmpz_init_set(__gen_e_acsl_at_4,
++                    (__e_acsl_mpz_struct const *)(__gen_e_acsl_n));
 +    __gen_e_acsl_at_5 = n;
 +    __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
 +      {.values = (void *)0};
@@ -878,8 +895,6 @@ index 0000000000..1e022f1175
 +      __e_acsl_assert(__gen_e_acsl_aligned_13,& __gen_e_acsl_assert_data_16);
 +      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_16);
 +    }
-+    __e_acsl_assert_data_t __gen_e_acsl_assert_data_17 =
-+      {.values = (void *)0};
 +    __gmpz_init_set_si(__gen_e_acsl_,1L);
 +    __gmpz_init(__gen_e_acsl_sub);
 +    __gmpz_sub(__gen_e_acsl_sub,
@@ -890,39 +905,39 @@ index 0000000000..1e022f1175
 +               (__e_acsl_mpz_struct const *)(__gen_e_acsl_sub),
 +               (__e_acsl_mpz_struct const *)(__gen_e_acsl_));
 +    __gen_e_acsl_size = __gen_e_acsl_add;
-+    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_17,"size",0,
++    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_15,"size",0,
 +                                   __gen_e_acsl_size);
 +    if (__gen_e_acsl_size <= 0UL) __gen_e_acsl_if = 0UL;
 +    else {
-+      __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_17,"size",0,
++      __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_15,"size",0,
 +                                     __gen_e_acsl_size);
 +      __gen_e_acsl_if = __gen_e_acsl_size;
 +    }
-+    __gen_e_acsl_valid_read = __e_acsl_valid_read((void *)(src + 0),
-+                                                  __gen_e_acsl_if,
-+                                                  (void *)src,
-+                                                  (void *)(& src));
-+    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_17,"src",
-+                                 (void *)src);
++    __e_acsl_assert_data_t __gen_e_acsl_assert_data_17 =
++      {.values = (void *)0};
++    __gen_e_acsl_aligned_14 = __e_acsl_aligned((void *)dest,1UL);
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_17,"dest",
++                                 (void *)dest);
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_17,
-+                                 "sizeof(char const) * 0",0,0);
-+    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_17,"n",0,n);
-+    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_17,
-+                                 "\"memory access\": \\valid_read(src + (0 .. n - 1))",
-+                                 0,__gen_e_acsl_valid_read);
-+    /*@ assert E_ACSL: "memory access": \valid_read(src + (0 .. n - 1)); */
++                                 "\"pointer alignment\": \\aligned(dest,1)",
++                                 0,__gen_e_acsl_aligned_14);
++    /*@ assert E_ACSL: "pointer alignment": \aligned(dest,1); */
 +    {
 +      __gen_e_acsl_assert_data_17.blocking = 1;
 +      __gen_e_acsl_assert_data_17.kind = "E-ACSL RTE";
-+      __gen_e_acsl_assert_data_17.pred_txt = "\\valid_read(src + (0 .. n - 1))";
++      __gen_e_acsl_assert_data_17.pred_txt = "\\aligned(dest,1)";
 +      __gen_e_acsl_assert_data_17.file = "FRAMAC_SHARE/libc/string.h";
 +      __gen_e_acsl_assert_data_17.fct = "stpncpy";
 +      __gen_e_acsl_assert_data_17.line = 629;
-+      __gen_e_acsl_assert_data_17.name = "memory access";
-+      __e_acsl_assert(__gen_e_acsl_valid_read,& __gen_e_acsl_assert_data_17);
++      __gen_e_acsl_assert_data_17.name = "pointer alignment";
++      __e_acsl_assert(__gen_e_acsl_aligned_14,& __gen_e_acsl_assert_data_17);
 +      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_17);
 +    }
-+    __gen_e_acsl_size_2 = __gen_e_acsl_add;
++    __gmpz_init(__gen_e_acsl_add_2);
++    __gmpz_add(__gen_e_acsl_add_2,
++               (__e_acsl_mpz_struct const *)(__gen_e_acsl_sub),
++               (__e_acsl_mpz_struct const *)(__gen_e_acsl_));
++    __gen_e_acsl_size_2 = __gen_e_acsl_add_2;
 +    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_15,"size",0,
 +                                   __gen_e_acsl_size_2);
 +    if (__gen_e_acsl_size_2 <= 0UL) __gen_e_acsl_if_2 = 0UL;
@@ -933,56 +948,67 @@ index 0000000000..1e022f1175
 +    }
 +    __e_acsl_assert_data_t __gen_e_acsl_assert_data_18 =
 +      {.values = (void *)0};
-+    __gen_e_acsl_aligned_14 = __e_acsl_aligned((void *)dest,1UL);
++    __gen_e_acsl_size_3 = __gen_e_acsl_add_2;
++    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_18,"size",0,
++                                   __gen_e_acsl_size_3);
++    if (__gen_e_acsl_size_3 <= 0UL) __gen_e_acsl_if_3 = 0UL;
++    else {
++      __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_18,"size",0,
++                                     __gen_e_acsl_size_3);
++      __gen_e_acsl_if_3 = __gen_e_acsl_size_3;
++    }
++    __gen_e_acsl_valid_read = __e_acsl_valid_read((void *)(dest + 0),
++                                                  __gen_e_acsl_if_3,
++                                                  (void *)dest,
++                                                  (void *)(& dest));
 +    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_18,"dest",
 +                                 (void *)dest);
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_18,
-+                                 "\"pointer alignment\": \\aligned(dest,1)",
-+                                 0,__gen_e_acsl_aligned_14);
-+    /*@ assert E_ACSL: "pointer alignment": \aligned(dest,1); */
++                                 "sizeof(char) * 0",0,0);
++    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_18,"n",0,n);
++    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_18,
++                                 "\"memory access\": \\valid_read(dest + (0 .. n - 1))",
++                                 0,__gen_e_acsl_valid_read);
++    /*@ assert E_ACSL: "memory access": \valid_read(dest + (0 .. n - 1)); */
 +    {
 +      __gen_e_acsl_assert_data_18.blocking = 1;
 +      __gen_e_acsl_assert_data_18.kind = "E-ACSL RTE";
-+      __gen_e_acsl_assert_data_18.pred_txt = "\\aligned(dest,1)";
++      __gen_e_acsl_assert_data_18.pred_txt = "\\valid_read(dest + (0 .. n - 1))";
 +      __gen_e_acsl_assert_data_18.file = "FRAMAC_SHARE/libc/string.h";
 +      __gen_e_acsl_assert_data_18.fct = "stpncpy";
 +      __gen_e_acsl_assert_data_18.line = 629;
-+      __gen_e_acsl_assert_data_18.name = "pointer alignment";
-+      __e_acsl_assert(__gen_e_acsl_aligned_14,& __gen_e_acsl_assert_data_18);
++      __gen_e_acsl_assert_data_18.name = "memory access";
++      __e_acsl_assert(__gen_e_acsl_valid_read,& __gen_e_acsl_assert_data_18);
 +      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_18);
 +    }
 +    __e_acsl_assert_data_t __gen_e_acsl_assert_data_19 =
 +      {.values = (void *)0};
-+    __gmpz_init(__gen_e_acsl_add_2);
-+    __gmpz_add(__gen_e_acsl_add_2,
-+               (__e_acsl_mpz_struct const *)(__gen_e_acsl_sub),
-+               (__e_acsl_mpz_struct const *)(__gen_e_acsl_));
-+    __gen_e_acsl_size_3 = __gen_e_acsl_add_2;
++    __gen_e_acsl_size_4 = __gen_e_acsl_add;
 +    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_19,"size",0,
-+                                   __gen_e_acsl_size_3);
-+    if (__gen_e_acsl_size_3 <= 0UL) __gen_e_acsl_if_3 = 0UL;
++                                   __gen_e_acsl_size_4);
++    if (__gen_e_acsl_size_4 <= 0UL) __gen_e_acsl_if_4 = 0UL;
 +    else {
 +      __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_19,"size",0,
-+                                     __gen_e_acsl_size_3);
-+      __gen_e_acsl_if_3 = __gen_e_acsl_size_3;
++                                     __gen_e_acsl_size_4);
++      __gen_e_acsl_if_4 = __gen_e_acsl_size_4;
 +    }
-+    __gen_e_acsl_valid_read_2 = __e_acsl_valid_read((void *)(dest + 0),
-+                                                    __gen_e_acsl_if_3,
-+                                                    (void *)dest,
-+                                                    (void *)(& dest));
-+    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_19,"dest",
-+                                 (void *)dest);
++    __gen_e_acsl_valid_read_2 = __e_acsl_valid_read((void *)(src + 0),
++                                                    __gen_e_acsl_if_4,
++                                                    (void *)src,
++                                                    (void *)(& src));
++    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_19,"src",
++                                 (void *)src);
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_19,
-+                                 "sizeof(char) * 0",0,0);
++                                 "sizeof(char const) * 0",0,0);
 +    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_19,"n",0,n);
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_19,
-+                                 "\"memory access\": \\valid_read(dest + (0 .. n - 1))",
++                                 "\"memory access\": \\valid_read(src + (0 .. n - 1))",
 +                                 0,__gen_e_acsl_valid_read_2);
-+    /*@ assert E_ACSL: "memory access": \valid_read(dest + (0 .. n - 1)); */
++    /*@ assert E_ACSL: "memory access": \valid_read(src + (0 .. n - 1)); */
 +    {
 +      __gen_e_acsl_assert_data_19.blocking = 1;
 +      __gen_e_acsl_assert_data_19.kind = "E-ACSL RTE";
-+      __gen_e_acsl_assert_data_19.pred_txt = "\\valid_read(dest + (0 .. n - 1))";
++      __gen_e_acsl_assert_data_19.pred_txt = "\\valid_read(src + (0 .. n - 1))";
 +      __gen_e_acsl_assert_data_19.file = "FRAMAC_SHARE/libc/string.h";
 +      __gen_e_acsl_assert_data_19.fct = "stpncpy";
 +      __gen_e_acsl_assert_data_19.line = 629;
@@ -991,18 +1017,8 @@ index 0000000000..1e022f1175
 +                      & __gen_e_acsl_assert_data_19);
 +      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_19);
 +    }
-+    __gen_e_acsl_size_4 = __gen_e_acsl_add_2;
-+    __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_15,"size",0,
-+                                   __gen_e_acsl_size_4);
-+    if (__gen_e_acsl_size_4 <= 0UL) __gen_e_acsl_if_4 = 0UL;
-+    else {
-+      __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_15,"size",0,
-+                                     __gen_e_acsl_size_4);
-+      __gen_e_acsl_if_4 = __gen_e_acsl_size_4;
-+    }
-+    __gen_e_acsl_separated = __e_acsl_separated(2UL,src + 0,
-+                                                __gen_e_acsl_if_2,dest + 0,
-+                                                __gen_e_acsl_if_4);
++    __gen_e_acsl_separated = __e_acsl_separated(2UL,src + 0,__gen_e_acsl_if,
++                                                dest + 0,__gen_e_acsl_if_2);
 +    __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_15,"src",
 +                                 (void *)src);
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_15,
@@ -1176,7 +1192,7 @@ index 0000000000..1e022f1175
 +    __gmpz_init_set_si(__gen_e_acsl__3,1L);
 +    __gmpz_init(__gen_e_acsl_sub_2);
 +    __gmpz_sub(__gen_e_acsl_sub_2,
-+               (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_3),
++               (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_4),
 +               (__e_acsl_mpz_struct const *)(__gen_e_acsl__3));
 +    __gmpz_init_set_si(__gen_e_acsl__4,0L);
 +    __gmpz_init(__gen_e_acsl_sub_3);
@@ -1206,7 +1222,7 @@ index 0000000000..1e022f1175
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_24,
 +                                 "sizeof(char)",0,1);
 +    __e_acsl_assert_register_mpz(& __gen_e_acsl_assert_data_24,"\\old(n)",0,
-+                                 (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_3));
++                                 (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_4));
 +    __e_acsl_assert_register_int(& __gen_e_acsl_assert_data_24,
 +                                 "initialization: \\initialized(\\old(dest) + (0 .. \\old(n) - 1))",
 +                                 0,__gen_e_acsl_initialized);
@@ -1253,14 +1269,14 @@ index 0000000000..1e022f1175
 +        {.values = (void *)0};
 +      __gmpz_init_set_si(__gen_e_acsl__8,(-9223372036854775807L-1L));
 +      __gen_e_acsl_le_4 = __gmpz_cmp((__e_acsl_mpz_struct const *)(__gen_e_acsl__8),
-+                                     (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_3));
++                                     (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_4));
 +      __e_acsl_assert_register_mpz(& __gen_e_acsl_assert_data_35,"\\old(n)",
 +                                   0,
-+                                   (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_3));
++                                   (__e_acsl_mpz_struct const *)(__gen_e_acsl_at_4));
 +      if (__gen_e_acsl_le_4 <= 0) {
 +        __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_35,
-+                                       "\\old(n)",0,__gen_e_acsl_at_2);
-+        __gen_e_acsl_and_3 = __gen_e_acsl_at_2 <= 9223372036854775807UL;
++                                       "\\old(n)",0,__gen_e_acsl_at_3);
++        __gen_e_acsl_and_3 = __gen_e_acsl_at_3 <= 9223372036854775807UL;
 +      }
 +      else __gen_e_acsl_and_3 = 0;
 +      /*@ assert
@@ -1281,7 +1297,7 @@ index 0000000000..1e022f1175
 +      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_33,"\\result",
 +                                   (void *)__retres);
 +      __e_acsl_assert_register_ptr(& __gen_e_acsl_assert_data_33,
-+                                   "\\old(dest)",(void *)__gen_e_acsl_at_4);
++                                   "\\old(dest)",(void *)__gen_e_acsl_at_2);
 +      __e_acsl_assert_register_ulong(& __gen_e_acsl_assert_data_33,
 +                                     "\\old(n)",0,__gen_e_acsl_at);
 +      __gen_e_acsl_assert_data_33.blocking = 1;
@@ -1291,7 +1307,7 @@ index 0000000000..1e022f1175
 +      __gen_e_acsl_assert_data_33.fct = "stpncpy";
 +      __gen_e_acsl_assert_data_33.line = 643;
 +      __gen_e_acsl_assert_data_33.name = "src_too_long/result_points_to_end";
-+      __e_acsl_assert(__retres == __gen_e_acsl_at_4 + __gen_e_acsl_at,
++      __e_acsl_assert(__retres == __gen_e_acsl_at_2 + __gen_e_acsl_at,
 +                      & __gen_e_acsl_assert_data_33);
 +      __e_acsl_assert_clean(& __gen_e_acsl_assert_data_33);
 +      __gmpz_clear(__gen_e_acsl__8);
@@ -1305,7 +1321,7 @@ index 0000000000..1e022f1175
 +    __gmpz_clear(__gen_e_acsl__4);
 +    __gmpz_clear(__gen_e_acsl_sub_3);
 +    __gmpz_clear(__gen_e_acsl_add_3);
-+    __gmpz_clear(__gen_e_acsl_at_3);
++    __gmpz_clear(__gen_e_acsl_at_4);
 +    __e_acsl_delete_block((void *)(& __retres));
 +    return __retres;
 +  }
@@ -1533,10 +1549,10 @@ index 0000000000..1e022f1175
 +
 diff --git a/plugins/e-acsl/tests/constructs/oracle/typing_unsupported_sibling.0.res.oracle b/plugins/e-acsl/tests/constructs/oracle/typing_unsupported_sibling.0.res.oracle
 new file mode 100644
-index 0000000000..1aa996551d
+index 00000000..2ab95721
 --- /dev/null
 +++ b/plugins/e-acsl/tests/constructs/oracle/typing_unsupported_sibling.0.res.oracle
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,123 @@
 +[e-acsl] beginning translation.
 +[e-acsl] Warning: annotating undefined function `stpncpy':
 +  the generated program may miss memory instrumentation
@@ -1655,10 +1671,14 @@ index 0000000000..1aa996551d
 +[eva:alarm] FRAMAC_SHARE/libc/string.h:629: Warning: 
 +  function __e_acsl_assert, behavior blocking: precondition got status unknown.
 +[eva:alarm] FRAMAC_SHARE/libc/string.h:629: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/string.h:629: Warning: 
++  function __e_acsl_assert, behavior blocking: precondition got status unknown.
++[eva:alarm] FRAMAC_SHARE/libc/string.h:629: Warning: 
 +  assertion 'E_ACSL,memory access' got status invalid (stopping propagation).
 diff --git a/plugins/e-acsl/tests/constructs/typing_unsupported_sibling.c b/plugins/e-acsl/tests/constructs/typing_unsupported_sibling.c
 new file mode 100644
-index 0000000000..53f858a5b2
+index 00000000..53f858a5
 --- /dev/null
 +++ b/plugins/e-acsl/tests/constructs/typing_unsupported_sibling.c
 @@ -0,0 +1,28 @@

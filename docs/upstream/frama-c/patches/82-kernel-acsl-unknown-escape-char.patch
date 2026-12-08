@@ -1,4 +1,4 @@
-From 7a0614dc132019d5b374f2e2ccb9056834d8cc19 Mon Sep 17 00:00:00 2001
+From 8080d5b335a7082741e1015bab1d0a0667cdd9bd Mon Sep 17 00:00:00 2001
 From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
 Date: Mon, 23 Nov 2026 00:13:55 +0000
 Subject: [PATCH] [kernel] handle \e/\E and reject unknown escapes in ACSL
@@ -23,7 +23,7 @@ Subject: [PATCH] [kernel] handle \e/\E and reject unknown escapes in ACSL
  create mode 100644 tests/spec/oracle/acsl_escape_char.2.res.oracle
 
 diff --git a/src/kernel/internals/parsing/logic_lexer.mll b/src/kernel/internals/parsing/logic_lexer.mll
-index 8b198bcbbc..7f3a1762ee 100644
+index 8b198bcb..7f3a1762 100644
 --- a/src/kernel/internals/parsing/logic_lexer.mll
 +++ b/src/kernel/internals/parsing/logic_lexer.mll
 @@ -384,7 +384,7 @@ let opIdentifier = (rL | rD | rOP)+
@@ -65,7 +65,7 @@ index 8b198bcbbc..7f3a1762ee 100644
  
 diff --git a/tests/spec/acsl_escape_char.c b/tests/spec/acsl_escape_char.c
 new file mode 100644
-index 0000000000..fa33be74bc
+index 00000000..fa33be74
 --- /dev/null
 +++ b/tests/spec/acsl_escape_char.c
 @@ -0,0 +1,28 @@
@@ -99,10 +99,10 @@ index 0000000000..fa33be74bc
 +#endif
 diff --git a/tests/spec/oracle/acsl_escape_char.0.err.oracle b/tests/spec/oracle/acsl_escape_char.0.err.oracle
 new file mode 100644
-index 0000000000..e69de29bb2
+index 00000000..e69de29b
 diff --git a/tests/spec/oracle/acsl_escape_char.0.res.oracle b/tests/spec/oracle/acsl_escape_char.0.res.oracle
 new file mode 100644
-index 0000000000..856563661b
+index 00000000..05088360
 --- /dev/null
 +++ b/tests/spec/oracle/acsl_escape_char.0.res.oracle
 @@ -0,0 +1,38 @@
@@ -136,8 +136,8 @@ index 0000000000..856563661b
 +{
 +  int c_e = '\033';
 +  int c_E = '\033';
-+  /*@ check c_e ≡ '\033'; */ ;
-+  /*@ check c_E ≡ '\033'; */ ;
++  /*@ check c_e ≡ (int)'\033'; */ ;
++  /*@ check c_E ≡ (int)'\033'; */ ;
 +  /*@ check '\033' ≡ 27 ∧ '\033' ≡ 27; */ ;
 +  /*@ check (\let tmp = "\033"; tmp[0]) ≡ 27; */ ;
 +  return;
@@ -146,10 +146,10 @@ index 0000000000..856563661b
 +
 diff --git a/tests/spec/oracle/acsl_escape_char.1.err.oracle b/tests/spec/oracle/acsl_escape_char.1.err.oracle
 new file mode 100644
-index 0000000000..e69de29bb2
+index 00000000..e69de29b
 diff --git a/tests/spec/oracle/acsl_escape_char.1.res.oracle b/tests/spec/oracle/acsl_escape_char.1.res.oracle
 new file mode 100644
-index 0000000000..b73134b178
+index 00000000..b73134b1
 --- /dev/null
 +++ b/tests/spec/oracle/acsl_escape_char.1.res.oracle
 @@ -0,0 +1,5 @@
@@ -160,10 +160,10 @@ index 0000000000..b73134b178
 +[kernel] Frama-C aborted: invalid user input.
 diff --git a/tests/spec/oracle/acsl_escape_char.2.err.oracle b/tests/spec/oracle/acsl_escape_char.2.err.oracle
 new file mode 100644
-index 0000000000..e69de29bb2
+index 00000000..e69de29b
 diff --git a/tests/spec/oracle/acsl_escape_char.2.res.oracle b/tests/spec/oracle/acsl_escape_char.2.res.oracle
 new file mode 100644
-index 0000000000..80f8e20b76
+index 00000000..80f8e20b
 --- /dev/null
 +++ b/tests/spec/oracle/acsl_escape_char.2.res.oracle
 @@ -0,0 +1,5 @@
@@ -174,3 +174,4 @@ index 0000000000..80f8e20b76
 +[kernel] Frama-C aborted: invalid user input.
 -- 
 2.47.3
+

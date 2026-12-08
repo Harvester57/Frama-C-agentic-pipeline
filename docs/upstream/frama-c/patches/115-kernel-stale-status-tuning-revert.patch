@@ -1,0 +1,135 @@
+From 3674f471a07e9f9c1a5529fb33d895e8d6a0f27a Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Sat, 5 Dec 2026 21:33:46 +0000
+Subject: [PATCH] [kernel] hash property-status emitters by id, not
+ structurally
+
+Emitter_with_properties.hash was the structural hash of the usable
+emitter, a record with the mutable fields used and version. When a
+tuning parameter is set back to a value it had before, Emitter reuses
+the usable emitter of that value and gives it a new version, so the
+statuses already stored under that emitter were left in a bucket that
+no longer matches their key: later emissions added a second binding
+instead of replacing the first, and a change of a correctness parameter
+removed only one of the two. A status emitted by an earlier analysis
+(for instance "valid, but unreachable") then survived a change of
+-main and was consolidated with the results of the last analysis, so
+-report and the Eva summary showed a reachable, failing assertion as
+valid.
+
+- Hash Emitter_with_properties through Usable_emitter.hash (the unique
+  id), consistently with its equal and compare.
+- Add regression test plugins/report/tests/report/stale_status_tuning_revert.i.
+---
+ .../stale_status_tuning_revert.0.res.oracle   | 22 +++++++++++++++++
+ .../stale_status_tuning_revert.1.res.oracle   | 23 ++++++++++++++++++
+ .../tests/report/stale_status_tuning_revert.i | 24 +++++++++++++++++++
+ .../services/ast_data/property_status.ml      |  2 +-
+ 4 files changed, 70 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/report/tests/report/oracle/stale_status_tuning_revert.0.res.oracle
+ create mode 100644 plugins/report/tests/report/oracle/stale_status_tuning_revert.1.res.oracle
+ create mode 100644 plugins/report/tests/report/stale_status_tuning_revert.i
+
+diff --git a/plugins/report/tests/report/oracle/stale_status_tuning_revert.0.res.oracle b/plugins/report/tests/report/oracle/stale_status_tuning_revert.0.res.oracle
+new file mode 100644
+index 00000000..a9763ade
+--- /dev/null
++++ b/plugins/report/tests/report/oracle/stale_status_tuning_revert.0.res.oracle
+@@ -0,0 +1,22 @@
++[kernel] Parsing stale_status_tuning_revert.i (no preprocessing)
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m2
++[eva:alarm] stale_status_tuning_revert.i:12: Warning: 
++  assertion got status unknown.
++[report] Computing properties status...
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f'
++--------------------------------------------------------------------------------
++
++[    -    ] Assertion ("stale_status_tuning_revert.i", line 12, characters 14-20)
++            tried with Eva (v3).
++
++--------------------------------------------------------------------------------
++--- Status Report Summary
++--------------------------------------------------------------------------------
++     1 To be validated
++     1 Total
++--------------------------------------------------------------------------------
+diff --git a/plugins/report/tests/report/oracle/stale_status_tuning_revert.1.res.oracle b/plugins/report/tests/report/oracle/stale_status_tuning_revert.1.res.oracle
+new file mode 100644
+index 00000000..3a8a08cd
+--- /dev/null
++++ b/plugins/report/tests/report/oracle/stale_status_tuning_revert.1.res.oracle
+@@ -0,0 +1,23 @@
++[kernel] Parsing stale_status_tuning_revert.i (no preprocessing)
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m1
++[eva] Analyzing a complete application starting at m2
++[eva:alarm] stale_status_tuning_revert.i:12: Warning: 
++  assertion got status unknown.
++[report] Computing properties status...
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f'
++--------------------------------------------------------------------------------
++
++[    -    ] Assertion ("stale_status_tuning_revert.i", line 12, characters 14-20)
++            tried with Eva (v4).
++
++--------------------------------------------------------------------------------
++--- Status Report Summary
++--------------------------------------------------------------------------------
++     1 To be validated
++     1 Total
++--------------------------------------------------------------------------------
+diff --git a/plugins/report/tests/report/stale_status_tuning_revert.i b/plugins/report/tests/report/stale_status_tuning_revert.i
+new file mode 100644
+index 00000000..0fa93c6e
+--- /dev/null
++++ b/plugins/report/tests/report/stale_status_tuning_revert.i
+@@ -0,0 +1,24 @@
++/* run.config
++PLUGIN: report from,inout,scope,eva
++   OPT: -eva -eva-msg-key=-initial-state,-final-states,-summary -main m1 -then -eva-slevel 40 -then -eva-slevel 0 -then -main m2 -then -report
++   OPT: -eva -eva-msg-key=-initial-state,-final-states,-summary -main m1 -then -eva-slevel 40 -eva-ilevel 16 -then -eva-slevel 0 -then -eva-ilevel 8 -then -main m2 -then -report
++   COMMENT: a tuning parameter set back to an earlier value reuses the usable emitter of that value; the statuses it emitted must still be replaced and cleared. The assertion is dead from m1, reachable and false from m2: it must not be reported as valid.
++*/
++volatile int nondet;
++int g;
++
++void f(int x) {
++  int i = x;
++  /*@ assert i != 3; */
++  g = i;
++}
++
++void m1(void) {
++  g = 1;
++}
++
++void m2(void) {
++  int v = nondet;
++  if (v >= 0 && v <= 5)
++    f(v);
++}
+diff --git a/src/kernel/services/ast_data/property_status.ml b/src/kernel/services/ast_data/property_status.ml
+index 2cf26f7e..7bc42d9f 100644
+--- a/src/kernel/services/ast_data/property_status.ml
++++ b/src/kernel/services/ast_data/property_status.ml
+@@ -62,7 +62,7 @@ module Emitter_with_properties =
+ 
+       let equal x y = Usable_emitter.equal x.emitter y.emitter
+       let compare x y = Usable_emitter.compare x.emitter y.emitter
+-      let hash x = Caml_hashtbl.hash x.emitter
++      let hash x = Usable_emitter.hash x.emitter
+ 
+       let copy = Datatype.undefined
+       let pretty fmt e = Usable_emitter.pretty fmt e.emitter
+-- 
+2.47.3
+

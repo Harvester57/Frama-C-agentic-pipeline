@@ -1,7 +1,7 @@
 # [libc] syslog.h: include __fc_string_axiomatic.h for Variadic
 
 - Source branch: `fix/libc-syslog-string-axiomatic` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/75-libc-syslog-string-axiomatic.patch`](../patches/75-libc-syslog-string-axiomatic.patch)
+- Based on: `28dbd8c23b`. Patch: [`../patches/75-libc-syslog-string-axiomatic.patch`](../patches/75-libc-syslog-string-axiomatic.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,7 +11,7 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
@@ -21,6 +21,27 @@ The Variadic translation classifies `syslog()` as `PrintfLike` and generates `va
 emitted `[kernel:libc:frama-c] Warning: Unable to locate ACSL predicate valid_read_string` and
 silently dropped all string-validity preconditions, letting Eva report 0 alarms on unterminated
 buffers passed to `syslog()`.
+
+## Reproducer
+
+`repro.c` (reproduces identically on `master` `28dbd8c23b` and `34.0~beta`):
+
+```c
+#include <syslog.h>
+
+int main(void) {
+  char buf[2] = {'a', 'b'}; /* not NUL-terminated */
+  syslog(LOG_ERR, "%s", buf);
+  return 0;
+}
+```
+
+```sh
+frama-c -eva repro.c
+```
+
+- **Before:** emits `Warning: Unable to locate ACSL predicate valid_read_string`, drops all string preconditions, and reports 0 alarms on the unterminated buffer.
+- **Expected / after:** no missing-predicate warning, Variadic generates `valid_read_string` preconditions, and Eva flags the invalid precondition on `buf`.
 
 ## Change
 
@@ -33,7 +54,9 @@ buffers passed to `syslog()`.
 
 ## Testing
 
-Validated on a fresh build of `master` `189053d4a2` (Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+Validated on a fresh build of `master` `28dbd8c23b` (originally drafted on `189053d4a2`; Debian 13, OCaml 5.5 switch, gcc 14.2.0, glibc 2.41):
+
+- **ptests on `master` `28dbd8c23b`:** `./dev/test.sh -p tests/libc` passes cleanly with zero existing oracle diffs.
 
 - **Reproducer (`75-libc-syslog-string-axiomatic.sh`):** fails before on both `189053d4a2` and
   `34.0~beta` (`RESULT: bug present (1 of 1 checks fail)`); passes after installing the patch

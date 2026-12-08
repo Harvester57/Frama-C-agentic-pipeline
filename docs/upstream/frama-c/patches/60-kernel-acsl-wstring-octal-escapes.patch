@@ -1,4 +1,4 @@
-From f5c568bb712933a075877ac3f127091784a90538 Mon Sep 17 00:00:00 2001
+From 4ed48ee8af927a2a7b489a0f59ea7d067d1e1cb0 Mon Sep 17 00:00:00 2001
 From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
 Date: Mon, 23 Nov 2026 00:06:53 +0000
 Subject: [PATCH] [kernel] restrict ACSL wide-string octal escapes to 0-7 and
@@ -13,7 +13,7 @@ Subject: [PATCH] [kernel] restrict ACSL wide-string octal escapes to 0-7 and
  create mode 100644 tests/spec/wstring_escapes.c
 
 diff --git a/src/kernel/services/ast_queries/logic_typing.ml b/src/kernel/services/ast_queries/logic_typing.ml
-index 0c4e2734c9..6fd360e0b6 100644
+index c238c5d4..23aea94b 100644
 --- a/src/kernel/services/ast_queries/logic_typing.ml
 +++ b/src/kernel/services/ast_queries/logic_typing.ml
 @@ -27,7 +27,7 @@ let wcharlist_of_string s =
@@ -44,7 +44,7 @@ index 0c4e2734c9..6fd360e0b6 100644
        | '?' -> incr i; res:= Int64.of_int (Char.code '?') ::!res
 diff --git a/tests/spec/oracle/wstring_escapes.0.res.oracle b/tests/spec/oracle/wstring_escapes.0.res.oracle
 new file mode 100644
-index 0000000000..30032a058f
+index 00000000..643383cb
 --- /dev/null
 +++ b/tests/spec/oracle/wstring_escapes.0.res.oracle
 @@ -0,0 +1,26 @@
@@ -57,14 +57,14 @@ index 0000000000..30032a058f
 +  check
 +    oct_18:
 +      (\let tmp = L"\\001" "8" ; tmp[0]) ≡ 1 ∧
-+      (\let tmp = L"\\001" "8" ; tmp[1]) ≡ '8';
++      (\let tmp = L"\\001" "8" ; tmp[1]) ≡ (long)'8';
 +   */
 +  ;
 +  /*@
 +  check
 +    oct_79:
 +      (\let tmp = L"\\a" "9" ; tmp[0]) ≡ 7 ∧
-+      (\let tmp = L"\\a" "9" ; tmp[1]) ≡ '9';
++      (\let tmp = L"\\a" "9" ; tmp[1]) ≡ (long)'9';
 +   */
 +  ;
 +  /*@ check oct_123: (\let tmp = L"S" ; tmp[0]) ≡ 83; */ ;
@@ -76,7 +76,7 @@ index 0000000000..30032a058f
 +
 diff --git a/tests/spec/wstring_escapes.c b/tests/spec/wstring_escapes.c
 new file mode 100644
-index 0000000000..542d8f60de
+index 00000000..542d8f60
 --- /dev/null
 +++ b/tests/spec/wstring_escapes.c
 @@ -0,0 +1,11 @@

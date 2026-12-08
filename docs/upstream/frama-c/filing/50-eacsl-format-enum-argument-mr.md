@@ -1,7 +1,7 @@
 # [e-acsl] handle enum arguments and enum pointers in --validate-format-strings
 
 - Source branch: `fix/eacsl-format-enum-argument` on the fork of `pub/frama-c`; target branch `master`.
-- Based on: `189053d4a2`. Patch: [`../patches/50-eacsl-format-enum-argument.patch`](../patches/50-eacsl-format-enum-argument.patch)
+- Based on: `438c6df4`. Patch: [`../patches/50-eacsl-format-enum-argument.patch`](../patches/50-eacsl-format-enum-argument.patch)
 
 <!-- Everything below this line is the merge request description. -->
 
@@ -11,85 +11,66 @@ Before submitting the merge request, please confirm (by adding a X in the [ ]):
 - [ ] if the size of the PR requires it, you have signed the
   [Contributor Licensing Agreement](https://git.frama-c.com/pub/frama-c/-/blob/master/CLA.md)
 
-Closes #<issue>.
+Related to #2832.
 
 ## Problem
 
-With `-e-acsl-validate-format-strings`, `Functions.Libc.get_printf_argument_str`
-(`plugins/e-acsl/src/libraries/functions.ml`) put `TEnum _` in the `assert false` branch at line
-155-156. Because `default_argument_promotion` (`src/kernel/internals/typing/cabs2cil.ml:3847`)
-preserves `TEnum ei`, any `enum` variable, `typedef` enum, or enum bit-field passed to `printf`,
-`fprintf`, `sprintf`, `snprintf`, `dprintf`, or `syslog` crashed Frama-C:
+With `-e-acsl-validate-format-strings`, `Functions.Libc.get_printf_argument_str` in `plugins/e-acsl/src/libraries/functions.ml` puts enum types in the unreachable `assert false` branch at line 156. Because `default_argument_promotion` in `cabs2cil.ml` preserves `TEnum`, passing any enum value (variable, typedef enum, or enum bit-field) to printf-family functions crashes Frama-C with an assertion failure.
 
-```text
-[kernel] Unexpected error (File "plugins/e-acsl/src/libraries/functions.ml", line 156, characters 33-39: Assertion failed).
+In the same function, `get_pkind_str` does not handle enum types either, so passing a pointer to an enum (such as `&e` for `%n` on a signed enum, or a mismatched pointer directive) aborts E-ACSL with an internal error.
+
+## Reproducer
+
+Host headers on Debian 13 (glibc 2.41, gcc 14.2.0); reproduces on master (438c6df4) and 34.0~beta:
+
+```c
+/* enum_printf.c */
+#include <stdio.h>
+enum Color { RED = 0, GREEN = 1 };
+enum Err { ERR_FAIL = -1, ERR_OK = 0 };
+int main(void) {
+  enum Color c = GREEN;
+  enum Err e = ERR_FAIL;
+  printf("%u %d\n", c, e);
+  return 0;
+}
 ```
 
-In the same function, `get_pkind_str` (lines 131-147) did not handle `TEnum _`, so passing a
-pointer to an enum (such as `&s` for `%n` when `enum S` has underlying type `int`, or a mismatched
-`%p`/`%s`) aborted E-ACSL with `Options.fatal`:
-
-```text
-[e-acsl] Failure: unexpected argument type in printf: type enum S of arg & s
+```c
+/* enum_ptr.c */
+#include <stdio.h>
+enum Err { ERR_FAIL = -1, ERR_OK = 0 };
+int main(void) {
+  enum Err e = ERR_OK;
+  printf("hi%n\n", &e);
+  return e != 2;
+}
 ```
+
+```sh
+e-acsl-gcc -q -c -M -G gcc --validate-format-strings -o m.c -O m enum_printf.c && ./m.e-acsl
+e-acsl-gcc -q -c -M -G gcc --validate-format-strings -o mp.c -O mp enum_ptr.c && ./mp.e-acsl
+```
+
+- **Before:** enum_printf.c crashes during instrumentation with `Unexpected error (File "plugins/e-acsl/src/libraries/functions.ml", line 156, characters 33-39: Assertion failed)`. enum_ptr.c aborts with `[e-acsl] Failure: unexpected argument type in printf: type enum Err of arg & e`.
+- **Expected / after:** both files instrument, compile, and exit 0 (printing 1 -1 and setting e to 2), while mismatched directives on enum arguments or pointers instrument cleanly and abort at run time.
 
 ## Change
 
-`plugins/e-acsl/src/libraries/functions.ml` (`Functions.Libc.get_printf_argument_str`, 4 lines
-added, 2 lines changed):
+- In `plugins/e-acsl/src/libraries/functions.ml`: map enum arguments through their underlying integer kind in `param_str`, and make `get_pkind_str` recurse on the underlying integer type for enum pointers (matching `interval_utils.ml`).
+- Added regression test `plugins/e-acsl/tests/format/printf_enum.c` (14 sub-tests covering valid and mismatched enum values and pointers, plus 3 oracles). No existing oracle changes.
 
-- Map `| TEnum { ekind } -> get_ikind_str ekind ^ acc` in `param_str`, removing `TEnum _` from the
-  `assert false` catch-all.
-- Make `get_pkind_str` recursive and add
-  `| TEnum { ekind } -> get_pkind_str a (Cil_const.mk_tint ekind)` (matching
-  `libraries/interval_utils.ml`), so pointers to enums are described by their underlying integer
-  pointer type (C11 6.7.2.2p4 and 6.7.6.1p2).
-
-New test `plugins/e-acsl/tests/format/printf_enum.c` (14 sub-tests: 7 valid calls covering unsigned
-`enum`, signed `enum`, 64-bit unsigned/signed enums, `const` `typedef` enum, enum bit-fields,
-`__attribute__((packed))` enums, `snprintf`, and `%n` on a signed `enum *`; 7 mismatched calls
-confirming runtime aborts for `%s`, signedness mismatch `%d`/`%u`, width mismatch `%lu`/`%d` on
-`long`, `%n` on an unsigned `enum *`, and `%p` on `enum *`).
-
-No existing oracle changes.
-
-Interaction with open merge requests:
-
-- **!48 (#2819, promoted unsigned char/short):** this commit leaves the `| TInt k -> ...` arm
-  untouched, so `!48` and this commit apply cleanly together with `git am --3way` in either order.
-  With `!48` applied, `get_ikind_str IUChar` returns `'C'`, so packed unsigned enums also work with
-  `%u`/`%x`; if `!48` lands first, `oracle/gen_printf_enum.0.c` updates `"ddd"` to `"dCC"` on the
-  packed-enum line.
-- **!28 (#2797, formals marked initialized):** `printf_enum.c` includes `utils/signalled.h`, whose
-  `signal_eval` has formals. If `!28` lands first, `oracle/gen_printf_enum.0.c` needs regenerating
-  (as `gen_printf.0.c` does in `!28`).
+Interaction with open merge requests: stacks cleanly with !48 (#2819) via `git am --3way` in either order (if !48 lands first, the packed-enum line in `gen_printf_enum.0.c` updates to `"dCC"`). If !28 (#2797) lands first, `gen_printf_enum.0.c` needs regenerating for `utils/signalled.h`.
 
 ## Testing
 
-All on Debian 13 (OCaml 5.5, gcc 14.2.0), upstream `master` at `189053d4a2`:
+All on Debian GNU/Linux 13 (trixie; OCaml 5.5, glibc 2.41, gcc 14.2.0), verified on upstream master (438c6df4, originally drafted on 189053d4a2):
 
-- **Reproducer (12 cases: unsigned/signed/64-bit/typedef+const+bitfield/packed enums, `%n` on
-  signed `enum *`, `snprintf`, `-enums int`, and 4 mismatched cases `%s`, `%lu`, `%d` on unsigned
-  enum, `%n` on unsigned `enum *`):**
-  - Before (on `master` `189053d4a2` and `34.0~beta`): 12 of 12 cases fail during instrumentation (10
-    with `Assertion failed` at `functions.ml:156`, 2 with `Failure: unexpected argument type in
-    printf`).
-  - After (installed patched `master`): 12 of 12 cases pass (8 valid calls exit 0; 4 mismatched
-    calls abort cleanly at run time with exit 134 and the expected type-mismatch message).
-- **New test on unpatched `master`:** `plugins/e-acsl/tests/format/printf_enum.c` fails in both the
-  default (`exit 125`, `functions.ml:156: Assertion failed`) and `dev` configurations. With the
-  patch, it passes in both (14/14 sub-tests).
-- **ptests, default configuration:** `./dev/test.sh -p plugins/e-acsl` passes with zero diffs on
-  any existing oracle.
-- **ptests, `dev` configuration:** `./dev/test.sh -p -c dev plugins/e-acsl/tests/format` (all 4
-  tests: `printf.c`, `fprintf.c`, `sprintf.c`, `printf_enum.c`) passes.
-- **Stacked with !48:** `git am --3way --keep-non-patch` applies cleanly in both orders (`!48` then
-  this patch, and this patch then `!48`), builds, and passes both `printf_promoted.c` and
-  `printf_enum.c` in `dev`.
-- **`./dev/check-files.sh -p HEAD~1`:** passes (`Debian clang-format version 19.1.7`,
-  `Lint 5 file(s)`).
-- **Not run:** 32-bit targets, and `make default-tests` outside `plugins/e-acsl` (the change is
-  local to `Functions.Libc.get_printf_argument_str`).
+- **ptests on master (438c6df4):** `./dev/test.sh -p plugins/e-acsl/tests/format/printf_enum.c` passes cleanly.
+- **New test on unpatched master:** fails in both default and dev configurations (`functions.ml:156: Assertion failed`); passes in both with the patch (14/14 sub-tests).
+- **ptests suites:** full `plugins/e-acsl` default suite and `plugins/e-acsl/tests/format` in dev pass with zero diffs on existing oracles, and stack cleanly with !48 in both orders.
+- **Standalone reproducer (12 cases):** flips from 12 of 12 failing during instrumentation to 12 of 12 passing.
+- **Lint:** `./dev/check-files.sh -p HEAD~1` is clean (5 files).
+- **Not run:** 32-bit targets and suites outside E-ACSL.
 
-The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and
-tests described above.
+The analysis and fix were prepared with LLM assistance; I reviewed them and ran the reproducer and tests described above.
