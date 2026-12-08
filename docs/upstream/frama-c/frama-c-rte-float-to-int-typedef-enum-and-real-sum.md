@@ -7,7 +7,7 @@
 - **Affected files:** `plugins/rte/src/rte.ml` (`float_to_int_assertion`, lines 357–385), `plugins/rte/src/visit.ml` (`vexpr` `CastE` dispatch, lines 318–348), and `src/kernel/services/ast_data/alarms.ml` (`overflowed_expr_to_term`, lines 426–443; `create_predicate` `Float_to_int`, lines 591–606)
 - **Filing text:** [`./filing/185-rte-float-to-int-typedef-enum-and-real-sum-issue.md`](./filing/185-rte-float-to-int-typedef-enum-and-real-sum-issue.md)
 - **Reproducer:** [`./repro/185-rte-float-to-int-typedef-enum-and-real-sum.sh`](./repro/185-rte-float-to-int-typedef-enum-and-real-sum.sh) ([`typedef`](./repro/185-rte-float-to-int-typedef-enum-and-real-sum-typedef.c), [`enum`](./repro/185-rte-float-to-int-typedef-enum-and-real-sum-enum.c), [`realsum`](./repro/185-rte-float-to-int-typedef-enum-and-real-sum-realsum.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/185-rte-float-to-int-typedef-enum-and-real-sum.patch`](./patches/185-rte-float-to-int-typedef-enum-and-real-sum.patch) (MR text: [`./filing/185-rte-float-to-int-typedef-enum-and-real-sum-mr.md`](./filing/185-rte-float-to-int-typedef-enum-and-real-sum-mr.md))
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#192`, `#193`, `#194`
 
 ## Diagnosis
@@ -49,4 +49,6 @@ Checked [`./README.md`](./README.md) and live `pub/frama-c` issues and merge req
 Verified offline (`--network=none`) in `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4`):
 
 - All three C reproducers compile cleanly with `gcc -std=c99 -Wall -Wextra -c`.
-- [`./repro/185-rte-float-to-int-typedef-enum-and-real-sum.sh`](./repro/185-rte-float-to-int-typedef-enum-and-real-sum.sh) exits `1` (`RESULT: bug present (typedef=0, enum=0, realsum=0)`): `f1`/`f2`/`f3` emit 0 `float_to_int` assertions (only `ctrl` gets 2), `f` emits 0 on `enum E` (only `ctrl` gets 2), and WP Qed proves all 4 `float_to_int` assertions in `f` and `g` (`[ Partial ]` pending only `is_nan_or_infinite`).
+- [`./repro/185-rte-float-to-int-typedef-enum-and-real-sum.sh`](./repro/185-rte-float-to-int-typedef-enum-and-real-sum.sh) exits `1` (`RESULT: bug present (typedef=0, enum=0, realsum=0)`) on unpatched `master` and exits `0` (`RESULT: fixed`: 8 typedef assertions, 4 enum assertions, rounded `\add_float` / `\add_double` predicates, 0 overflowing assertions proved by WP Qed) after applying and installing [`./patches/185-rte-float-to-int-typedef-enum-and-real-sum.patch`](./patches/185-rte-float-to-int-typedef-enum-and-real-sum.patch).
+- New regression test `plugins/rte/tests/basic/float_to_int_typedef_enum.c` fails on unpatched `master` and passes with the patch; `./dev/test.sh -p plugins/rte/tests`, WP (`wp_plugin`, `wp_bts`), Eva (`float`, `value/overflow_cast_float_int.i`, `idct` default and `multidim`), E-ACSL (`arith`), kernel (`spec`, `syntax`, `misc`, `pretty_printing`, `libc/float_gcc_builtins.c`), and `./dev/check-files.sh -p HEAD~1` all pass (including when stacked with package `186`).
+- Note: switching `Alarms.Float_to_int` to ``Logic_utils.expr_to_term ~coerce:`Always`` also exposed a missing type-coercion bug on floating-point unary builtins in `src/kernel/services/ast_queries/logic_utils.ml` (line 631 passed ``~coerce:`Always`` to the operand of `\neg_float` / `\neg_double`), which is fixed in the same commit so printed annotations pass `-check` roundtrip parsing.

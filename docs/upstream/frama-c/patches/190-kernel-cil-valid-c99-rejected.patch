@@ -1,0 +1,361 @@
+From bb676be31c3cc1ee8ff48dc9d4835a8f0a7f3e87 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:22:41 +0000
+Subject: [PATCH] [kernel] accept C99 union multi-designators, VLA sizeof
+ calls, and ! in const &&/||
+
+---
+ src/kernel/internals/typing/cabs2cil.ml       | 107 ++++++++++++++----
+ tests/misc/c99_union_vla_lnot.c               |  38 +++++++
+ .../oracle/c99_union_vla_lnot.0.res.oracle    |  67 +++++++++++
+ .../oracle/c99_union_vla_lnot.1.res.oracle    |  37 ++++++
+ 4 files changed, 230 insertions(+), 19 deletions(-)
+ create mode 100644 tests/misc/c99_union_vla_lnot.c
+ create mode 100644 tests/misc/oracle/c99_union_vla_lnot.0.res.oracle
+ create mode 100644 tests/misc/oracle/c99_union_vla_lnot.1.res.oracle
+
+diff --git a/src/kernel/internals/typing/cabs2cil.ml b/src/kernel/internals/typing/cabs2cil.ml
+index 4ab0f4ae98..b9e4c41d95 100644
+--- a/src/kernel/internals/typing/cabs2cil.ml
++++ b/src/kernel/internals/typing/cabs2cil.ml
+@@ -2818,12 +2818,13 @@ let rec setOneInit this o preinit =
+   | NoOffset -> preinit
+   | _ ->
+     let idx, (* Index in the current comp *)
+-        restoff (* Rest offset *) =
++        restoff, (* Rest offset *)
++        is_union =
+       match o with
+       | NoOffset -> assert false
+       | Index({enode = Const(CInt64(i,_,_));eloc}, off) ->
+         let i' = Current_loc.with_loc eloc to_integer i in
+-        i', off
++        i', off, false
+       | Field (f, off) ->
+         (* Find the index of the field *)
+         let rec loop (idx: int) = function
+@@ -2838,7 +2839,7 @@ let rec setOneInit this o preinit =
+           | f' :: _ when f'.fname = f.fname -> idx
+           | _ :: restf -> loop (idx + 1) restf
+         in
+-        loop 0 (Option.value ~default:[] f.fcomp.cfields), off
++        loop 0 (Option.value ~default:[] f.fcomp.cfields), off, not f.fcomp.cstruct
+       | Index({ eloc },_) ->
+         Errorloc.abort_context ~loc:eloc "setOneInit: non-constant index"
+     in
+@@ -2869,6 +2870,14 @@ let rec setOneInit this o preinit =
+                 "array length too large for Frama-C: %d" (idx)
+           end
+         end;
++        if is_union then begin
++          (* Per ISO C99 6.7.8p17-19, initializing another union member
++             overrides any previously initialized member of the union. *)
++          for j = 0 to Array.length !pArray - 1 do
++            if j <> idx then !pArray.(j) <- NoInitPre
++          done;
++          pMaxIdx := idx
++        end;
+         pMaxIdx, pArray
+       | SinglePre (e, lvset) ->
+         (* [SinglePre] can happen here when overriding initialization, in
+@@ -4672,6 +4681,7 @@ and doType (ghost:bool) (context: type_context)
+                                                   * typedef *)
+     ?(allowZeroSizeArrays=false)
+     ?(allowVarSizeArrays=false)
++    ?vla_effects
+     (bt: typ)                    (* The base type *)
+     (dt: Cabs.decl_type)
+   (* Returns the new type and the accumulated name (or type attribute
+@@ -4782,10 +4792,22 @@ and doType (ghost:bool) (context: type_context)
+         match len.expr_node with
+         | Cabs.NOTHING -> None
+         | _ ->
+-          (* Check that len is a constant expression.
++          (* Check that len is a constant expression unless side effects are
++             collected for a runtime VLA sizeof expression (ISO C99 6.5.3.4p2).
+              We used to also cast the length to int here, but that's
+              theoretically too restrictive on 64-bit machines. *)
+-          let len' = doPureExp (ghost_local_env ghost) len in
++          let len' =
++            match vla_effects with
++            | Some (reads_ref, chunk_ref) when allowVarSizeArrays ->
++              let (r, se, e', _) =
++                doExp (ghost_local_env ghost) CNoConst len (AExp None)
++              in
++              reads_ref := r @ !reads_ref;
++              chunk_ref := !chunk_ref @@@ (se, ghost);
++              e'
++            | _ ->
++              doPureExp (ghost_local_env ghost) len
++          in
+           if not (Ast_types.C.is_integral (Cil.typeOf len')) then
+             Kernel.error ~once:true ~current:true
+               "Array length %a does not have an integral type."
+@@ -5069,14 +5091,14 @@ and isVariableSizedArray ghost (dt: Cabs.decl_type)
+   | None -> None
+   | Some (se, e) -> Some (dt', se, e)
+ 
+-and doOnlyType loc ghost specs dt =
++and doOnlyType ?vla_effects loc ghost specs dt =
+   let bt',sto,align,inl,attrs = doSpecList loc ghost "" specs in
+   if sto <> NoStorage || inl || align <> [] then
+     Kernel.error ~once:true ~current:true
+       "Storage, inline or alignas specifier in type only";
+   let tres, nattr =
+     doType ghost `OnlyType AttrType bt' (Cabs.PARENTYPE(attrs, dt, []))
+-      ~allowVarSizeArrays:true
++      ~allowVarSizeArrays:true ?vla_effects
+   in
+   if nattr <> [] then
+     Kernel.error ~once:true ~current:true
+@@ -5772,10 +5794,41 @@ and doExp local_env
+       end
+ 
+     | Cabs.TYPE_SIZEOF (bt, dt) ->
+-      let typ = doOnlyType loc local_env.is_ghost bt dt in
++      let reads, chunk, typ =
++        if asconst = CNoConst then begin
++          let reads_ref = ref [] in
++          let chunk_ref = ref empty in
++          let typ =
++            doOnlyType ~vla_effects:(reads_ref, chunk_ref)
++              loc local_env.is_ghost bt dt
++          in
++          let res = Cil.new_exp ~loc (SizeOf typ) in
++          if Ast_types.C.is_array typ then
++            !reads_ref, !chunk_ref, typ
++          else begin
++            (* Non-VLA types (such as a pointer to a VLA) do not evaluate their
++               operand per ISO C99 6.5.3.4p2; drop collected side effects while
++               keeping any local referenced in the type in scope. *)
++            let c = !chunk_ref in
++            let scope_chunk =
++              if isNotEmpty c then begin
++                full_clean_up_chunk_labels c;
++                let kept_vars, thrown_vars =
++                  List.partition (fun x -> Cil.appears_in_expr x res) c.locals
++                in
++                full_clean_up_chunk_locals { c with locals = thrown_vars };
++                List.iter (fun vi -> vi.vdefined <- false) kept_vars;
++                { empty with locals = kept_vars }
++              end else empty
++            in
++            [], scope_chunk, typ
++          end
++        end else
++          [], empty, doOnlyType loc local_env.is_ghost bt dt
++      in
+       fail_if_incompatible_sizeof ~ensure_complete:true "sizeof" typ;
+       let res = Cil.new_exp ~loc (SizeOf typ) in
+-      finishExp [] (unspecified_chunk empty) res (Machine.sizeof_type ())
++      finishExp reads (unspecified_chunk chunk) res (Machine.sizeof_type ())
+ 
+     | Cabs.EXPR_SIZEOF e ->
+       (* Allow non-constants in sizeof *)
+@@ -7677,17 +7730,33 @@ and doCondExp local_env asconst
+     let op' = if op = AND then LAnd else LOr in
+     let keep_all = if op' = LAnd then CEAnd (ce1, ce2) else CEOr (ce1, ce2) in
+     match ce1, ce2 with
+-    | CEExp (se1, ({enode = Const ci1})), _ -> begin
+-        match op, isConstTrueFalse ci1 with
+-        | AND, `CTrue  | OR,`CFalse -> addChunkBeforeCE se1 ce2
+-        (* se2 might contain labels so we cannot drop it *)
+-        | AND, `CFalse | OR, `CTrue when canDropCE ce2 ->
+-          clean_up_cond_locals ce2; ce1
+-        | _, _ -> keep_all
++    | CEExp (se1, e1'), _ ->
++      let ci1 =
++        match e1'.enode with
++        | Const ci1 -> Some ci1
++        | _ when asconst <> CNoConst ->
++          (match (Cil.constFold true e1').enode with
++           | Const ci1 -> Some ci1
++           | _ -> None)
++        | _ -> None
++      in
++      begin match ci1 with
++        | Some ci1 ->
++          begin match op, isConstTrueFalse ci1 with
++            | AND, `CTrue  | OR, `CFalse -> addChunkBeforeCE se1 ce2
++            (* se2 might contain labels so we cannot drop it *)
++            | AND, `CFalse | OR, `CTrue when canDropCE ce2 ->
++              clean_up_cond_locals ce2; ce1
++            | _, _ -> keep_all
++          end
++        | None ->
++          begin match ce2 with
++            | CEExp (se2, e2') when
++                Machine.use_logical_operators () && isEmpty se1 && isEmpty se2 ->
++              CEExp (empty, Cil.new_exp ~loc (BinOp(op', e1', e2', intType)))
++            | _ -> keep_all
++          end
+       end
+-    | CEExp(se1, e1'), CEExp (se2, e2') when
+-        Machine.use_logical_operators () && isEmpty se1 && isEmpty se2 ->
+-      CEExp (empty, Cil.new_exp ~loc (BinOp(op', e1', e2', intType)))
+     | _ -> keep_all
+   in
+   let result =
+diff --git a/tests/misc/c99_union_vla_lnot.c b/tests/misc/c99_union_vla_lnot.c
+new file mode 100644
+index 0000000000..8afe7d7188
+--- /dev/null
++++ b/tests/misc/c99_union_vla_lnot.c
+@@ -0,0 +1,38 @@
++/* run.config*
++   PLUGIN: @EVA_PLUGINS@
++   OPT: -machdep gcc_x86_64 -print
++   OPT: -machdep gcc_x86_64 -eva
++*/
++union U { int i; char c; };
++struct Pair { int a; int b; };
++union W { struct Pair s; int x; };
++
++union U g_u = { .i = 0x01020304, .c = 9 };
++union W g_w1 = { .x = 3, .s.a = 1, .s.b = 2 };
++union W g_w2 = { .s.a = 1, .s.b = 2, .x = 3 };
++
++int calls;
++int f(void) { calls++; return 3; }
++
++enum { E = !1 || 0, E2 = (!0 || 0) && 1 };
++int g_lnot = !0 && 1;
++int g_arr[!0 || 0];
++
++int main(void) {
++  union U u = { .c = 1, .i = 0x01020304 };
++  /*@ check union_ok:
++        g_u.c == 9 && u.i == 0x01020304 &&
++        g_w1.s.a == 1 && g_w1.s.b == 2 && g_w2.x == 3; */
++
++  unsigned long s1 = sizeof(int[f()]);
++  unsigned long s2 = sizeof(int (*)[f()]);
++  /*@ check vla_ok: s1 == 3 * sizeof(int) && s2 == sizeof(void *) && calls == 1; */
++
++  int c = 0;
++  switch (g_lnot) {
++  case !0 && 1: c = 1; break;
++  default: break;
++  }
++  /*@ check lnot_ok: E == 0 && E2 == 1 && g_lnot == 1 && sizeof(g_arr) == sizeof(int) && c == 1; */
++  return 0;
++}
+diff --git a/tests/misc/oracle/c99_union_vla_lnot.0.res.oracle b/tests/misc/oracle/c99_union_vla_lnot.0.res.oracle
+new file mode 100644
+index 0000000000..be0f977be3
+--- /dev/null
++++ b/tests/misc/oracle/c99_union_vla_lnot.0.res.oracle
+@@ -0,0 +1,67 @@
++[kernel] Parsing c99_union_vla_lnot.c (with preprocessing)
++/* Generated by Frama-C */
++union U {
++   int i ;
++   char c ;
++};
++struct Pair {
++   int a ;
++   int b ;
++};
++union W {
++   struct Pair s ;
++   int x ;
++};
++enum __anonenum_1 {
++    E = 0U,
++    E2 = 1U
++};
++union U g_u = {.c = (char)9};
++union W g_w1 = {.s = {.a = 1, .b = 2}};
++union W g_w2 = {.x = 3};
++int calls;
++int f(void)
++{
++  int __retres;
++  calls ++;
++  __retres = 3;
++  return __retres;
++}
++
++int g_lnot = 1;
++int g_arr[! 0];
++int main(void)
++{
++  int __retres;
++  int tmp;
++  int tmp_0;
++  union U u = {.i = 0x01020304};
++  /*@
++  check
++    union_ok:
++      g_u.c ≡ 9 ∧ u.i ≡ 0x01020304 ∧ g_w1.s.a ≡ 1 ∧ g_w1.s.b ≡ 2 ∧ g_w2.x ≡ 3;
++   */
++  ;
++  tmp = f();
++  unsigned long s1 = sizeof(int [tmp]);
++  unsigned long s2 = sizeof(int (*)[tmp_0]);
++  /*@ check vla_ok: s1 ≡ 3 * sizeof(int) ∧ s2 ≡ sizeof(void *) ∧ calls ≡ 1;
++   */
++  ;
++  int c = 0;
++  switch (g_lnot) {
++    case 1: c = 1;
++    break;
++    default: break;
++  }
++  /*@
++  check
++    lnot_ok:
++      E ≡ 0 ∧ E2 ≡ 1 ∧ g_lnot ≡ 1 ∧ sizeof(g_arr) ≡ sizeof(int) ∧ c ≡ 1;
++   */
++  ;
++  __retres = 0;
++  return __retres;
++}
++
++
+diff --git a/tests/misc/oracle/c99_union_vla_lnot.1.res.oracle b/tests/misc/oracle/c99_union_vla_lnot.1.res.oracle
+new file mode 100644
+index 0000000000..9e02297223
+--- /dev/null
++++ b/tests/misc/oracle/c99_union_vla_lnot.1.res.oracle
+@@ -0,0 +1,37 @@
++[kernel] Parsing c99_union_vla_lnot.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:initial-state] Values of globals at initialization
++  g_u{.i[bits 0 to 7]; .c} ∈ {9}
++     {.i[bits 8 to 31]; .c[bits 8 to 31]} ∈ {0}
++  g_w1{.s.a; .x} ∈ {1}
++      {.s.b; .x[bits 32 to 63]} ∈ {2}
++  g_w2{.s.a; .x} ∈ {3}
++      {.s.b; .x[bits 32 to 63]} ∈ {0}
++  calls ∈ {0}
++  g_lnot ∈ {1}
++  g_arr[0] ∈ {0}
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f:
++  calls ∈ {1}
++  __retres ∈ {3}
++[eva:final-states] Values at end of function main:
++  calls ∈ {1}
++  u{.i; .c[bits 0 to 31]} ∈ {16909060}
++  s1 ∈ {12}
++  s2 ∈ {8}
++  c ∈ {1}
++  __retres ∈ {0}
++[eva:summary] ====== ANALYSIS SUMMARY ======
++  ----------------------------------------------------------------------------
++  2 functions analyzed (out of 2): 100% coverage.
++  In these functions, 17 statements reached (out of 18): 94% coverage.
++  ----------------------------------------------------------------------------
++  No errors or warnings raised during the analysis.
++  ----------------------------------------------------------------------------
++  0 alarms generated by the analysis.
++  ----------------------------------------------------------------------------
++  Evaluation of the logical properties reached by the analysis:
++    Assertions        3 valid     0 unknown     0 invalid      3 total
++    Preconditions     0 valid     0 unknown     0 invalid      0 total
++  100% of the logical properties reached have been proven.
++  ----------------------------------------------------------------------------
+-- 
+2.47.3
+

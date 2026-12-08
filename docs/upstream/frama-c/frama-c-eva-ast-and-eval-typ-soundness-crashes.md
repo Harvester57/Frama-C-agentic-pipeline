@@ -7,7 +7,7 @@
 - **Affected files:** `plugins/eva/src/ast/eva_ast_builder.ml` (`invert_relation`, lines 117–124; `Build.field`, lines 210–217; `Build.lval`, lines 229–230; `normalize_condition`, lines 250–260), `plugins/eva/src/ast/eva_ast_utils.ml` (`const_fold_cast`, line 287; `const_fold_binop`, lines 343–346), `plugins/eva/src/utils/eval_typ.ml` (`refine_fun_ptr`, lines 92–98; `compatible_functions`, lines 102–113; `ik_attrs_range`, lines 132–138; `range_lower_bound`/`range_upper_bound`, lines 147–153; `need_cast`, lines 180–188), `plugins/eva/src/engine/evaluation.ml` (`internal_backward`, lines 1375–1379; `reduce`, line 1701), and `plugins/eva/src/engine/transfer_stmt.ml` (`find_lval`, lines 181–185; `assign_lv_or_ret`, lines 223–242)
 - **Filing text:** [`./filing/196-eva-ast-and-eval-typ-soundness-crashes-issue.md`](./filing/196-eva-ast-and-eval-typ-soundness-crashes-issue.md)
 - **Reproducer:** [`./repro/196-eva-ast-and-eval-typ-soundness-crashes.sh`](./repro/196-eva-ast-and-eval-typ-soundness-crashes.sh) ([`nan.c`](./repro/196-eva-ast-and-eval-typ-soundness-crashes-nan.c), [`align.c`](./repro/196-eva-ast-and-eval-typ-soundness-crashes-align.c), [`invptr.c`](./repro/196-eva-ast-and-eval-typ-soundness-crashes-invptr.c), [`bf0.c`](./repro/196-eva-ast-and-eval-typ-soundness-crashes-bf0.c), [`api.c`](./repro/196-eva-ast-and-eval-typ-soundness-crashes-api.c), [`api.ml`](./repro/196-eva-ast-and-eval-typ-soundness-crashes-api.ml))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/196-eva-ast-and-eval-typ-soundness-crashes.patch`](./patches/196-eva-ast-and-eval-typ-soundness-crashes.patch) (MR text: [`./filing/196-eva-ast-and-eval-typ-soundness-crashes-mr.md`](./filing/196-eva-ast-and-eval-typ-soundness-crashes-mr.md))
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#140`, `#141`, `#142`, `#143`, `#144`
 
 ## Diagnosis
@@ -46,5 +46,6 @@ Checked [`./README.md`](./README.md) (including packages `165`–`184`) and sear
 
 Verified offline (`--network=none`) inside `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2`, Debian 13 trixie, glibc 2.41, gcc 14.2.0, clang 19.1.7):
 
-- [`./repro/196-eva-ast-and-eval-typ-soundness-crashes.sh`](./repro/196-eva-ast-and-eval-typ-soundness-crashes.sh) exits `1`: `RESULT: bug present (nan=0, align=0, invptr=0, bf0=0, api=0 [5/5 failed])`.
+- [`./repro/196-eva-ast-and-eval-typ-soundness-crashes.sh`](./repro/196-eva-ast-and-eval-typ-soundness-crashes.sh) exits `1` before the patch (`RESULT: bug present (nan=0, align=0, invptr=0, bf0=0, api=0 [5/5 failed])`) and exits `0` after installing [`./patches/196-eva-ast-and-eval-typ-soundness-crashes.patch`](./patches/196-eva-ast-and-eval-typ-soundness-crashes.patch) (`RESULT: fixed`).
 - Both `gcc -std=c99 -O2` and `clang -std=c99 -O2` confirm `not_lt=1 ge=0` and `f32_single=1518338049 (0x1.000002p+54) f32_double=1518338048 (0x1p+54)`.
+- Regression tests (`nan_neg_cond.c`, `cast_elision_and_bf0.c`, `ast-and-eval-typ.t`) fail on unpatched `master` and pass with the patch; `plugins/eva/tests/{float,value,builtins,utils}` and `./dev/check-files.sh -p HEAD~1` pass (with `special_floats.0.res.oracle` updated for the three resolved NaN over-approximations). Stacks cleanly with packages `197` and `198`.

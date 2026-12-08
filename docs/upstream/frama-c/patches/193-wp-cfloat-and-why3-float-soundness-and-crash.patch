@@ -1,0 +1,1272 @@
+From 34bcf4f95cbed6eb66d74758dfcc748d021f7abd Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:13:37 +0000
+Subject: [PATCH] [wp] fix IEEE-754 soundness bugs in Cfloat, cfloat.mlw, and
+ CodeSemantics
+
+Fix six related defects in WP floating-point handling and Why3 theories:
+
+1. Preserve signed zero (-0.0) in Cfloat literals and constant folding:
+   avoid collapsing -0.0f/-0.0 in code_lit, qmake, and Q.t folding of
+   negation and multiplication by zero.
+2. Remove the unconditional to_f32(of_f32 b) -> b rewrite in Cfloat.round
+   and stop unrolling TCast(true, Lreal, e) for C float terms in
+   Logic_utils.mk_cast, since round-tripping through real does not
+   preserve NaN or signed zero.
+3. Fix to_f32/to_f64 overflow thresholds in cfloat.mlw to use the exact
+   IEEE-754 RNE thresholds (0x1.ffffffp127 and 0x1.fffffffffffff8p1023),
+   guard to_f64_of_f32/to_f32_of_f64 on finiteness with IEEE equality,
+   and translate C/ACSL float-to-float casts via direct f32_to_f64 and
+   f64_to_f32 (Cnv.to_float64 / Cnv.to_float32).
+4. Guard positive_f32_sign/negative_f32_sign (and f64 counterparts) in
+   cfloat.mlw on not (is_NaN_f32 f) / not (is_NaN_f64 f) so NaN does not
+   derive false from the two-constructor sign type.
+5. Axiomatize round_float and round_double directly in cfloat.mlw so
+   directed rounding modes (RTZ, RTN, RTP) clamp overflows to finite
+   +/-max_real when required by IEEE-754 instead of overflowing to +/-inf.
+6. Fix C boolean float expressions (if (x), !x, x && y) in
+   CodeSemantics.ml and Cvalues.NULL.is_float to emit IEEE float zero
+   comparisons (Cfloat.feq / Cfloat.fneq) and dispatch LNot on the
+   operand type instead of the int result type.
+
+Add regression test plugins/wp/tests/wp_acsl/float_ieee.i and update
+affected WP float cast print oracles.
+---
+ plugins/wp/share/why3/frama_c_wp/cfloat.mlw   | 100 ++-
+ plugins/wp/src/Cfloat.ml                      |  77 ++-
+ plugins/wp/src/Cfloat.mli                     |   1 +
+ plugins/wp/src/CodeSemantics.ml               |  41 +-
+ plugins/wp/src/Cvalues.ml                     |   2 +-
+ plugins/wp/src/LogicSemantics.ml              |   3 +-
+ plugins/wp/tests/wp_acsl/float_ieee.i         |  93 +++
+ .../wp_acsl/oracle/float_compare.0.res.oracle |  19 +-
+ .../wp_acsl/oracle/float_const.0.res.oracle   |  15 +-
+ .../wp_acsl/oracle/float_ieee.0.res.oracle    | 571 ++++++++++++++++++
+ .../oracle/float_format.0.res.oracle          |   7 +-
+ .../services/ast_queries/logic_utils.ml       |   3 +-
+ 12 files changed, 845 insertions(+), 87 deletions(-)
+ create mode 100644 plugins/wp/tests/wp_acsl/float_ieee.i
+ create mode 100644 plugins/wp/tests/wp_acsl/oracle/float_ieee.0.res.oracle
+
+diff --git a/plugins/wp/share/why3/frama_c_wp/cfloat.mlw b/plugins/wp/share/why3/frama_c_wp/cfloat.mlw
+index 120c54d993..7aed6b9eea 100644
+--- a/plugins/wp/share/why3/frama_c_wp/cfloat.mlw
++++ b/plugins/wp/share/why3/frama_c_wp/cfloat.mlw
+@@ -48,36 +48,73 @@ theory Cfloat
+ 
+   (* To_float *)
+ 
++  (* Exact IEEE-754 RNE/RNA overflow thresholds: max_real + 1/2 ulp(max_real) *)
++  constant overflow_f32 : real = 0x1.ffffffp127
++  constant overflow_f64 : real = 0x1.fffffffffffff8p1023
++
++  function round_float (m: Rounding.mode) (r: real) : f32
++  function round_double (m: Rounding.mode) (r: real) : f64
++
+   function to_f32 real : f32
+   function to_f64 real : f64
+   function to_fq32 real : f32
+   function to_fq64 real : f64
+ 
++  axiom round_float_rne:
++    forall x:real. round_float Rounding.RNE x = to_f32 x
++
++  axiom round_double_rne:
++    forall x:real. round_double Rounding.RNE x = to_f64 x
++
++  axiom round_float_range:
++    forall m:Rounding.mode, x:real. F32.in_range x ->
++      is_finite_f32 (round_float m x) /\
++      of_f32 (round_float m x) = F32.round m x
++
++  axiom round_float_pos_overflow:
++    forall m:Rounding.mode, x:real. x >. F32.max_real ->
++      ((m = Rounding.RTP \/ (Rounding.to_nearest m /\ x >=. overflow_f32)) ->
++        is_positive_infinite_f32 (round_float m x)) /\
++      ((m = Rounding.RTZ \/ m = Rounding.RTN \/ (Rounding.to_nearest m /\ x <. overflow_f32)) ->
++        is_finite_f32 (round_float m x) /\ of_f32 (round_float m x) = F32.max_real)
++
++  axiom round_float_neg_overflow:
++    forall m:Rounding.mode, x:real. x <. -. F32.max_real ->
++      ((m = Rounding.RTN \/ (Rounding.to_nearest m /\ x <=. -. overflow_f32)) ->
++        is_negative_infinite_f32 (round_float m x)) /\
++      ((m = Rounding.RTZ \/ m = Rounding.RTP \/ (Rounding.to_nearest m /\ x >. -. overflow_f32)) ->
++        is_finite_f32 (round_float m x) /\ of_f32 (round_float m x) = -. F32.max_real)
++
++  axiom round_double_range:
++    forall m:Rounding.mode, x:real. F64.in_range x ->
++      is_finite_f64 (round_double m x) /\
++      of_f64 (round_double m x) = F64.round m x
++
++  axiom round_double_pos_overflow:
++    forall m:Rounding.mode, x:real. x >. F64.max_real ->
++      ((m = Rounding.RTP \/ (Rounding.to_nearest m /\ x >=. overflow_f64)) ->
++        is_positive_infinite_f64 (round_double m x)) /\
++      ((m = Rounding.RTZ \/ m = Rounding.RTN \/ (Rounding.to_nearest m /\ x <. overflow_f64)) ->
++        is_finite_f64 (round_double m x) /\ of_f64 (round_double m x) = F64.max_real)
++
++  axiom round_double_neg_overflow:
++    forall m:Rounding.mode, x:real. x <. -. F64.max_real ->
++      ((m = Rounding.RTN \/ (Rounding.to_nearest m /\ x <=. -. overflow_f64)) ->
++        is_negative_infinite_f64 (round_double m x)) /\
++      ((m = Rounding.RTZ \/ m = Rounding.RTP \/ (Rounding.to_nearest m /\ x >. -. overflow_f64)) ->
++        is_finite_f64 (round_double m x) /\ of_f64 (round_double m x) = -. F64.max_real)
+ 
+   axiom to_float_is_finite_32: forall f:f32. is_finite_f32(f) -> F32.eq (to_f32( of_f32 f )) f
+-  axiom to_f32_range_round: forall x. F32.in_range x -> of_f32 (to_f32 x) = F32.round Rounding.RNE x
+-  axiom to_f32_range_finite: forall x. F32.in_range x -> is_finite_f32 (to_f32 x)
+-  axiom to_f32_minus_infinity: forall x. x <. -. F32.max_real -> is_negative_infinite_f32 (to_f32 x)
+-  axiom to_f32_plus_infinity: forall x. x >. F32.max_real -> is_positive_infinite_f32 (to_f32 x)
++  axiom to_f32_range_round: forall x. -. overflow_f32 <. x <. overflow_f32 -> of_f32 (to_f32 x) = F32.round Rounding.RNE x
++  axiom to_f32_range_finite: forall x. -. overflow_f32 <. x <. overflow_f32 -> is_finite_f32 (to_f32 x)
++  axiom to_f32_minus_infinity: forall x. x <=. -. overflow_f32 -> is_negative_infinite_f32 (to_f32 x)
++  axiom to_f32_plus_infinity: forall x. x >=. overflow_f32 -> is_positive_infinite_f32 (to_f32 x)
+ 
+   axiom to_float_is_finite_64: forall f:f64. is_finite_f64(f) -> F64.eq (to_f64( of_f64 f )) f
+-  axiom to_f64_range_round: forall x. F64.in_range x -> of_f64 (to_f64 x) = F64.round Rounding.RNE x
+-  axiom to_f64_range_finite: forall x. F64.in_range x -> is_finite_f64 (to_f64 x)
+-  axiom to_f64_minus_infinity: forall x. x <. -. F64.max_real -> is_negative_infinite_f64 (to_f64 x)
+-  axiom to_f64_plus_infinity: forall x. x >. F64.max_real -> is_positive_infinite_f64 (to_f64 x)
+-
+-  (* Note: This is OK as we have in Why3 ieee_float:
+-
+-     axiom Round_idempotent :
+-       forall m1 m2:mode, x:real. round m1 (round m2 x) = round m2 x
+-
+-     So we can round RNE (to_f32/64 behavior) after any rounding.
+-  *)
+-  function round_float (m: Rounding.mode) (r: real) : f32 =
+-    to_f32 (F32.round m r)
+-
+-  function round_double (m: Rounding.mode) (r: real) : f64 =
+-    to_f64 (F64.round m r)
++  axiom to_f64_range_round: forall x. -. overflow_f64 <. x <. overflow_f64 -> of_f64 (to_f64 x) = F64.round Rounding.RNE x
++  axiom to_f64_range_finite: forall x. -. overflow_f64 <. x <. overflow_f64 -> is_finite_f64 (to_f64 x)
++  axiom to_f64_minus_infinity: forall x. x <=. -. overflow_f64 -> is_negative_infinite_f64 (to_f64 x)
++  axiom to_f64_plus_infinity: forall x. x >=. overflow_f64 -> is_positive_infinite_f64 (to_f64 x)
+ 
+   (* Take care of +0/-0 *)
+   axiom is_zero_to_f32_zero: F32.is_zero (to_f32 0.0)
+@@ -87,10 +124,15 @@ theory Cfloat
+   lemma real_0_is_zero_f64: forall f:f64. 0.0 = of_f64 f -> F64.is_zero f
+ 
+   (* Conversions *)
+-  axiom f32_to_f64:
+-    forall f:f32 [to_f64 (of_f32 f)]. to_f64 (of_f32 f) = Cnv.to_float64 Rounding.RNE f
+-  axiom f64_to_f32:
+-    forall f:f64 [to_f32 (of_f64 f)]. to_f32 (of_f64 f) = Cnv.to_float32 Rounding.RNE f
++  function f32_to_f64 (f:f32) : f64 = Cnv.to_float64 Rounding.RNE f
++  function f64_to_f32 (f:f64) : f32 = Cnv.to_float32 Rounding.RNE f
++
++  axiom to_f64_of_f32:
++    forall f:f32 [to_f64 (of_f32 f)].
++      is_finite_f32 f -> F64.eq (to_f64 (of_f32 f)) (Cnv.to_float64 Rounding.RNE f)
++  axiom to_f32_of_f64:
++    forall f:f64 [to_f32 (of_f64 f)].
++      is_finite_f64 f -> F32.eq (to_f32 (of_f64 f)) (Cnv.to_float32 Rounding.RNE f)
+ 
+   (* Finite Constants *)
+ 
+@@ -170,15 +212,15 @@ theory Cfloat
+   function sign_f32 (f: f32) : sign
+ 
+   axiom positive_f32_sign:
+-    forall f:f32. F32.is_positive f <-> sign_f32 f = Positive
++    forall f:f32. not (is_NaN_f32 f) -> (F32.is_positive f <-> sign_f32 f = Positive)
+   axiom negative_f32_sign:
+-    forall f:f32. F32.is_negative f <-> sign_f32 f = Negative
++    forall f:f32. not (is_NaN_f32 f) -> (F32.is_negative f <-> sign_f32 f = Negative)
+ 
+   function sign_f64 (f: f64) : sign
+ 
+   axiom positive_f64_sign:
+-    forall f:f64. F64.is_positive f <-> sign_f64 f = Positive
++    forall f:f64. not (is_NaN_f64 f) -> (F64.is_positive f <-> sign_f64 f = Positive)
+   axiom negative_f64_sign:
+-    forall f:f64. F64.is_negative f <-> sign_f64 f = Negative
++    forall f:f64. not (is_NaN_f64 f) -> (F64.is_negative f <-> sign_f64 f = Negative)
+ 
+ end
+diff --git a/plugins/wp/src/Cfloat.ml b/plugins/wp/src/Cfloat.ml
+index 98625b7cc6..cbf282fca3 100644
+--- a/plugins/wp/src/Cfloat.ml
++++ b/plugins/wp/src/Cfloat.ml
+@@ -44,6 +44,8 @@ let f_model = mk_builtin "frama_c_wp.cfloat.Cfloat.model_%a"
+ let f_delta = mk_builtin "frama_c_wp.cfloat.Cfloat.delta_%a"
+ let f_epsilon = mk_builtin "frama_c_wp.cfloat.Cfloat.error_%a"
+ let f_sqrt = mk_builtin "frama_c_wp.cfloat.Cfloat.sqrt_%a"
++let f_f32_to_f64 = Lang.extern_f "frama_c_wp.cfloat.Cfloat.f32_to_f64"
++let f_f64_to_f32 = Lang.extern_f "frama_c_wp.cfloat.Cfloat.f64_to_f32"
+ 
+ (* -------------------------------------------------------------------------- *)
+ (* --- Model Setting                                                      --- *)
+@@ -124,11 +126,22 @@ let () = Context.register
+ 
+ let rfloat = Floating_point.round_to_single_precision
+ 
++let is_neg_zero v = Float.equal v 0.0 && Float.sign_bit v
++
+ let fmake ulp value = match ulp with
+   | Float32 -> F.e_fun !@fq32 [F.e_float (rfloat value)]
+   | Float64 -> F.e_fun !@fq64 [F.e_float value]
+ 
+-let qmake ulp q = fmake ulp (Q.to_float q)
++let qmake ulp q =
++  let v = Q.to_float q in
++  let v = match ulp with
++    | Float32 -> rfloat v
++    | Float64 -> v
++  in
++  if not (Float.is_finite v) || is_neg_zero v ||
++     (Float.equal v 0.0 && Q.sign q < 0)
++  then raise Not_found
++  else fmake ulp v
+ 
+ let re_float = Str.regexp ".*[fldFLD]$"
+ let re_mantissa = Str.regexp "[-+]?[0-9]*"
+@@ -178,12 +191,6 @@ let acsl_lit l =
+   let open Cil_types in
+   F.e_real (parse_literal ~model:(Context.get model) l.r_nearest l.r_literal)
+ 
+-let code_lit ulp value original =
+-  match Context.get model , ulp , original with
+-  | Float , Float32 , _ -> F.e_fun ~result:!@f32 !@fq32 [F.e_float value]
+-  | Float , Float64 , _ -> F.e_fun ~result:!@f64 !@fq64 [F.e_float value]
+-  | Real , _ , None -> F.e_float value
+-  | Real , _ , Some r -> F.e_real (parse_literal ~model:Real value r)
+ 
+ (* -------------------------------------------------------------------------- *)
+ (* --- Literal Output                                                     --- *)
+@@ -309,22 +316,22 @@ let rec exact e =
+   | Qed.Logic.Fun( f , [ q ] ) when fq32 @= f || fq64 @= f -> exact q
+   | _ -> raise Not_found
+ 
+-let round ulp e =
+-  match F.repr e with
+-  | Qed.Logic.Fun( f , [ b ] ) ->
+-    begin
+-      match find f with
+-      | REAL , ulp2 when ulp2 = ulp -> b
+-      | _ -> qmake ulp (exact e )
+-    end
+-  | _ -> qmake ulp (exact e)
++let round ulp e = qmake ulp (exact e)
+ 
+ let compute_float op ulp xs =
+   match op , xs with
+-  | NEG , [ x ] -> qmake ulp (Q.neg (exact x))
++  | NEG , [ x ] ->
++    let q = exact x in
++    if Q.sign q = 0 then raise Not_found
++    else qmake ulp (Q.neg q)
+   | ADD , [ x ; y ] -> qmake ulp (Q.add (exact x) (exact y))
+   | SUB , [ x ; y ] -> qmake ulp (Q.sub (exact x) (exact y))
+-  | MUL , [ x ; y ] -> qmake ulp (Q.mul (exact x) (exact y))
++  | MUL , [ x ; y ] ->
++    let qx = exact x in
++    let qy = exact y in
++    let sx = Q.sign qx and sy = Q.sign qy in
++    if (sx < 0 && sy = 0) || (sx = 0 && sy < 0) then raise Not_found
++    else qmake ulp (Q.mul qx qy)
+   | DIV , [ x ; y ] ->
+     let res = match Q.div (exact x) (exact y) with
+       | x when Q.classify x = Q.NZERO -> x
+@@ -478,6 +485,24 @@ let float_of_real f a =
+ 
+ let float_of_int f a = float_of_real f (Cmath.real_of_int a)
+ 
++let float_of_float ff ft a =
++  if Ctypes.equal_float ff ft then a
++  else match Context.get model with
++    | Real -> a
++    | Float ->
++      match ff , ft with
++      | Float32 , Float64 -> e_fun ~result:!@f64 !@f_f32_to_f64 [a]
++      | Float64 , Float32 -> e_fun ~result:!@f32 !@f_f64_to_f32 [a]
++      | Float32 , Float32 | Float64 , Float64 -> a
++
++let () = Context.register
++    begin fun () ->
++      Lang.F.set_builtin !@f_f32_to_f64
++        (function [x] -> qmake Float64 (exact x) | _ -> raise Not_found) ;
++      Lang.F.set_builtin !@f_f64_to_f32
++        (function [x] -> qmake Float32 (exact x) | _ -> raise Not_found) ;
++    end
++
+ (* -------------------------------------------------------------------------- *)
+ (* --- Float Arithmetics                                                  --- *)
+ (* -------------------------------------------------------------------------- *)
+@@ -501,6 +526,22 @@ let fopp f x =
+   | Real -> e_opp x
+   | Float -> e_fun ~result:(ftau f) !@(flt_neg f) [x]
+ 
++let code_lit ulp value original =
++  match Context.get model , ulp , original with
++  | Float , Float32 , _ ->
++    let v = rfloat value in
++    if is_neg_zero v then
++      fopp Float32 (F.e_fun ~result:!@f32 !@fq32 [F.e_zero_real])
++    else
++      F.e_fun ~result:!@f32 !@fq32 [F.e_float value]
++  | Float , Float64 , _ ->
++    if is_neg_zero value then
++      fopp Float64 (F.e_fun ~result:!@f64 !@fq64 [F.e_zero_real])
++    else
++      F.e_fun ~result:!@f64 !@fq64 [F.e_float value]
++  | Real , _ , None -> F.e_float value
++  | Real , _ , Some r -> F.e_real (parse_literal ~model:Real value r)
++
+ let flt = fcmp p_lt flt_lt
+ let fle = fcmp p_leq flt_le
+ let feq = fcmp p_equal flt_eq
+diff --git a/plugins/wp/src/Cfloat.mli b/plugins/wp/src/Cfloat.mli
+index fb02782f0c..5df588e807 100644
+--- a/plugins/wp/src/Cfloat.mli
++++ b/plugins/wp/src/Cfloat.mli
+@@ -57,6 +57,7 @@ val float_lit : c_float -> Q.t -> string
+ val float_of_int : c_float -> unop
+ val float_of_real : c_float -> unop
+ val real_of_float : c_float -> unop
++val float_of_float : c_float -> c_float -> unop
+ 
+ val fopp : c_float -> unop
+ val fadd : c_float -> binop
+diff --git a/plugins/wp/src/CodeSemantics.ml b/plugins/wp/src/CodeSemantics.ml
+index c8cc85aec1..816bd1f614 100644
+--- a/plugins/wp/src/CodeSemantics.ml
++++ b/plugins/wp/src/CodeSemantics.ml
+@@ -150,15 +150,27 @@ struct
+ 
+   let exp_unop env typ unop e =
+     let v =
+-      match Ctypes.object_of typ , unop with
+-      | C_int i , Neg -> Cint.iopp i (val_of_exp env e)
+-      | C_int i , BNot -> Cint.bnot i (val_of_exp env e)
+-      | C_float f , Neg -> Cfloat.fopp f (val_of_exp env e)
+-      | C_int _ , LNot -> Cvalues.bool_eq (val_of_exp env e) F.e_zero
+-      | C_float _ , LNot -> Cvalues.bool_eq (val_of_exp env e) F.e_zero_real
+-      | C_pointer _ , LNot -> Cvalues.is_true (M.is_null (loc_of_exp env e))
+-      | _ ->
+-        Warning.error "Undefined unary operator (%a)" Printer.pp_typ typ
++      match unop with
++      | LNot ->
++        begin
++          match Ctypes.object_of (Cil.typeOf e) with
++          | C_int _ -> Cvalues.bool_eq (val_of_exp env e) F.e_zero
++          | C_float f ->
++            Cvalues.is_true
++              (Cfloat.feq f (val_of_exp env e) (Cfloat.code_lit f 0.0 None))
++          | C_pointer _ -> Cvalues.is_true (M.is_null (loc_of_exp env e))
++          | _ ->
++            Warning.error "Undefined unary operator (%a)" Printer.pp_typ typ
++        end
++      | Neg | BNot ->
++        begin
++          match Ctypes.object_of typ , unop with
++          | C_int i , Neg -> Cint.iopp i (val_of_exp env e)
++          | C_int i , BNot -> Cint.bnot i (val_of_exp env e)
++          | C_float f , Neg -> Cfloat.fopp f (val_of_exp env e)
++          | _ ->
++            Warning.error "Undefined unary operator (%a)" Printer.pp_typ typ
++        end
+     in Val v
+ 
+   (* -------------------------------------------------------------------------- *)
+@@ -192,7 +204,9 @@ struct
+   let bool_of_exp env e =
+     match Ctypes.object_of (Cil.typeOf e) with
+     | C_int _ -> Cvalues.bool_neq (val_of_exp env e) F.e_zero
+-    | C_float _ -> Cvalues.bool_neq (val_of_exp env e) F.e_zero_real
++    | C_float f ->
++      Cvalues.is_true
++        (Cfloat.fneq f (val_of_exp env e) (Cfloat.code_lit f 0.0 None))
+     | C_pointer _ -> Cvalues.is_false (M.is_null (loc_of_exp env e))
+     | _ -> assert false
+ 
+@@ -240,9 +254,7 @@ struct
+       Val( if Ctypes.sub_c_int ie ir then v else Cint.downcast ir v )
+ 
+     | C_float fr , C_float fe ->
+-      let v = cval ve in
+-      Val( if Ctypes.equal_float fe fr then v else
+-             Cfloat.float_of_real fr (Cfloat.real_of_float fe v) )
++      Val (Cfloat.float_of_float fe fr (cval ve))
+ 
+     | C_int ir , C_float fr ->
+       Val(Cint.of_real ir (Cfloat.real_of_float fr (cval ve)))
+@@ -379,7 +391,8 @@ struct
+       begin
+         match Ctypes.object_of (Cil.typeOf e) with
+         | C_int _ -> F.p_neq (val_of_exp env e) F.e_zero
+-        | C_float _ -> F.p_neq (val_of_exp env e) F.e_zero_real
++        | C_float f ->
++          Cfloat.fneq f (val_of_exp env e) (Cfloat.code_lit f 0.0 None)
+         | C_pointer _ -> F.p_not (M.is_null (loc_of_exp env e))
+         | obj -> Warning.error "Condition from (%a)" Ctypes.pretty obj
+       end
+diff --git a/plugins/wp/src/Cvalues.ml b/plugins/wp/src/Cvalues.ml
+index 571045eac2..d82191e107 100644
+--- a/plugins/wp/src/Cvalues.ml
++++ b/plugins/wp/src/Cvalues.ml
+@@ -336,7 +336,7 @@ module NULL = STRUCTURAL
+       let prefix = "Null"
+       let natural = true
+       let is_int _i = p_equal e_zero
+-      let is_float _f = p_equal e_zero_real
++      let is_float f e = Cfloat.feq f e (Cfloat.code_lit f 0.0 None)
+       let is_pointer p = Context.get null p
+     end)
+ 
+diff --git a/plugins/wp/src/LogicSemantics.ml b/plugins/wp/src/LogicSemantics.ml
+index 93ff14e161..2b61aa7d21 100644
+--- a/plugins/wp/src/LogicSemantics.ml
++++ b/plugins/wp/src/LogicSemantics.ml
+@@ -502,8 +502,7 @@ struct
+     | C_float f , L_real ->
+       L.map (Cfloat.float_of_real f) (C.logic env t)
+     | C_float ft,  L_cfloat ff ->
+-      let map v = if Ctypes.equal_float ff ft then v else Cfloat.float_of_real ft (Cfloat.real_of_float ff v) in
+-      L.map map (C.logic env t)
++      L.map (Cfloat.float_of_float ff ft) (C.logic env t)
+     | C_float f , (L_cint _ | L_integer) ->
+       L.map (Cfloat.float_of_int f) (C.logic env t)
+     | C_float _, (L_bool|L_pointer _|L_array _) ->
+diff --git a/plugins/wp/tests/wp_acsl/float_ieee.i b/plugins/wp/tests/wp_acsl/float_ieee.i
+new file mode 100644
+index 0000000000..8e66f94824
+--- /dev/null
++++ b/plugins/wp/tests/wp_acsl/float_ieee.i
+@@ -0,0 +1,93 @@
++/* run.config
++   OPT: -wp-gen -wp-prover=why3 -wp-msg-key=print-generated
++*/
++/* run.config_qualif
++   DONTRUN:
++*/
++
++/*@ assigns \nothing;
++    ensures \is_minus_infinity(\result);
++*/
++float div_neg_zero(void) {
++  return 1.0f / (-0.0f);
++}
++
++/*@ assigns \nothing;
++    ensures \is_minus_infinity(\result);
++*/
++float mul_neg_zero(void) {
++  return 1.0f / ((-1.0f) * 0.0f);
++}
++
++/*@ requires \is_NaN(x);
++    assigns \nothing;
++*/
++void nan_through_real(float x) {
++  /*@ check \is_NaN((float)((real)x)); */
++}
++
++/*@ requires x == 0.0f && \sign(x) == \Negative;
++    requires y == 0.0f && \sign(y) == \Positive;
++    assigns \nothing;
++*/
++void neg_zero_through_real(float x, float y) {
++  /*@ check \sign((float)((real)x)) != \sign((float)((real)y)); */
++}
++
++/*@ requires \is_finite(d);
++    requires 340282346638528859811704183484516925440.0 < (real)d;
++    requires (real)d < 340282356779733661637539395458142568448.0;
++    assigns \nothing;
++    ensures \is_finite(\result);
++*/
++float overflow_gap_cast(double d) {
++  return (float)d;
++}
++
++/*@ requires \is_NaN(x);
++    assigns \nothing;
++    ensures \is_NaN(\result);
++*/
++double nan_widen(float x) {
++  return (double)x;
++}
++
++/*@ requires \is_NaN(x);
++    assigns \nothing;
++    ensures \false;
++*/
++void sign_nan(float x) {
++  /*@ assert \sign(x) == \Positive || \sign(x) == \Negative; */
++}
++
++/*@ assigns \nothing; */
++void round_directed(void) {
++  /*@ check \is_finite(\round_float(\ToZero, 1e39)); */
++  /*@ check \is_finite(\round_double(\ToZero, 1e309)); */
++}
++
++/*@ requires x == 0.0f && \sign(x) == \Negative;
++    assigns \nothing;
++    ensures \result == 0;
++*/
++int cond_if_float(float x) {
++  if (x) return 1;
++  return 0;
++}
++
++/*@ requires x == 0.0f && \sign(x) == \Negative;
++    assigns \nothing;
++    ensures \result == 1;
++*/
++int unop_lnot_float(float x) {
++  int b = !x;
++  return b;
++}
++
++/*@ requires x == 0.0 && \sign(x) == \Negative;
++    assigns \nothing;
++    ensures \result == 0;
++*/
++int binop_land_double(double x, double y) {
++  return x && y;
++}
+diff --git a/plugins/wp/tests/wp_acsl/oracle/float_compare.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/float_compare.0.res.oracle
+index 8beb3e0a97..61be85c387 100644
+--- a/plugins/wp/tests/wp_acsl/oracle/float_compare.0.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle/float_compare.0.res.oracle
+@@ -18,15 +18,15 @@ Goal Lemma 'finite_32_64':
+ Assume Lemmas: 'test_double_compare_greater' 'test_float_compare_greater'
+   'test_double_compare' 'test_float_compare'
+ Assume { Have: is_finite_f32(x). }
+-Prove: is_finite_f64(to_f64(of_f32(x))).
++Prove: is_finite_f64(f32_to_f64(x)).
+ 
+ ------------------------------------------------------------
+ 
+ Goal Lemma 'finite_32_64_real':
+ Assume Lemmas: 'finite_32_64' 'test_double_compare_greater'
+   'test_float_compare_greater' 'test_double_compare' 'test_float_compare'
+-Let r = of_f32(x). Assume { Have: is_finite_f32(x). }
+-Prove: of_f64(to_f64(r)) = r.
++Assume { Have: is_finite_f32(x). }
++Prove: of_f64(f32_to_f64(x)) = of_f32(x).
+ 
+ ------------------------------------------------------------
+ 
+@@ -106,8 +106,8 @@ Prover CFG returns Valid
+ ------------------------------------------------------------
+ 
+ Goal Post-condition 'DEF' in 'cmp_fd':
++Let a_1 = f32_to_f64(a).
+ Let r = of_f32(a).
+-Let a_1 = to_f64(r).
+ Assume {
+   (* Pre-condition *)
+   Have: is_finite_f32(a) /\ is_finite_f64(b).
+@@ -121,8 +121,8 @@ Prove: (if lt_f64(a_1, b) then 1 else 0) = (if (r < of_f64(b)) then 1 else 0).
+ ------------------------------------------------------------
+ 
+ Goal Post-condition 'REL1' in 'cmp_fd':
++Let a_1 = f32_to_f64(a).
+ Let r = of_f32(a).
+-Let a_1 = to_f64(r).
+ Assume {
+   (* Pre-condition *)
+   Have: is_finite_f32(a) /\ is_finite_f64(b).
+@@ -136,8 +136,8 @@ Prove: lt_f64(a_1, b) <-> (r < of_f64(b)).
+ ------------------------------------------------------------
+ 
+ Goal Post-condition 'REL2' in 'cmp_fd':
++Let a_1 = f32_to_f64(a).
+ Let r = of_f32(a).
+-Let a_1 = to_f64(r).
+ Assume {
+   (* Pre-condition *)
+   Have: is_finite_f32(a) /\ is_finite_f64(b).
+@@ -158,20 +158,19 @@ Prover CFG returns Valid
+ 
+ Goal Assertion ("float_compare.i", line 63, characters 14-35):
+ Assume { (* Pre-condition *) Have: is_finite_f32(a) /\ is_finite_f64(b). }
+-Prove: is_finite_f64(to_f64(of_f32(a))).
++Prove: is_finite_f64(f32_to_f64(a)).
+ 
+ ------------------------------------------------------------
+ 
+ Goal Assertion ("float_compare.i", line 64, characters 15-46):
+-Let r = of_f32(a).
+-Let a_1 = to_f64(r).
++Let a_1 = f32_to_f64(a).
+ Assume {
+   (* Pre-condition *)
+   Have: is_finite_f32(a) /\ is_finite_f64(b).
+   (* Assertion *)
+   Have: is_finite_f64(a_1).
+ }
+-Prove: of_f64(a_1) = r.
++Prove: of_f64(a_1) = of_f32(a).
+ 
+ ------------------------------------------------------------
+ ------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_acsl/oracle/float_const.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/float_const.0.res.oracle
+index 5c19687590..0022b05855 100644
+--- a/plugins/wp/tests/wp_acsl/oracle/float_const.0.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle/float_const.0.res.oracle
+@@ -58,8 +58,8 @@
+   
+   goal wp :
+     forall f:t.
+-     let r = of_f32 f in
+-     eq_f32 f (0x1.99999Ap-4:t) -> of_f32 (to_f32 (of_f64 (to_f64 r))) = r
++     eq_f32 f (0x1.99999Ap-4:t) ->
++     of_f32 (f64_to_f32 (f32_to_f64 f)) = of_f32 f
+ [wp:print-generated] Debug: 
+   theory WP4
+     
+@@ -109,8 +109,8 @@
+   
+   goal wp :
+     forall f:t1.
+-     let r = of_f32 (to_f32 (of_f64 f)) in
+-     eq_f64 f (0x1.999999999999Ap-4:t1) -> of_f64 (to_f64 r) = r
++     let a = f64_to_f32 f in
++     eq_f64 f (0x1.999999999999Ap-4:t1) -> of_f64 (f32_to_f64 a) = of_f32 a
+ [wp] 8 goals generated
+ ------------------------------------------------------------
+   Function double_convertible
+@@ -156,12 +156,12 @@ Prove: of_f64(d) != (13421773/134217728).
+ ------------------------------------------------------------
+ 
+ Goal Check ("float_const.i", line 23, characters 16-30):
+-Let r = of_f32(to_f32(of_f64(d))).
++Let a = f64_to_f32(d).
+ Assume {
+   (* Then *)
+   Have: eq_f64(d, to_fq64((3602879701896397/36028797018963968))).
+ }
+-Prove: of_f64(to_f64(r)) = r.
++Prove: of_f64(f32_to_f64(a)) = of_f32(a).
+ 
+ ------------------------------------------------------------
+ ------------------------------------------------------------
+@@ -199,8 +199,7 @@ Prove: of_f32(f) != (3602879701896397/36028797018963968).
+ ------------------------------------------------------------
+ 
+ Goal Check ("float_const.i", line 14, characters 16-30):
+-Let r = of_f32(f).
+ Assume { (* Then *) Have: eq_f32(f, to_fq32((13421773/134217728))). }
+-Prove: of_f32(to_f32(of_f64(to_f64(r)))) = r.
++Prove: of_f32(f64_to_f32(f32_to_f64(f))) = of_f32(f).
+ 
+ ------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_acsl/oracle/float_ieee.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/float_ieee.0.res.oracle
+new file mode 100644
+index 0000000000..2bcd04755e
+--- /dev/null
++++ b/plugins/wp/tests/wp_acsl/oracle/float_ieee.0.res.oracle
+@@ -0,0 +1,571 @@
++# frama-c -wp [...]
++[kernel] Parsing float_ieee.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal binop_land_double_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal binop_land_double_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal cond_if_float_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal cond_if_float_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal div_neg_zero_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal div_neg_zero_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal mul_neg_zero_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal mul_neg_zero_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal nan_through_real_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal nan_through_real_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal nan_widen_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal nan_widen_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal neg_zero_through_real_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal neg_zero_through_real_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal overflow_gap_cast_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal overflow_gap_cast_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal round_directed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal round_directed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal sign_nan_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal sign_nan_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal unop_lnot_float_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal unop_lnot_float_terminates (Cfg) (Trivial)
++[wp] 27 goals scheduled
++[wp:print-generated] Debug: 
++  theory WP
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    is_negative_infinite_f32 (div_f32 (0x1.0p0:t) (neg_f32 (0x0.0p0:t)))
++[wp] [Generated] Goal typed_div_neg_zero_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP1
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    is_negative_infinite_f32
++    (div_f32 (0x1.0p0:t) (mul_f32 ((- 0x1.0p0):t) (0x0.0p0:t)))
++[wp] [Generated] Goal typed_mul_neg_zero_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP2
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp : forall f:t. is_NaN_f32 f -> is_NaN_f32 (to_f32 (of_f32 f))
++[wp] [Generated] Goal typed_nan_through_real_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP3
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    forall f:t, f1:t.
++     of_f32 f = 0.0 ->
++     of_f32 f1 = 0.0 ->
++     sign_f32 f = Negative -> sign_f32 f1 = Positive -> false
++[wp] [Generated] Goal typed_neg_zero_through_real_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP4
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    forall f:t1.
++     let r = of_f64 f in
++     340282346638528859811704183484516925440.0 < r ->
++     r < 340282356779733661637539395458142568448.0 ->
++     is_finite_f64 f -> is_finite_f32 (f64_to_f32 f)
++[wp] [Generated] Goal typed_overflow_gap_cast_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP5
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp : forall f:t. is_NaN_f32 f -> is_NaN_f64 (f32_to_f64 f)
++[wp] [Generated] Goal typed_nan_widen_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP6
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    forall f:t.
++     let a = sign_f32 f in
++     is_NaN_f32 f -> a = Positive \/ a = Negative -> false
++[wp:print-generated] Debug: 
++  theory WP7
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    forall f:t.
++     let a = sign_f32 f in is_NaN_f32 f -> a = Positive \/ a = Negative
++[wp] [Generated] Goal typed_sign_nan_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP8
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    is_finite_f32 (round_float RTZ 1000000000000000000000000000000000000000.0)
++[wp:print-generated] Debug: 
++  theory WP9
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    is_finite_f64
++    (round_double RTZ
++     1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0)
++[wp] [Generated] Goal typed_round_directed_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP10
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    forall f:t.
++     of_f32 f = 0.0 -> sign_f32 f = Negative -> ne_f32 f (0x0.0p0:t) -> false
++[wp] [Generated] Goal typed_cond_if_float_assigns_part1 (Qed)
++[wp] [Generated] Goal typed_cond_if_float_assigns_part2 (Qed)
++[wp:print-generated] Debug: 
++  theory WP11
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    forall f:t. of_f32 f = 0.0 -> sign_f32 f = Negative -> eq_f32 f (0x0.0p0:t)
++[wp] [Generated] Goal typed_unop_lnot_float_assigns (Qed)
++[wp:print-generated] Debug: 
++  theory WP12
++    
++    (* use why3.BuiltIn.BuiltIn *)
++    
++    (* use frama_c_wp.cfloat.Cfloat *)
++    
++  end
++  
++  goal wp :
++    let a = (0x0.0p0:t1) in
++    forall f:t1, f1:t1.
++     let a1 = a in
++     of_f64 f = 0.0 ->
++     sign_f64 f = Negative -> ne_f64 f a1 -> ne_f64 f1 a1 -> false
++[wp] [Generated] Goal typed_binop_land_double_assigns_part1 (Qed)
++[wp] [Generated] Goal typed_binop_land_double_assigns_part2 (Qed)
++[wp] [Generated] Goal typed_binop_land_double_assigns_part3 (Qed)
++[wp] 27 goals generated
++------------------------------------------------------------
++  Function binop_land_double
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 91-93) in 'binop_land_double':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 89, characters 13-25) in 'binop_land_double':
++Let a = to_fq64(.0).
++Assume {
++  (* Residual *)
++  When: ne_f64(y, a).
++  (* Residual *)
++  When: ne_f64(x, a).
++  (* Pre-condition *)
++  Have: (of_f64(x) = .0) /\ (sign_f64(x) = Negative).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 91-93) in 'binop_land_double':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'binop_land_double' (1/3):
++Effect at line 92
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'binop_land_double' (2/3):
++Effect at line 92
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'binop_land_double' (3/3):
++Effect at line 92
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function cond_if_float
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 73-76) in 'cond_if_float':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 71, characters 13-25) in 'cond_if_float':
++Assume {
++  (* Residual *)
++  When: ne_f32(x, to_fq32(.0)).
++  (* Pre-condition *)
++  Have: (of_f32(x) = .0) /\ (sign_f32(x) = Negative).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 73-76) in 'cond_if_float':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'cond_if_float' (1/2):
++Effect at line 74
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'cond_if_float' (2/2):
++Effect at line 75
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function div_neg_zero
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 11-13) in 'div_neg_zero':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 9, characters 13-40) in 'div_neg_zero':
++Prove: is_negative_infinite_f32(div_f32(to_fq32(1.0), neg_f32(to_fq32(.0)))).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 11-13) in 'div_neg_zero':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'div_neg_zero':
++Effect at line 12
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function mul_neg_zero
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 18-20) in 'mul_neg_zero':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 16, characters 13-40) in 'mul_neg_zero':
++Prove: is_negative_infinite_f32(div_f32(to_fq32(1.0),
++                                  mul_f32(to_fq32(-1.0), to_fq32(.0)))).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 18-20) in 'mul_neg_zero':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'mul_neg_zero':
++Effect at line 19
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function nan_through_real
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 25-27) in 'nan_through_real':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 25-27) in 'nan_through_real':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check ("float_ieee.i", line 26, characters 13-38):
++Assume { (* Pre-condition *) Have: is_NaN_f32(x). }
++Prove: is_NaN_f32(to_f32(of_f32(x))).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'nan_through_real':
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function nan_widen
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 51-53) in 'nan_widen':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 49, characters 13-29) in 'nan_widen':
++Assume { (* Pre-condition *) Have: is_NaN_f32(x). }
++Prove: is_NaN_f64(f32_to_f64(x)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 51-53) in 'nan_widen':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'nan_widen':
++Effect at line 52
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function neg_zero_through_real
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 33-35) in 'neg_zero_through_real':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 33-35) in 'neg_zero_through_real':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check ("float_ieee.i", line 34, characters 13-63):
++Assume {
++  (* Pre-condition *)
++  Have: (of_f32(x) = .0) /\ (sign_f32(x) = Negative).
++  (* Pre-condition *)
++  Have: (of_f32(y) = .0) /\ (sign_f32(y) = Positive).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'neg_zero_through_real':
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function overflow_gap_cast
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 43-45) in 'overflow_gap_cast':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 41, characters 13-32) in 'overflow_gap_cast':
++Let r = of_f64(d).
++Assume {
++  (* Pre-condition *)
++  Have: is_finite_f64(d).
++  (* Pre-condition *)
++  Have: 340282346638528859811704183484516925440.0 < r.
++  (* Pre-condition *)
++  Have: r < 340282356779733661637539395458142568448.0.
++}
++Prove: is_finite_f32(f64_to_f32(d)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 43-45) in 'overflow_gap_cast':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'overflow_gap_cast':
++Effect at line 44
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function round_directed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 64-67) in 'round_directed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 64-67) in 'round_directed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check ("float_ieee.i", line 65, characters 13-52):
++Prove: is_finite_f32(round_float(RTZ,
++                       1000000000000000000000000000000000000000.0)).
++
++------------------------------------------------------------
++
++Goal Check ("float_ieee.i", line 66, characters 13-54):
++Prove: is_finite_f64(round_double(RTZ,
++                       1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0)).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'round_directed':
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function sign_nan
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 59-61) in 'sign_nan':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 57, characters 13-19) in 'sign_nan':
++Let a = sign_f32(x).
++Assume {
++  (* Pre-condition *)
++  Have: is_NaN_f32(x).
++  (* Assertion *)
++  Have: (a = Positive) \/ (a = Negative).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 59-61) in 'sign_nan':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assertion ("float_ieee.i", line 60, characters 14-60):
++Let a = sign_f32(x). Assume { (* Pre-condition *) Have: is_NaN_f32(x). }
++Prove: (a = Positive) \/ (a = Negative).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'sign_nan':
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function unop_lnot_float
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "float_ieee.i", lines 82-85) in 'unop_lnot_float':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("float_ieee.i", line 80, characters 13-25) in 'unop_lnot_float':
++Assume {
++  (* Pre-condition *)
++  Have: (of_f32(x) = .0) /\ (sign_f32(x) = Negative).
++}
++Prove: eq_f32(x, to_fq32(.0)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "float_ieee.i", lines 82-85) in 'unop_lnot_float':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'unop_lnot_float':
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_plugin/oracle/float_format.0.res.oracle b/plugins/wp/tests/wp_plugin/oracle/float_format.0.res.oracle
+index 0b7c1ea52a..661a929de6 100644
+--- a/plugins/wp/tests/wp_plugin/oracle/float_format.0.res.oracle
++++ b/plugins/wp/tests/wp_plugin/oracle/float_format.0.res.oracle
+@@ -18,10 +18,9 @@ Prover CFG returns Valid
+ ------------------------------------------------------------
+ 
+ Goal Post-condition 'KO' in 'output':
+-Let r = of_f32(x).
+-Prove: ((1/5) + r)
+-         = of_f32(to_f32(of_f64(add_f64(to_fq64((3602879701896397/18014398509481984)),
+-                                  to_f64(r))))).
++Prove: ((1/5) + of_f32(x))
++         = of_f32(f64_to_f32(add_f64(to_fq64((3602879701896397/18014398509481984)),
++                               f32_to_f64(x)))).
+ 
+ ------------------------------------------------------------
+ 
+diff --git a/src/kernel/services/ast_queries/logic_utils.ml b/src/kernel/services/ast_queries/logic_utils.ml
+index 02ad4d0455..dafdbf665f 100644
+--- a/src/kernel/services/ast_queries/logic_utils.ml
++++ b/src/kernel/services/ast_queries/logic_utils.ml
+@@ -233,7 +233,8 @@ let mk_cast ?loc ?(force=false) newt t =
+         when Ast_types.C.is_scalar newt'
+         -> unroll_cast e
+       | TCast(true,Lreal,e)
+-        when Ast_types.C.is_float newt'
++        when Ast_types.C.is_float newt' &&
++             not (Ast_types.Acsl.is_plain_float e.term_type)
+         -> unroll_cast e
+       | _ -> e
+     in
+-- 
+2.47.3
+

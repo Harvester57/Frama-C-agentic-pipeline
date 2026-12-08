@@ -7,7 +7,7 @@
 - **Affected files:** `src/lib/qed/term.ml` (`consequence_aux`, lines 1742–1772; `eq_symb`, lines 1868–1871; `neq_symb`, lines 1933–1936; `lc_alpha`, line 2170; `rebuild`, line 2256)
 - **Filing text:** [`./filing/191-wp-qed-term-acst-consequence-soundness-issue.md`](./filing/191-wp-qed-term-acst-consequence-soundness-issue.md)
 - **Reproducer:** [`./repro/191-wp-qed-term-acst-consequence-soundness.sh`](./repro/191-wp-qed-term-acst-consequence-soundness.sh) ([`repro.ml`](./repro/191-wp-qed-term-acst-consequence-soundness.ml))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/191-wp-qed-term-acst-consequence-soundness.patch`](./patches/191-wp-qed-term-acst-consequence-soundness.patch) ([MR text](./filing/191-wp-qed-term-acst-consequence-soundness-mr.md))
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#154`, `#155`, `#156`
 
 ## Diagnosis
@@ -52,4 +52,5 @@ Checked [`./README.md`](./README.md) and ran read-only `glab api` searches on `p
 
 Verified offline (`--network=none`) inside `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2ad8f2de022cf866ed56a30e685117a`, Debian GNU/Linux 13 trixie, glibc 2.41, gcc 14.2.0):
 
-- [`./repro/191-wp-qed-term-acst-consequence-soundness.sh`](./repro/191-wp-qed-term-acst-consequence-soundness.sh) exits `1` (`RESULT: bug present (8 of 8 checks fail)`).
+- [`./repro/191-wp-qed-term-acst-consequence-soundness.sh`](./repro/191-wp-qed-term-acst-consequence-soundness.sh) exits `1` before the patch (`RESULT: bug present (8 of 8 checks fail)`) and exits `0` after installing [`./patches/191-wp-qed-term-acst-consequence-soundness.patch`](./patches/191-wp-qed-term-acst-consequence-soundness.patch) (`RESULT: fixed`, 8 of 8 checks pass).
+- Regression test `plugins/wp/tests/wp/qed_term_acst_consequence.i` fails on unpatched `master` and passes with the patch; `./dev/test.sh -p plugins/wp/tests/wp plugins/wp/tests/wp_acsl plugins/wp/tests/wp_bts plugins/wp/tests/wp_plugin plugins/wp/tests/wp_typed` passes with zero diffs on existing oracles (standalone and stacked with `192`); `./dev/check-files.sh -p HEAD~1` passes.

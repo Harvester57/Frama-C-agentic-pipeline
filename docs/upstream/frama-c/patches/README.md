@@ -562,3 +562,53 @@ each passing `./dev/check-files.sh -p HEAD~1`:
   `162`–`164` stack cleanly via `git am --3way --keep-non-patch` (passing `./dev/check-files.sh -p HEAD~3`,
   `plugins/eva/tests/value`, `plugins/eva/tests/builtins`, `-c symblocs`, and all 3 installed
   reproducers).
+
+**`185-*` through `199-*` (2026-12-08, not filed; Tier 1 RTE, Kernel/CIL, WP/Qed, and Eva findings)**
+are fifteen clean single-commit `git format-patch` commits on upstream `master`
+`438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
+`Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes,
+regression tests failing on unpatched `master` and passing with each patch, and each passing
+`./dev/check-files.sh -p HEAD~1` (package `200` remains issue-only pending separate `#198` work):
+
+- **`185` (`rte.ml`, `visit.ml`, `alarms.ml`, `logic_utils.ml` + `float_to_int_typedef_enum.c`):**
+  unrolls `TNamed` and handles `TEnum` in `float_to_int`, preserves IEEE-754 rounding in `Alarms`
+  `Float_to_int`, and fixes unary float coercion in `Logic_utils.expr_to_term`.
+- **`186` (`rte.ml` + `gnu_zero_length_var.c`, `shift_const_overflow.c`):** guards GNU zero-length
+  array `Var` accesses with `\valid`/`\valid_read`, fixes `>=` vs `>` in `shift_overflow_assertion`,
+  and guards constant shifts >= 2^62 against `Z.Overflow`.
+- **`187` (`floating_point.{mli,ml}`, `fc_float.ml`, `cil.ml` + `constfold_enum_divzero.i`, `constfold_soundness.c`):**
+  guards signed UB and absorbing rules in `constFold`, adds single-step `single_of_integer`, and
+  normalizes `&&`/`||` folding to 0/1.
+- **`188` (`substitute_const_globals.ml` + `substitute_const_globals.c`):** skips `const volatile`
+  globals and preserves non-constant / out-of-bounds `const` array reads.
+- **`189` (`cil.ml`, `cabs2cil.ml` + `packed_bitfields_and_desig_init.c`):** matches GCC/Clang
+  `packed` bit-field layout and resets subobject preinit on designated brace re-initialization.
+- **`190` (`cabs2cil.ml` + `c99_union_vla_lnot.c`):** accepts C99 union multi-designators,
+  `sizeof(int[f()])` VLA calls, and `!` as LHS of `&&`/`||` in integer constant expressions.
+- **`191` (`src/lib/qed/term.ml` + `qed_term_acst_consequence.{i,ml}`):** fixes `Acst`/`Aset`
+  equality, `consequence_aux` on `Or`/`Imply`, and `Acst` traversal in `lc_alpha`/`rebuild`.
+- **`192` (`Cmath.ml`, `Cint.ml` + `cint_cmath_simplifiers.{i,ml}`):** guards `builtin_pow`, fixes
+  `Cint` shift/bit-test simplifiers, and guards `Z.Overflow` in shift helpers.
+- **`193` (`Cfloat.{mli,ml}`, `cfloat.mlw`, `CodeSemantics.ml`, `LogicSemantics.ml`, `Cvalues.ml`, `logic_utils.ml` + `float_ieee.i`):**
+  preserves `-0.0`, removes unsound `to_f32(of_f32 b)` rewrite, fixes `cfloat.mlw` overflow/NaN/sign/directed-rounding
+  axioms, and fixes Why3 typing of C boolean float conditions.
+- **`194` (`term.ml`, `MemLoader.ml`, `MemTyped.ml`, `MemAddr.ml` + `memtyped_soundness.i`, `memtyped_chunkrank.i`, `memtyped_int_of_addr_32.i`):**
+  fixes 2D `getmatrix` order, `MemLoader` bounds, `Chunk.rank`, `MemAddr.range`/`phi_int_of_addr`,
+  `s_valid` `OBJ`, `Layout.fits` tail padding & `T1**`/`T2**`, and upgrades `Typed+cast` `Unsafe`
+  warning to severe (`Degenerated`).
+- **`195` (`MemVar.ml` + `memvar_soundness.i`):** fixes 2D `range_check`, `loc_compare` ordering,
+  `Typed+ref` `CREF` initialization, and `valid_base` `const` check on non-globals.
+- **`196` (`eva_ast_builder.ml`, `eva_ast_utils.ml`, `eval_typ.ml` + `nan_neg_cond.c`, `cast_elision_and_bf0.c`, `ast-and-eval-typ.t`):**
+  fixes float condition negation (`NaN`), `need_cast` pointer alignment/int-to-pointer, `const_fold`,
+  `FRAMA_C_BITFIELD_SIZE(0)`, and `Build.field`/`Build.lval`/`refine_fun_ptr`.
+- **`197` (`widen.ml`, `eva_annotations.ml`, `partitioning_parameters.ml`, `cvalue_queries.ml`, `eva_results.ml`, `results.ml`, `red_statuses.ml`, `eval_annots.ml` + `split_cases_literal.c`, `backward_padded_struct.c`, `queries-results-widen-red.t`):**
+  fixes `Widen.dynamic_bases_of_lval`, `SplitTermAnnotation`, `backward_location` on padded structs,
+  `Eva_results` `IPReachable`, `Results` API, and `Red_statuses.is_red`.
+- **`198` (`builtins.ml`, `compute_functions.ml`, `builtins_misc.ml` + `dispatch_scoping_and_assert.c`):**
+  propagates `clobbered_set` for `Result` builtins, fixes `inconsistent_builtin_typ`/`compute_arguments`
+  crashes, and fixes `Frama_C_assert` on uninitialized and zero-containing structs.
+- **`199` (`logic_inout.ml`, `transfer_logic.ml`, `builtins_malloc.{mli,ml}`, `eval_terms.ml`, `eval_op.ml` + `logic_eval_soundness.c`):**
+  fixes `-from-verify-assigns`, `-eva-use-spec` postconditions, per-behavior & `for`-behavior unknown
+  `assumes`, `\freeable` after `free`, `\max`/`\min` `Ival.project_float` crash, and `find_offsm_under`.
+- **Stacking:** All 15 patches (`185`–`199`) apply cleanly together on `master` `438c6df4c2` via
+  `git am --3way --keep-non-patch` with zero conflicts and zero file-mode changes.

@@ -1,0 +1,545 @@
+From 37c1b470a06ea9208efbb9437e7319dbe5330908 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:04:02 +0000
+Subject: [PATCH] [kernel] constfold: guard UB, single-round int-to-float,
+ normalize logic ops
+
+---
+ .../services/abstract_interp/fc_float.ml      |  7 +-
+ src/kernel/services/ast_queries/cil.ml        | 92 ++++++++++--------
+ src/lib/floating_point/floating_point.ml      | 31 ++++++
+ src/lib/floating_point/floating_point.mli     |  4 +
+ tests/misc/constfold_soundness.c              | 54 +++++++++++
+ .../oracle/constfold_soundness.0.res.oracle   | 93 ++++++++++++++++++
+ .../oracle/constfold_soundness.1.res.oracle   | 95 +++++++++++++++++++
+ tests/syntax/constfold_enum_divzero.i         |  5 +
+ .../constfold_enum_divzero.0.res.oracle       |  8 ++
+ 9 files changed, 345 insertions(+), 44 deletions(-)
+ create mode 100644 tests/misc/constfold_soundness.c
+ create mode 100644 tests/misc/oracle/constfold_soundness.0.res.oracle
+ create mode 100644 tests/misc/oracle/constfold_soundness.1.res.oracle
+ create mode 100644 tests/syntax/constfold_enum_divzero.i
+ create mode 100644 tests/syntax/oracle/constfold_enum_divzero.0.res.oracle
+
+diff --git a/src/kernel/services/abstract_interp/fc_float.ml b/src/kernel/services/abstract_interp/fc_float.ml
+index 10b4aff7d5..f9c7469b02 100644
+--- a/src/kernel/services/abstract_interp/fc_float.ml
++++ b/src/kernel/services/abstract_interp/fc_float.ml
+@@ -52,8 +52,11 @@ let of_float = round_to_precision
+ let to_float f = f
+ 
+ let of_integer round prec i =
+-  let f = with_rounding_mode round Z.to_float i in
+-  of_float round prec f
++  if prec = Single then
++    Floating_point.single_of_integer (convert_rounding round) i
++  else
++    let f = with_rounding_mode round Z.to_float i in
++    of_float round prec f
+ 
+ 
+ (** NOTE: all floating-point comparisons using OCaml's standard operators
+diff --git a/src/kernel/services/ast_queries/cil.ml b/src/kernel/services/ast_queries/cil.ml
+index e3412a1483..5dca40083f 100644
+--- a/src/kernel/services/ast_queries/cil.ml
++++ b/src/kernel/services/ast_queries/cil.ml
+@@ -3688,8 +3688,12 @@ and constFold (machdep: bool) (e: exp) : exp =
+         Const(CInt64(i,_ik,repr)) -> begin
+           match unop with
+           | Neg ->
+-            let repr = Option.map (fun s -> "-" ^ s) repr in
+-            kinteger64 ~loc ?repr ~kind:tk (Z.neg i)
++            let res = Z.neg i in
++            if isSigned tk && not (fitsInInt tk res) then
++              if e1 == e1c then e else new_exp ~loc (UnOp(unop, e1c, tres))
++            else
++              let repr = Option.map (fun s -> "-" ^ s) repr in
++              kinteger64 ~loc ?repr ~kind:tk res
+           | BNot -> kinteger64 ~loc ~kind:tk (Z.lognot i)
+           | LNot ->
+             if Z.is_zero i then one ~loc
+@@ -3763,13 +3767,14 @@ and constFold (machdep: bool) (e: exp) : exp =
+         new_exp ~loc (Const (CReal (f,FDouble,None)))
+       (* We don't treat cast to long double, as we don't really know
+          how to handle this type anyway. *)
+-      | Const (CInt64(i,_,_)), TFloat FFloat when t.tattr = [] ->
++      | Const (CInt64(i,_,_)), TFloat (FFloat | FFloat32 as fk)
++        when t.tattr = [] ->
++        let f = Floating_point.single_of_integer Nearest_even i in
++        new_exp ~loc (Const (CReal (f,fk,None)))
++      | Const (CInt64(i,_,_)), TFloat (FDouble | FFloat64 as fk)
++        when t.tattr = [] ->
+         let f = Z.to_float i in
+-        let f = Floating_point.round_to_single_precision f in
+-        new_exp ~loc (Const (CReal (f,FFloat,None)))
+-      | Const (CInt64(i,_,_)), TFloat FDouble when t.tattr = [] ->
+-        let f = Z.to_float i in
+-        new_exp ~loc (Const (CReal (f,FDouble,None)))
++        new_exp ~loc (Const (CReal (f,fk,None)))
+       | _, _ -> new_exp ~loc (CastE (t, e))
+     end
+   | Lval lv -> new_exp ~loc (Lval (constFoldLval machdep lv))
+@@ -3845,43 +3850,47 @@ and constFoldBinOp ~loc (machdep: bool) bop e1 e2 tres =
+       | MinusPI, _, Const(CInt64(z,_,_))
+         when Z.is_zero z -> e1''
+       | PlusA, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_)) when ik1 = ik2 ->
+-        kinteger64 ~loc ~kind:tk (Z.add i1 i2)
++        let res = Z.add i1 i2 in
++        if isSigned tk && not (fitsInInt tk res) then
++          new_exp ~loc (BinOp(bop, e1', e2', tres))
++        else kinteger64 ~loc ~kind:tk res
+       | MinusA, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_))
+         when ik1 = ik2 ->
+-        kinteger64 ~loc ~kind:tk (Z.sub i1 i2)
++        let res = Z.sub i1 i2 in
++        if isSigned tk && not (fitsInInt tk res) then
++          new_exp ~loc (BinOp(bop, e1', e2', tres))
++        else kinteger64 ~loc ~kind:tk res
+       | Mult, Const(CInt64(i1,ik1,_)), Const(CInt64(i2,ik2,_)) when ik1 = ik2 ->
+-        kinteger64 ~loc ~kind:tk (Z.mul i1 i2)
+-      | Mult, Const(CInt64(z,_,_)), _
+-        when Z.is_zero z -> e1''
++        let res = Z.mul i1 i2 in
++        if isSigned tk && not (fitsInInt tk res) then
++          new_exp ~loc (BinOp(bop, e1', e2', tres))
++        else kinteger64 ~loc ~kind:tk res
+       | Mult, Const(CInt64(one,_,_)), _
+         when Z.is_one one -> e2''
+-      | Mult, _,    Const(CInt64(z,_,_))
+-        when Z.is_zero z -> e2''
+       | Mult, _, Const(CInt64(one,_,_))
+         when Z.is_one one -> e1''
+-      | Div, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_)) when ik1 = ik2 ->
+-        begin
+-          try kinteger64 ~loc ~kind:tk (Z.div i1 i2)
+-          with Division_by_zero -> new_exp ~loc (BinOp(bop, e1', e2', tres))
+-        end
+       | Div, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_))
+-        when bytesSizeOfInt ik1 = bytesSizeOfInt ik2 -> begin
+-          try kinteger64 ~loc ~kind:tk (Z.div i1 i2)
++        when ik1 = ik2 || bytesSizeOfInt ik1 = bytesSizeOfInt ik2 ->
++        begin
++          try
++            let res = Z.div i1 i2 in
++            if isSigned tk && not (fitsInInt tk res) then
++              new_exp ~loc (BinOp(bop, e1', e2', tres))
++            else kinteger64 ~loc ~kind:tk res
+           with Division_by_zero -> new_exp ~loc (BinOp(bop, e1', e2', tres))
+         end
+       | Div, _, Const(CInt64(one,_,_))
+         when Z.is_one one -> e1''
+       | Mod, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_)) when ik1 = ik2 ->
+         begin
+-          try kinteger64 ~loc ~kind:tk (Z.rem i1 i2)
++          try
++            if isSigned tk && not (fitsInInt tk (Z.div i1 i2)) then
++              new_exp ~loc (BinOp(bop, e1', e2', tres))
++            else kinteger64 ~loc ~kind:tk (Z.rem i1 i2)
+           with Division_by_zero -> new_exp ~loc (BinOp(bop, e1', e2', tres))
+         end
+       | BAnd, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_)) when ik1 = ik2 ->
+         kinteger64 ~loc ~kind:tk (Z.logand i1 i2)
+-      | BAnd, Const(CInt64(z,_,_)), _
+-        when Z.is_zero z -> e1''
+-      | BAnd, _, Const(CInt64(z,_,_))
+-        when Z.is_zero z -> e2''
+       | BOr, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_)) when ik1 = ik2 ->
+         kinteger64 ~loc ~kind:tk (Z.logor i1 i2)
+       | BOr, _, _ when isZero e1' -> e2'
+@@ -3890,11 +3899,12 @@ and constFoldBinOp ~loc (machdep: bool) bop e1 e2 tres =
+         kinteger64 ~loc ~kind:tk (Z.logxor i1 i2)
+       | Shiftlt, Const(CInt64(i1,_ik1,_)),Const(CInt64(i2,_,_))
+         when shiftInBounds i2 ->
+-        kinteger64 ~loc ~kind:tk (Z.shift_left_z i1 i2)
+-      | Shiftlt, Const(CInt64(z,_,_)), _
+-        when Z.is_zero z -> e1''
++        let res = Z.shift_left_z i1 i2 in
++        if isSigned tk && (Z.lt i1 Z.zero || not (fitsInInt tk res)) then
++          new_exp ~loc (BinOp(bop, e1', e2', tres))
++        else kinteger64 ~loc ~kind:tk res
+       | Shiftlt, _, Const(CInt64(z,_,_))
+-        when Z.is_zero z -> e1''
++        when Z.is_zero z && isunsigned tk -> e1''
+       | Shiftrt, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,_,_))
+         when shiftInBounds i2 ->
+         if isunsigned ik1 then
+@@ -3902,8 +3912,6 @@ and constFoldBinOp ~loc (machdep: bool) bop e1 e2 tres =
+             (Z.shift_right_logical i1 i2)
+         else
+           kinteger64 ~loc ~kind:tk (Z.shift_right_z i1 i2)
+-      | Shiftrt, Const(CInt64(z,_,_)), _
+-        when Z.is_zero z -> e1''
+       | Shiftrt, _, Const(CInt64(z,_,_))
+         when Z.is_zero z -> e1''
+       | Eq, Const(CInt64(i1,ik1,_)),Const(CInt64(i2,ik2,_)) ->
+@@ -3937,16 +3945,16 @@ and constFoldBinOp ~loc (machdep: bool) bop e1 e2 tres =
+       | Gt, Const(CReal(f1,fk1,_)),Const(CReal(f2,fk2,_)) when fk1 = fk2 ->
+         if f1 > f2 then one ~loc else zero ~loc
+ 
+-      (* We rely on the fact that LAnd/LOr appear in global initializers
+-         and should not have side effects. *)
+-      | LAnd, _, _ when isZero e1' || isZero e2' -> zero ~loc
+-      | LAnd, _, _ when isInteger e1' <> None -> e2'  (* e1' is TRUE *)
+-      | LAnd, _, _ when isInteger e2' <> None -> e1'  (* e2' is TRUE *)
+-      | LOr, _, _ when isZero e1' -> e2'
+-      | LOr, _, _ when isZero e2' -> e1'
+-      | LOr, _, _ when isInteger e1' <> None || isInteger e2' <> None ->
+-        (* One of e1' or e2' is a nonzero constant *)
++      (* Short-circuiting LAnd/LOr always yield 0 or 1, and only drop the
++         right operand when the left operand is a known short-circuiting
++         constant so that undefined behavior in the left operand is kept. *)
++      | LAnd, _, _ when isZero e1' -> zero ~loc
++      | LAnd, _, _ when isInteger e1' <> None && isZero e2' -> zero ~loc
++      | LAnd, _, _ when isInteger e1' <> None && isInteger e2' <> None ->
+         one ~loc
++      | LOr, _, _ when isInteger e1' <> None && not (isZero e1') -> one ~loc
++      | LOr, _, _ when isZero e1' && isZero e2' -> zero ~loc
++      | LOr, _, _ when isZero e1' && isInteger e2' <> None -> one ~loc
+       | _ -> new_exp ~loc (BinOp(bop, e1', e2', tres))
+     in
+     Kernel.debug ~dkey:Kernel.dkey_constfold "Folded %a to %a@."
+diff --git a/src/lib/floating_point/floating_point.ml b/src/lib/floating_point/floating_point.ml
+index 9aa0fc92e8..09ed5e4df4 100644
+--- a/src/lib/floating_point/floating_point.ml
++++ b/src/lib/floating_point/floating_point.ml
+@@ -37,6 +37,37 @@ let round_if_single_precision = function
+   | FFloat | FFloat32 -> round_to_single_precision
+   | FDouble | FFloat64 | FLongDouble -> Fun.id
+ 
++let single_of_integer rounding i =
++  if Z.equal i Z.zero then 0.0
++  else
++    let neg = Z.lt i Z.zero in
++    let a = Z.abs i in
++    let n = Z.numbits a in
++    if n <= 24 then Z.to_float i
++    else
++      let shift = n - 24 in
++      let q = Z.shift_right a shift in
++      let r = Z.extract a 0 shift in
++      let round_up =
++        if Z.equal r Z.zero then false
++        else
++          match rounding with
++          | Nearest_even ->
++            let half = Z.shift_left Z.one (shift - 1) in
++            Z.gt r half || (Z.equal r half && Z.is_odd q)
++          | Toward_zero -> false
++          | Upward -> not neg
++          | Downward -> neg
++      in
++      let m = if round_up then Z.succ q else q in
++      let v = Float.ldexp (Z.to_float m) (min shift 200) in
++      let v = if neg then -. v else v in
++      let old = get_rounding_mode () in
++      if old <> rounding then set_rounding_mode rounding;
++      let res = round_to_single_precision v in
++      if old <> rounding then set_rounding_mode old;
++      res
++
+ 
+ type truncated_to_integer =
+   | Integer of Z.t
+diff --git a/src/lib/floating_point/floating_point.mli b/src/lib/floating_point/floating_point.mli
+index 5e1a757964..182daaa878 100644
+--- a/src/lib/floating_point/floating_point.mli
++++ b/src/lib/floating_point/floating_point.mli
+@@ -50,6 +50,10 @@ val round_to_single_precision : float -> float
+     [fkind = FFloat] or [fkind = FFloat32]. *)
+ val round_if_single_precision : fkind -> float -> float
+ 
++(** Converts an arbitrary-precision integer directly to a single precision
++    float in one rounding step, avoiding double rounding through binary64. *)
++val single_of_integer : rounding -> Z.t -> float
++
+ 
+ (** {2 Floating-point operations} *)
+ 
+diff --git a/tests/misc/constfold_soundness.c b/tests/misc/constfold_soundness.c
+new file mode 100644
+index 0000000000..0b944e7629
+--- /dev/null
++++ b/tests/misc/constfold_soundness.c
+@@ -0,0 +1,54 @@
++/* run.config*
++   PLUGIN: @EVA_PLUGINS@
++   OPT: -machdep gcc_x86_64 -keep-logical-operators -constfold -float-print hex -eva
++   OPT: -machdep gcc_x86_64 -float-print hex -eva
++*/
++#include <limits.h>
++
++volatile int nd;
++
++int f_add(void) { return INT_MAX + 1; }
++int f_div(void) { return INT_MIN / -1; }
++int f_mod(void) { return INT_MIN % -1; }
++int f_shl(void) { return 1 << 31; }
++int f_neg(void) { return -INT_MIN; }
++int f_shl_neg(void) { return -1 << 1; }
++
++int f_mul(int y) { return 0 * (y / 0); }
++int f_shl0(int y) { return 0 << (y - 1); }
++int f_and(int y) { return 0 & (y % 0); }
++int f_land(int y) { return (y / 0) && 0; }
++int f_lor(int y) { return (y / 0) || 1; }
++
++enum { Q1 = (long long)(float)18014399583223809LL == 18014400656965632LL };
++float g_f = (float)18014399583223809LL;
++
++int g_y = 9;
++
++int main(void) {
++  int r = 0;
++  if (nd) r = f_add();
++  if (nd) r = f_div();
++  if (nd) r = f_mod();
++  if (nd) r = f_shl();
++  if (nd) r = f_neg();
++  if (nd) r = f_shl_neg();
++  if (nd) r = f_mul(nd);
++  if (nd) r = f_shl0(0);
++  if (nd) r = f_and(nd);
++  if (nd) r = f_land(nd);
++  if (nd) r = f_lor(nd);
++
++  int q = Q1;
++  float f = g_f;
++  /*@ check q_ok: q == 1; */
++  /*@ check f_ok: f == 0x1.000002p+54f; */
++
++  int a = ((g_y * 0 + 5) && 7) & 3;
++  int b = (g_y * 0 || 80) * 1;
++  int c = ((g_y & 0) + 2 && 4) == 1;
++  int d = (5 && 7) + (0 || 80);
++  /*@ check logic_ok: a == 1 && b == 1 && c == 1 && d == 2; */
++
++  return r;
++}
+diff --git a/tests/misc/oracle/constfold_soundness.0.res.oracle b/tests/misc/oracle/constfold_soundness.0.res.oracle
+new file mode 100644
+index 0000000000..c8e2aa9daa
+--- /dev/null
++++ b/tests/misc/oracle/constfold_soundness.0.res.oracle
+@@ -0,0 +1,93 @@
++[kernel] Parsing constfold_soundness.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:initial-state] Values of globals at initialization
++  nd ∈ [--..--]
++  g_f ∈ {0x1.0000020000000p54}
++  g_y ∈ {9}
++[eva:alarm] constfold_soundness.c:10: Warning: 
++  signed overflow. assert 2147483647 + 1 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:11: Warning: 
++  signed overflow. assert -2147483648 / -1 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:12: Warning: 
++  signed overflow. assert -2147483648 / -1 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:13: Warning: 
++  signed overflow. assert 1 << 31 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:14: Warning: 
++  signed overflow. assert --2147483648 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:15: Warning: 
++  invalid LHS operand for left shift. assert 0 ≤ -1;
++[eva:alarm] constfold_soundness.c:17: Warning: division by zero. assert 0 ≢ 0;
++[eva:alarm] constfold_soundness.c:18: Warning: 
++  invalid RHS operand for shift. assert 0 ≤ (int)(y - 1) < 32;
++[eva:alarm] constfold_soundness.c:19: Warning: division by zero. assert 0 ≢ 0;
++[eva:alarm] constfold_soundness.c:20: Warning: division by zero. assert 0 ≢ 0;
++[eva:alarm] constfold_soundness.c:21: Warning: division by zero. assert 0 ≢ 0;
++[eva] constfold_soundness.c:10: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:11: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:12: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:13: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:14: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:15: assertion 'Eva,shift' got final status invalid.
++[eva] constfold_soundness.c:17: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] constfold_soundness.c:18: assertion 'Eva,shift' got final status invalid.
++[eva] constfold_soundness.c:19: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] constfold_soundness.c:20: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] constfold_soundness.c:21: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f_add:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_and:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_div:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_land:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_lor:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_mod:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_mul:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_neg:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_shl:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_shl0:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_shl_neg:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function main:
++  r ∈ {0}
++  q ∈ {1}
++  f ∈ {0x1.0000020000000p54}
++  a ∈ {1}
++  b ∈ {1}
++  c ∈ {1}
++  d ∈ {2}
++[eva:summary] ====== ANALYSIS SUMMARY ======
++  ----------------------------------------------------------------------------
++  12 functions analyzed (out of 12): 100% coverage.
++  In these functions, 44 statements reached (out of 55): 80% coverage.
++  ----------------------------------------------------------------------------
++  No errors or warnings raised during the analysis.
++  ----------------------------------------------------------------------------
++  11 alarms generated by the analysis:
++       5 integer overflows
++       4 divisions by zero
++       2 invalid shifts
++  11 of them are sure alarms (invalid status).
++  ----------------------------------------------------------------------------
++  Evaluation of the logical properties reached by the analysis:
++    Assertions        3 valid     0 unknown     0 invalid      3 total
++    Preconditions     0 valid     0 unknown     0 invalid      0 total
++  100% of the logical properties reached have been proven.
++  ----------------------------------------------------------------------------
+diff --git a/tests/misc/oracle/constfold_soundness.1.res.oracle b/tests/misc/oracle/constfold_soundness.1.res.oracle
+new file mode 100644
+index 0000000000..a93deafe7f
+--- /dev/null
++++ b/tests/misc/oracle/constfold_soundness.1.res.oracle
+@@ -0,0 +1,95 @@
++[kernel] Parsing constfold_soundness.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:initial-state] Values of globals at initialization
++  nd ∈ [--..--]
++  g_f ∈ {0x1.0000020000000p54}
++  g_y ∈ {9}
++[eva:alarm] constfold_soundness.c:10: Warning: 
++  signed overflow. assert 2147483647 + 1 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:11: Warning: 
++  signed overflow.
++  assert (int)((int)(-2147483647) - 1) / (int)(-1) ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:12: Warning: 
++  signed overflow.
++  assert (int)((int)(-2147483647) - 1) / (int)(-1) ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:13: Warning: 
++  signed overflow. assert 1 << 31 ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:14: Warning: 
++  signed overflow. assert -((int)((int)(-2147483647) - 1)) ≤ 2147483647;
++[eva:alarm] constfold_soundness.c:15: Warning: 
++  invalid LHS operand for left shift. assert 0 ≤ (int)(-1);
++[eva:alarm] constfold_soundness.c:17: Warning: division by zero. assert 0 ≢ 0;
++[eva:alarm] constfold_soundness.c:18: Warning: 
++  invalid RHS operand for shift. assert 0 ≤ (int)(y - 1) < 32;
++[eva:alarm] constfold_soundness.c:19: Warning: division by zero. assert 0 ≢ 0;
++[eva:alarm] constfold_soundness.c:20: Warning: division by zero. assert 0 ≢ 0;
++[eva:alarm] constfold_soundness.c:21: Warning: division by zero. assert 0 ≢ 0;
++[eva] constfold_soundness.c:10: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:11: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:12: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:13: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:14: 
++  assertion 'Eva,signed_overflow' got final status invalid.
++[eva] constfold_soundness.c:15: assertion 'Eva,shift' got final status invalid.
++[eva] constfold_soundness.c:17: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] constfold_soundness.c:18: assertion 'Eva,shift' got final status invalid.
++[eva] constfold_soundness.c:19: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] constfold_soundness.c:20: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] constfold_soundness.c:21: 
++  assertion 'Eva,division_by_zero' got final status invalid.
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f_add:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_and:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_div:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_land:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_lor:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_mod:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_mul:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_neg:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_shl:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_shl0:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function f_shl_neg:
++  NON TERMINATING FUNCTION
++[eva:final-states] Values at end of function main:
++  r ∈ {0}
++  q ∈ {1}
++  f ∈ {0x1.0000020000000p54}
++  a ∈ {1}
++  b ∈ {1}
++  c ∈ {1}
++  d ∈ {2}
++[eva:summary] ====== ANALYSIS SUMMARY ======
++  ----------------------------------------------------------------------------
++  12 functions analyzed (out of 12): 100% coverage.
++  In these functions, 56 statements reached (out of 74): 76% coverage.
++  ----------------------------------------------------------------------------
++  No errors or warnings raised during the analysis.
++  ----------------------------------------------------------------------------
++  11 alarms generated by the analysis:
++       5 integer overflows
++       4 divisions by zero
++       2 invalid shifts
++  11 of them are sure alarms (invalid status).
++  ----------------------------------------------------------------------------
++  Evaluation of the logical properties reached by the analysis:
++    Assertions        3 valid     0 unknown     0 invalid      3 total
++    Preconditions     0 valid     0 unknown     0 invalid      0 total
++  100% of the logical properties reached have been proven.
++  ----------------------------------------------------------------------------
+diff --git a/tests/syntax/constfold_enum_divzero.i b/tests/syntax/constfold_enum_divzero.i
+new file mode 100644
+index 0000000000..4aa6211e25
+--- /dev/null
++++ b/tests/syntax/constfold_enum_divzero.i
+@@ -0,0 +1,5 @@
++/* run.config*
++ EXIT: 1
++   STDOPT:
++*/
++enum { E = 0 * (1 / 0) };
+diff --git a/tests/syntax/oracle/constfold_enum_divzero.0.res.oracle b/tests/syntax/oracle/constfold_enum_divzero.0.res.oracle
+new file mode 100644
+index 0000000000..a91555323d
+--- /dev/null
++++ b/tests/syntax/oracle/constfold_enum_divzero.0.res.oracle
+@@ -0,0 +1,8 @@
++[kernel] Parsing constfold_enum_divzero.i (no preprocessing)
++[kernel] constfold_enum_divzero.i:5: User Error: 
++  Constant initializer 0 * (1 / 0) not an integer
++  3        STDOPT:
++  4     */
++  5     enum { E = 0 * (1 / 0) };
++        ^^^^^^^^^^^^^^^^^^^^^^^^^
++[kernel] Frama-C aborted: invalid user input.
+-- 
+2.47.3
+

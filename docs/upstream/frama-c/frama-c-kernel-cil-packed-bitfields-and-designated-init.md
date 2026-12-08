@@ -5,9 +5,9 @@
 - **Severity:** Two default-mode soundness bugs (wrong `sizeof`/`offsetof`/bit-field positions and stale initial values)
 - **Affected versions:** Frama-C `35.0~~dev (Bromine)`, `master` `438c6df4c2`
 - **Affected files:** `src/kernel/services/ast_queries/cil.ml` (`bytesAlignOfField`, lines 3244–3248; `offsetOfFieldAcc_GCC`, lines 3352–3385) and `src/kernel/internals/typing/cabs2cil.ml` (`setOneInit`, lines 2810–2928; `doInit`, lines 8201–8228, 8262–8283)
-- **Filing text:** [`./filing/189-kernel-cil-packed-bitfields-and-designated-init-issue.md`](./filing/189-kernel-cil-packed-bitfields-and-designated-init-issue.md)
+- **Filing text:** [`./filing/189-kernel-cil-packed-bitfields-and-designated-init-issue.md`](./filing/189-kernel-cil-packed-bitfields-and-designated-init-issue.md), [`./filing/189-kernel-cil-packed-bitfields-and-designated-init-mr.md`](./filing/189-kernel-cil-packed-bitfields-and-designated-init-mr.md)
 - **Reproducer:** [`./repro/189-kernel-cil-packed-bitfields-and-designated-init.sh`](./repro/189-kernel-cil-packed-bitfields-and-designated-init.sh) ([`packed`](./repro/189-kernel-cil-packed-bitfields-and-designated-init-packed.c), [`desig`](./repro/189-kernel-cil-packed-bitfields-and-designated-init-desig.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/189-kernel-cil-packed-bitfields-and-designated-init.patch`](./patches/189-kernel-cil-packed-bitfields-and-designated-init.patch)
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#205`, `#209`
 
 ## Diagnosis
@@ -35,4 +35,5 @@ Checked [`./README.md`](./README.md) and live `pub/frama-c` (read-only `glab api
 Verified offline (`--network=none`) in `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2`, Debian 13, glibc 2.41, gcc 14.2.0, clang 19.1.7):
 
 - Both `gcc -std=c99` and `clang -std=c99` compile and run `packed.c` and `desig.c` with exit code `0`.
-- [`./repro/189-kernel-cil-packed-bitfields-and-designated-init.sh`](./repro/189-kernel-cil-packed-bitfields-and-designated-init.sh) exits `1` (`RESULT: bug present (packed=0, desig=0)`).
+- [`./repro/189-kernel-cil-packed-bitfields-and-designated-init.sh`](./repro/189-kernel-cil-packed-bitfields-and-designated-init.sh) exits `1` before the patch (`RESULT: bug present (packed=0, desig=0)`) and `0` after installing [`./patches/189-kernel-cil-packed-bitfields-and-designated-init.patch`](./patches/189-kernel-cil-packed-bitfields-and-designated-init.patch) (`RESULT: fixed`).
+- New regression test `tests/misc/packed_bitfields_and_desig_init.c` fails on unpatched `master` and passes with the patch; `./dev/test.sh -p tests/syntax tests/misc tests/cil` and `./dev/check-files.sh -p HEAD~1` pass with zero diffs on existing oracles, both standalone and stacked with patches `187`, `188`, and `190`.

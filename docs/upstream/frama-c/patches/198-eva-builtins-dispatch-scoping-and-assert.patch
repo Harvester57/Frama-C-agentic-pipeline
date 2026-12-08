@@ -1,0 +1,388 @@
+From 20812891c8aa6a08c3780dc70e215bff03d7cb15 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:49:24 +0000
+Subject: [PATCH] [eva] Fix builtin clobbered_set, typedef dispatch, extra
+ args, and Frama_C_assert
+
+---
+ plugins/eva/src/domains/cvalue/builtins.ml    | 24 +++++--
+ plugins/eva/src/domains/cvalue/builtins.mli   |  2 +-
+ .../eva/src/domains/cvalue/builtins_misc.ml   |  8 ++-
+ plugins/eva/src/engine/compute_functions.ml   |  6 +-
+ .../builtins/dispatch_scoping_and_assert.c    | 67 +++++++++++++++++++
+ .../dispatch_scoping_and_assert.0.res.oracle  | 39 +++++++++++
+ .../dispatch_scoping_and_assert.1.res.oracle  | 25 +++++++
+ .../dispatch_scoping_and_assert.2.res.oracle  | 35 ++++++++++
+ .../dispatch_scoping_and_assert.3.res.oracle  | 22 ++++++
+ .../dispatch_scoping_and_assert.4.res.oracle  | 24 +++++++
+ 10 files changed, 242 insertions(+), 10 deletions(-)
+ create mode 100644 plugins/eva/tests/builtins/dispatch_scoping_and_assert.c
+ create mode 100644 plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.0.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.1.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.2.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.3.res.oracle
+ create mode 100644 plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.4.res.oracle
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins.ml b/plugins/eva/src/domains/cvalue/builtins.ml
+index 8e63948b87..2b720a0099 100644
+--- a/plugins/eva/src/domains/cvalue/builtins.ml
++++ b/plugins/eva/src/domains/cvalue/builtins.ml
+@@ -150,7 +150,7 @@ let inconsistent_builtin_typ kf = function
+   | None -> false (* No expected type provided with the builtin, no check. *)
+   | Some typ ->
+     let expected_result, expected_args = typ () in
+-    match (Kernel_function.get_type kf).tnode with
++    match Ast_types.C.unroll_node (Kernel_function.get_type kf) with
+     | TFun (result, args, _) ->
+       (* If a builtin expects a void pointer, then accept all pointer types. *)
+       let need_cast typ expected =
+@@ -245,17 +245,25 @@ type result = Cvalue.Model.t * Locals_scoping.clobbered_set
+ 
+ open Eval
+ 
+-let compute_arguments arguments rest =
++let compute_arguments kf arguments rest =
+   let compute assigned =
+     match Eval.value_assigned assigned with
+     | `Bottom -> Cvalue.V.bottom
+     | `Value v -> v
+   in
+   let list = List.map (fun arg -> arg.concrete, compute arg.avalue) arguments in
+-  let rest = List.map (fun (exp, v) -> exp, compute v) rest in
+-  list @ rest
++  let include_rest =
++    match Ast_types.C.unroll_node (Kernel_function.get_type kf) with
++    | TFun (_, Some _, false) -> false
++    | _ -> true
++  in
++  if include_rest then
++    let rest = List.map (fun (exp, v) -> exp, compute v) rest in
++    list @ rest
++  else
++    list
+ 
+-let process_result call state call_result =
++let process_result call (state, post_clob) call_result =
+   let clob = Locals_scoping.bottom () in
+   let bind_result state return =
+     match return, call.return with
+@@ -270,7 +278,9 @@ let process_result call state call_result =
+   in
+   match call_result with
+   | States states -> List.rev_map (fun s -> s, clob) states
+-  | Result values -> List.rev_map (fun v -> bind_result state (Some v)) values
++  | Result values ->
++    Locals_scoping.remember_bases_with_locals clob post_clob.Locals_scoping.clob;
++    List.rev_map (fun v -> bind_result state (Some v)) values
+   | Full result ->
+     Locals_scoping.remember_bases_with_locals clob result.c_clobbered;
+     let process_one_return acc (return, state) =
+@@ -281,7 +291,7 @@ let process_result call state call_result =
+     List.fold_left process_one_return [] result.c_values
+ 
+ let apply_builtin (builtin:builtin) call ~pre ~post =
+-  let arguments = compute_arguments call.arguments call.rest in
++  let arguments = compute_arguments call.kf call.arguments call.rest in
+   try
+     let call_result = builtin pre arguments in
+     let states = process_result call post call_result in
+diff --git a/plugins/eva/src/domains/cvalue/builtins.mli b/plugins/eva/src/domains/cvalue/builtins.mli
+index 336e06c6d3..631ae64ce6 100644
+--- a/plugins/eva/src/domains/cvalue/builtins.mli
++++ b/plugins/eva/src/domains/cvalue/builtins.mli
+@@ -38,7 +38,7 @@ val find_builtin_override:
+ 
+ (* Applies a cvalue builtin for the given call, in the given cvalue state. *)
+ val apply_builtin:
+-  builtin -> call -> pre:Cvalue.Model.t -> post:Cvalue.Model.t ->
++  builtin -> call -> pre:Cvalue.Model.t -> post:result ->
+   result list * cacheable
+ 
+ (** Print help message about builtins. *)
+diff --git a/plugins/eva/src/domains/cvalue/builtins_misc.ml b/plugins/eva/src/domains/cvalue/builtins_misc.ml
+index 01d6c31a05..100a6ee5fd 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_misc.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_misc.ml
+@@ -16,7 +16,13 @@ let frama_C_assert state actuals =
+   match actuals with
+   | [arg_exp, arg] ->
+     let state =
+-      if Cvalue.V.is_zero arg
++      if not (Ast_types.C.is_scalar arg_exp.Eva_ast.typ) then begin
++        Self.warning ~current:true ~once:true
++          "Frama_C_assert: non-scalar argument of type %a ignored"
++          Printer.pp_typ arg_exp.Eva_ast.typ;
++        state
++      end
++      else if Cvalue.V.is_bottom arg || Cvalue.V.is_zero arg
+       then do_bottom ()
+       else if Cvalue.V.contains_zero arg
+       then begin
+diff --git a/plugins/eva/src/engine/compute_functions.ml b/plugins/eva/src/engine/compute_functions.ml
+index 6c8247be74..a5163ebed5 100644
+--- a/plugins/eva/src/engine/compute_functions.ml
++++ b/plugins/eva/src/engine/compute_functions.ml
+@@ -153,7 +153,11 @@ module Make (Engine: Engine_sig.S) = struct
+       Engine_sig.{ states; cacheable = Cacheable; kind = `Builtin }
+     | `Value final_state ->
+       let cvalue_call = get_cvalue_call call in
+-      let post = Engine.Dom.get_cvalue_or_top final_state in
++      let post =
++        match Engine.Dom.get Cvalue_domain.State.key with
++        | Some get -> get final_state
++        | None -> assert false
++      in
+       let pre = Engine.Dom.get_cvalue_or_top state in
+       let cvalue_states, cacheable =
+         Builtins.apply_builtin builtin cvalue_call ~pre ~post
+diff --git a/plugins/eva/tests/builtins/dispatch_scoping_and_assert.c b/plugins/eva/tests/builtins/dispatch_scoping_and_assert.c
+new file mode 100644
+index 0000000000..141fb21f5c
+--- /dev/null
++++ b/plugins/eva/tests/builtins/dispatch_scoping_and_assert.c
+@@ -0,0 +1,67 @@
++/* run.config*
++   OPT: -eva @EVA_OPTIONS@ -eva-builtin my_offset:Frama_C_offset -main test_clobbered
++   OPT: -eva @EVA_OPTIONS@ -eva-builtin my_free:Frama_C_free -main test_typedef
++   OPT: -eva @EVA_OPTIONS@ -main test_extra_args
++   OPT: -eva @EVA_OPTIONS@ -main test_assert_uninit
++   OPT: -eva @EVA_OPTIONS@ -main test_assert_struct
++*/
++
++#include <stdlib.h>
++
++/* 1. Result builtin preserving clobbered_set from specification. */
++void *g;
++
++/*@ assigns g \from p;
++    assigns \result \from p; */
++unsigned long my_offset(void *p);
++
++void helper(void) {
++  int local = 42;
++  (void)my_offset(&local);
++}
++
++int test_clobbered(void) {
++  helper();
++  void *q = g;
++  return q != 0;
++}
++
++/* 2. Builtin bound to a function declared via a function-type typedef. */
++typedef void free_fn(void *);
++
++/*@ assigns \nothing; */
++free_fn my_free;
++
++int test_typedef(void) {
++  my_free(0);
++  return 0;
++}
++
++/* 3. Non-variadic builtin called with extra args via function pointer. */
++void *two_arg(size_t n, int tag) {
++  (void)n;
++  (void)tag;
++  return 0;
++}
++
++int test_extra_args(int c) {
++  void *(*fp)(size_t, int) = c ? &two_arg : (void *(*)(size_t, int))&malloc;
++  void *p = fp(16, 42);
++  return p != 0;
++}
++
++/* 4. Frama_C_assert on uninitialized and zero-containing structs. */
++struct S { int a; int b; };
++void Frama_C_assert(struct S);
++
++int test_assert_uninit(void) {
++  struct S s1;
++  Frama_C_assert(s1);
++  return 0;
++}
++
++int test_assert_struct(void) {
++  struct S s2 = { 0, 1 };
++  Frama_C_assert(s2);
++  return 0;
++}
+diff --git a/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.0.res.oracle b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.0.res.oracle
+new file mode 100644
+index 0000000000..ca4759bbc7
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.0.res.oracle
+@@ -0,0 +1,39 @@
++[kernel] Parsing dispatch_scoping_and_assert.c (with preprocessing)
++[kernel:typing:incompatible-types-call] dispatch_scoping_and_assert.c:48: Warning: 
++  implicit conversion between incompatible function types:
++  void *(*)(size_t size)
++  and
++  void *(*)(size_t , int )
++[kernel:annot:missing-spec] dispatch_scoping_and_assert.c:55: Warning: 
++  Neither code nor specification for function Frama_C_assert, generating
++  default assigns. See -generated-spec-* options for more info.
++[eva] Analyzing a complete application starting at test_clobbered
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  g ∈ {0}
++[eva:progress] 
++  computing for function helper <- test_clobbered.
++  Called from dispatch_scoping_and_assert.c:24.
++[eva:builtins:missing-spec] dispatch_scoping_and_assert.c:16: Warning: 
++  No Frama-C libc specification found for function my_offset, for which a builtin is used; its soundness relies on the specification provided by the user.
++[eva:progress] dispatch_scoping_and_assert.c:20: 
++  Call to builtin Frama_C_offset for function my_offset
++[eva:progress] Recording results for helper
++[eva:progress] Done for function helper
++[eva:locals-escaping] dispatch_scoping_and_assert.c:24: Warning: 
++  locals {local} escaping the scope of helper through g
++[eva:alarm] dispatch_scoping_and_assert.c:25: Warning: 
++  accessing left-value that contains escaping addresses. assert ¬\dangling(&g);
++[eva:progress] Recording results for test_clobbered
++[eva:progress] Done for function test_clobbered
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function helper:
++  g ∈
++   {{ garbled mix of &{local}
++    (origin: Library function {dispatch_scoping_and_assert.c:20}) }}
++  local ∈ {42}
++[eva:final-states] Values at end of function test_clobbered:
++  g ∈ [--..--]
++  q ∈ [--..--]
++  __retres ∈ {0; 1}
+diff --git a/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.1.res.oracle b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.1.res.oracle
+new file mode 100644
+index 0000000000..fbcbeb2ee2
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.1.res.oracle
+@@ -0,0 +1,25 @@
++[kernel] Parsing dispatch_scoping_and_assert.c (with preprocessing)
++[kernel:typing:incompatible-types-call] dispatch_scoping_and_assert.c:48: Warning: 
++  implicit conversion between incompatible function types:
++  void *(*)(size_t size)
++  and
++  void *(*)(size_t , int )
++[kernel:annot:missing-spec] dispatch_scoping_and_assert.c:55: Warning: 
++  Neither code nor specification for function Frama_C_assert, generating
++  default assigns. See -generated-spec-* options for more info.
++[eva] Analyzing a complete application starting at test_typedef
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  g ∈ {0}
++[eva:builtins:missing-spec] dispatch_scoping_and_assert.c:33: Warning: 
++  No Frama-C libc specification found for function my_free, for which a builtin is used; its soundness relies on the specification provided by the user.
++[eva:progress] dispatch_scoping_and_assert.c:36: 
++  Call to builtin Frama_C_free for function my_free
++[eva:debug:malloc] dispatch_scoping_and_assert.c:36: Debug: 
++  strong free on bases: {}
++[eva:progress] Recording results for test_typedef
++[eva:progress] Done for function test_typedef
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_typedef:
++  __retres ∈ {0}
+diff --git a/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.2.res.oracle b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.2.res.oracle
+new file mode 100644
+index 0000000000..3fa88564c8
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.2.res.oracle
+@@ -0,0 +1,35 @@
++[kernel] Parsing dispatch_scoping_and_assert.c (with preprocessing)
++[kernel:typing:incompatible-types-call] dispatch_scoping_and_assert.c:48: Warning: 
++  implicit conversion between incompatible function types:
++  void *(*)(size_t size)
++  and
++  void *(*)(size_t , int )
++[kernel:annot:missing-spec] dispatch_scoping_and_assert.c:55: Warning: 
++  Neither code nor specification for function Frama_C_assert, generating
++  default assigns. See -generated-spec-* options for more info.
++[eva] Analyzing a complete application starting at test_extra_args
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  g ∈ {0}
++[eva:alarm] dispatch_scoping_and_assert.c:49: Warning: 
++  pointer to function with incompatible type. assert \valid_function(fp);
++[eva:progress] dispatch_scoping_and_assert.c:49: Call to builtin malloc
++[eva:malloc:new] dispatch_scoping_and_assert.c:49: 
++  allocating variable __malloc_test_extra_args_l49
++[eva:progress] 
++  computing for function two_arg <- test_extra_args.
++  Called from dispatch_scoping_and_assert.c:49.
++[eva:progress] Recording results for two_arg
++[eva:progress] Done for function two_arg
++[eva:progress] Recording results for test_extra_args
++[eva:progress] Done for function test_extra_args
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function two_arg:
++  __retres ∈ {0}
++[eva:final-states] Values at end of function test_extra_args:
++  __fc_heap_status ∈ [--..--]
++  errno ∈ [--..--]
++  fp ∈ {{ (void *(*)(size_t , int ))&malloc ; &two_arg }}
++  p ∈ {{ NULL ; (void *)&__malloc_test_extra_args_l49 }}
++  __retres ∈ {0; 1}
+diff --git a/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.3.res.oracle b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.3.res.oracle
+new file mode 100644
+index 0000000000..f68483b5a9
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.3.res.oracle
+@@ -0,0 +1,22 @@
++[kernel] Parsing dispatch_scoping_and_assert.c (with preprocessing)
++[kernel:typing:incompatible-types-call] dispatch_scoping_and_assert.c:48: Warning: 
++  implicit conversion between incompatible function types:
++  void *(*)(size_t size)
++  and
++  void *(*)(size_t , int )
++[kernel:annot:missing-spec] dispatch_scoping_and_assert.c:55: Warning: 
++  Neither code nor specification for function Frama_C_assert, generating
++  default assigns. See -generated-spec-* options for more info.
++[eva] Analyzing a complete application starting at test_assert_uninit
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  g ∈ {0}
++[eva:progress] dispatch_scoping_and_assert.c:59: Call to builtin Frama_C_assert
++[eva] dispatch_scoping_and_assert.c:59: Warning: 
++  Frama_C_assert: non-scalar argument of type struct S ignored
++[eva:progress] Recording results for test_assert_uninit
++[eva:progress] Done for function test_assert_uninit
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_assert_uninit:
++  __retres ∈ {0}
+diff --git a/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.4.res.oracle b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.4.res.oracle
+new file mode 100644
+index 0000000000..60cac15637
+--- /dev/null
++++ b/plugins/eva/tests/builtins/oracle/dispatch_scoping_and_assert.4.res.oracle
+@@ -0,0 +1,24 @@
++[kernel] Parsing dispatch_scoping_and_assert.c (with preprocessing)
++[kernel:typing:incompatible-types-call] dispatch_scoping_and_assert.c:48: Warning: 
++  implicit conversion between incompatible function types:
++  void *(*)(size_t size)
++  and
++  void *(*)(size_t , int )
++[kernel:annot:missing-spec] dispatch_scoping_and_assert.c:55: Warning: 
++  Neither code nor specification for function Frama_C_assert, generating
++  default assigns. See -generated-spec-* options for more info.
++[eva] Analyzing a complete application starting at test_assert_struct
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  g ∈ {0}
++[eva:progress] dispatch_scoping_and_assert.c:65: Call to builtin Frama_C_assert
++[eva] dispatch_scoping_and_assert.c:65: Warning: 
++  Frama_C_assert: non-scalar argument of type struct S ignored
++[eva:progress] Recording results for test_assert_struct
++[eva:progress] Done for function test_assert_struct
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_assert_struct:
++  s2.a ∈ {0}
++    .b ∈ {1}
++  __retres ∈ {0}
+-- 
+2.47.3
+

@@ -1,0 +1,566 @@
+From 6a89b2414feeb8005457fbaf113db1715700e6b4 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:31:49 +0000
+Subject: [PATCH] [wp] MemVar: fix 2D range_check, loc_compare ordering, CREF
+ init, and local const valid_base
+
+Fix four soundness defects in plugins/wp/src/MemVar.ml:
+
+- In range_check, recurse with inner block size 1 instead of the outer
+  array dimension n after checking the outer Shift index, preventing
+  out-of-bounds multi-dimensional array ranges from being proved valid.
+- In loc_compare, separate equality/disequality from ordering on
+  distinct variables so loc_lt and loc_leq delegate to M.loc_lt and
+  M.loc_leq instead of returning p_not same (which evaluated to true
+  in both directions for loc_lt).
+- Gate Cvalues.always_initialized on m <> CREF across load_init,
+  initialized, monotonic_initialized, and domain so Typed+ref tracks
+  pointee initialization via SINIT instead of assuming *p is always
+  initialized, and use vtype m x in assigned_loc and assigned_array.
+- In valid_base, check the const qualifier for non-global CVAL and
+  HEAP variables under RW access, matching MemTyped.Base.generate.
+
+Add regression test plugins/wp/tests/wp_typed/memvar_soundness.i and
+its default and +ref oracles.
+---
+ plugins/wp/src/MemVar.ml                      |  63 ++++---
+ plugins/wp/tests/wp_typed/memvar_soundness.i  |  43 +++++
+ .../oracle/memvar_soundness.0.res.oracle      | 154 ++++++++++++++++++
+ .../oracle/memvar_soundness.1.res.oracle      | 152 +++++++++++++++++
+ 4 files changed, 386 insertions(+), 26 deletions(-)
+ create mode 100644 plugins/wp/tests/wp_typed/memvar_soundness.i
+ create mode 100644 plugins/wp/tests/wp_typed/oracle/memvar_soundness.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_typed/oracle/memvar_soundness.1.res.oracle
+
+diff --git a/plugins/wp/src/MemVar.ml b/plugins/wp/src/MemVar.ml
+index 8b2f341668..36ade5cf27 100644
+--- a/plugins/wp/src/MemVar.ml
++++ b/plugins/wp/src/MemVar.ml
+@@ -273,6 +273,9 @@ struct
+   let is_heap_allocated = function
+     | CREF | CVAL -> false | HEAP | CTXT _ | CARR _ -> true
+ 
++  let always_initialized m x =
++    m <> CREF && Cvalues.always_initialized x
++
+   type loc =
+     | Ref of varinfo
+     | Val of mem * varinfo * ofs list (* The varinfo has {i not} been contextualized yet *)
+@@ -538,7 +541,7 @@ struct
+   let load_init sigma obj = function
+     | Ref _ ->
+       e_true
+-    | Val((CREF|CVAL),x,_) when Cvalues.always_initialized x ->
++    | Val((CREF|CVAL) as m,x,_) when always_initialized m x ->
+       Cvalues.initialized_obj obj
+     | Val((CREF|CVAL),x,ofs) ->
+       access_init (SINIT.value sigma x) ofs
+@@ -623,20 +626,24 @@ struct
+       Warning.error ~source:"Reference Variable Model"
+         "Uncomparable locations %a and %a" pretty a pretty b
+ 
+-  let loc_compare lcmp icmp same a b =
++  let loc_compare lcmp icmp same diff a b =
+     match a , b with
+     | Loc l1 , Loc l2 -> lcmp l1 l2
+     | Ref x , Ref y ->
+-      if Varinfo.equal x y then same else p_not same
++      if Varinfo.equal x y then same else diff a b
+     | Val(_,x,p) , Val(_,y,q) ->
+-      if Varinfo.equal x y then icmp (offset p) (offset q) else p_not same
++      if Varinfo.equal x y then icmp (offset p) (offset q) else diff a b
+     | (Val _ | Loc _) , (Val _ | Loc _) -> lcmp (mloc_of_loc a) (mloc_of_loc b)
+-    | Ref _ , (Val _ | Loc _) | (Val _ | Loc _) , Ref _ -> p_not same
++    | Ref _ , (Val _ | Loc _) | (Val _ | Loc _) , Ref _ -> diff a b
+ 
+-  let loc_eq = loc_compare M.loc_eq F.p_equal F.p_true
+-  let loc_lt = loc_compare M.loc_lt F.p_lt F.p_false
+-  let loc_leq = loc_compare M.loc_leq F.p_leq F.p_true
+-  let loc_neq = loc_compare M.loc_neq F.p_neq F.p_false
++  let loc_eq = loc_compare M.loc_eq F.p_equal F.p_true (fun _ _ -> F.p_false)
++  let loc_neq = loc_compare M.loc_neq F.p_neq F.p_false (fun _ _ -> F.p_true)
++  let loc_lt =
++    loc_compare M.loc_lt F.p_lt F.p_false
++      (fun a b -> M.loc_lt (mloc_of_loc a) (mloc_of_loc b))
++  let loc_leq =
++    loc_compare M.loc_leq F.p_leq F.p_true
++      (fun a b -> M.loc_leq (mloc_of_loc a) (mloc_of_loc b))
+ 
+   (* -------------------------------------------------------------------------- *)
+   (* ---  Range & Offset Fits                                               --- *)
+@@ -703,7 +710,7 @@ struct
+         match Ctypes.get_array (fst alloc) with
+         | Some( e , Some n ) when Ctypes.equal e te ->
+           let cond = fitting cond k k n in
+-          range_check fitting cond (e,n) ofs range
++          range_check fitting cond (e,1) ofs range
+         | Some( _ , None ) ->
+           unsized_array ()
+         | _ ->
+@@ -749,7 +756,9 @@ struct
+       | RD | OBJ -> p_true
+     else
+       match mem with
+-      | CVAL | HEAP -> p_bool (SALLOC.value sigma x)
++      | CVAL | HEAP ->
++        if acs = RW && Ast_types.C.has_qualifier "const" x.vtype then p_false
++        else p_bool (SALLOC.value sigma x)
+       | CREF | CTXT Valid | CARR Valid -> p_true
+       | CTXT Nullable | CARR Nullable ->
+         p_not @@ M.is_null (mloc_of_path mem x [])
+@@ -916,7 +925,7 @@ struct
+         | Val(m,x,p) ->
+           if is_heap_allocated m then
+             M.initialized sigma (Rloc(obj,mloc_of_loc l))
+-          else if Cvalues.always_initialized x then
++          else if always_initialized m x then
+             try valid_offset RD (vobject m x) p
+             with ShiftMismatch -> shift_mismatch l
+           else
+@@ -942,7 +951,7 @@ struct
+               let p, a, b = normalize elt p in
+               let in_array = valid_range RD (vobject m x) p (elt, a, b) in
+               let initialized =
+-                if Cvalues.always_initialized x then p_true
++                if always_initialized m x then p_true
+                 else initialized_range sigma elt x p a b
+               in
+               F.p_imply (F.p_leq a b) (p_and in_array initialized)
+@@ -1146,8 +1155,8 @@ struct
+   (* ---  Assigned                                                          --- *)
+   (* -------------------------------------------------------------------------- *)
+ 
+-  let rec monotonic_initialized seq obj x ofs =
+-    if Cvalues.always_initialized x then p_true
++  let rec monotonic_initialized seq m obj x ofs =
++    if always_initialized m x then p_true
+     else
+       match obj with
+       (* Structure initialization is not monotonic *)
+@@ -1172,20 +1181,20 @@ struct
+         let low = Some (e_int 0) in
+         let up = Some (e_int (size-1)) in
+         let hyp = Vset.in_range (e_var v) low up in
+-        let in_range = monotonic_initialized seq obj x ofs in
++        let in_range = monotonic_initialized seq m obj x ofs in
+         Lang.F.p_forall [v] (p_imply hyp in_range)
+ 
+   let assigned_loc seq obj = function
+     | Ref x -> noref ~op:"assigns to" x
+-    | Val((CVAL|CREF),x,[]) ->
+-      [ Assert (monotonic_initialized seq obj x []) ]
+-    | Val((CVAL|CREF),x,ofs) ->
++    | Val((CVAL|CREF) as m,x,[]) ->
++      [ Assert (monotonic_initialized seq m obj x []) ]
++    | Val((CVAL|CREF) as m,x,ofs) ->
+       let value = Lang.freshvar ~basename:"v" (tau_of_object obj) in
+       memvar_stored KValue seq x ofs (e_var value) ::
+-      if Ast_types.C.is_struct_or_union x.vtype then []
++      if Ast_types.C.is_struct_or_union (vtype m x) then []
+       else begin
+         let init = Lang.freshvar ~basename:"v" (init_of_object obj) in
+-        Assert(monotonic_initialized seq obj x ofs) ::
++        Assert(monotonic_initialized seq m obj x ofs) ::
+         [ memvar_stored KInit seq x ofs (e_var init) ]
+       end
+     | Val((HEAP|CTXT _|CARR _) as m,x,ofs) ->
+@@ -1196,12 +1205,12 @@ struct
+   let assigned_array seq obj l elt n =
+     match l with
+     | Ref x -> noref ~op:"assigns to" x
+-    | Val((CVAL|CREF),x,[]) ->
++    | Val((CVAL|CREF) as m,x,[]) ->
+       if Ctypes.is_compound elt then []
+       else
+         (* Note that 'obj' above corresponds to the elements *)
+-        let obj = Ctypes.object_of x.vtype in
+-        [ Assert (monotonic_initialized seq obj x []) ]
++        let obj = Ctypes.object_of (vtype m x) in
++        [ Assert (monotonic_initialized seq m obj x []) ]
+ 
+     | Val((CVAL|CREF),x,ofs) ->
+       let f_array t =
+@@ -1381,9 +1390,11 @@ struct
+ 
+   let domain obj l =
+     match l with
+-    | Ref x | Val((CVAL|CREF),x,_) ->
++    | Ref x ->
++      Sigma.Domain.singleton (SVAR.chunk x)
++    | Val((CVAL|CREF) as m,x,_) ->
+       let init =
+-        if not @@ Cvalues.always_initialized x then [ SINIT.chunk x ] else []
++        if not @@ always_initialized m x then [ SINIT.chunk x ] else []
+       in
+       Sigma.Domain.of_list (SVAR.chunk x :: init)
+     | Loc _ | Val((CTXT _|CARR _|HEAP),_,_) ->
+diff --git a/plugins/wp/tests/wp_typed/memvar_soundness.i b/plugins/wp/tests/wp_typed/memvar_soundness.i
+new file mode 100644
+index 0000000000..95f0e7542b
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/memvar_soundness.i
+@@ -0,0 +1,43 @@
++/* run.config_qualif
++   DONTRUN:
++*/
++
++int a[3][4];
++
++/*@ assigns a[0][0];
++    ensures valid_row_ok: \valid(a[2] + (0..3));
++    ensures valid_oob_ko: \valid(a[2] + (0..11));
++*/
++void range_2d(void) {
++  a[0][0] = 0;
++}
++
++int gx, gy;
++
++/*@ assigns gx, gy;
++    ensures lt_same_ok: !(&gx < &gx) && (&gx <= &gx);
++    ensures lt_distinct_ko: &gx < &gy && &gy < &gx;
++    ensures leq_distinct_ko: !(&gx <= &gy) && !(&gy <= &gx);
++*/
++void compare_globals(void) {
++  gx = 1;
++  gy = 2;
++}
++
++/*@ requires \valid(p) && !\initialized(p);
++    assigns *p;
++    ensures init_ok: \initialized(p);
++    ensures false_ko: \false;
++*/
++void ref_uninit(int *p) {
++  *p = 1;
++}
++
++/*@ assigns \nothing; */
++void const_local(void) {
++  const int x = 1;
++  const int *p = &x;
++  /*@ check readable_x_ok: \valid_read(&x); */
++  /*@ check writable_x_ko: \valid(&x); */
++  /*@ check readonly_p_ok: !\valid(p); */
++}
+diff --git a/plugins/wp/tests/wp_typed/oracle/memvar_soundness.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/memvar_soundness.0.res.oracle
+new file mode 100644
+index 0000000000..e855251c7f
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/oracle/memvar_soundness.0.res.oracle
+@@ -0,0 +1,154 @@
++# frama-c -wp [...]
++[kernel] Parsing memvar_soundness.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal compare_globals_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal compare_globals_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal const_local_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal const_local_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal range_2d_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal range_2d_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal ref_uninit_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal ref_uninit_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function compare_globals
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 22-25) in 'compare_globals':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'lt_same_ok' in 'compare_globals':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'lt_distinct_ko' in 'compare_globals':
++Let a = global(G_gx_27).
++Let a_1 = global(G_gy_28).
++Prove: addr_lt(a, a_1) /\ addr_lt(a_1, a).
++
++------------------------------------------------------------
++
++Goal Post-condition 'leq_distinct_ko' in 'compare_globals':
++Let a = global(G_gx_27).
++Let a_1 = global(G_gy_28).
++Prove: (!addr_le(a, a_1)) /\ (!addr_le(a_1, a)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 22-25) in 'compare_globals':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memvar_soundness.i", line 17, characters 13-15) in 'compare_globals':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function const_local
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 37-43) in 'const_local':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 37-43) in 'const_local':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check 'readable_x_ok' ("memvar_soundness.i", line 40, characters 28-43):
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'writable_x_ko' ("memvar_soundness.i", line 41, characters 28-38):
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Check 'readonly_p_ok' ("memvar_soundness.i", line 42, characters 28-38):
++Assume { (* Heap *) Type: linked(Malloc_0). }
++Prove: !valid_rw(Malloc_0[L_x_39 <- 1], global(L_x_39), 1).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'const_local':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function range_2d
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 11-13) in 'range_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'valid_row_ok' in 'range_2d':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'valid_oob_ko' in 'range_2d':
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 11-13) in 'range_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memvar_soundness.i", line 7, characters 13-20) in 'range_2d':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function ref_uninit
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 32-34) in 'ref_uninit':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'init_ok' in 'ref_uninit':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'false_ko' in 'ref_uninit':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 1).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 32-34) in 'ref_uninit':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memvar_soundness.i", line 28, characters 13-15) in 'ref_uninit':
++Effect at line 33
++Prove: true.
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/oracle/memvar_soundness.1.res.oracle b/plugins/wp/tests/wp_typed/oracle/memvar_soundness.1.res.oracle
+new file mode 100644
+index 0000000000..51bb6fd4aa
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/oracle/memvar_soundness.1.res.oracle
+@@ -0,0 +1,152 @@
++# frama-c -wp -wp-model 'Typed (Ref)' [...]
++[kernel] Parsing memvar_soundness.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal compare_globals_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal compare_globals_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal const_local_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal const_local_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal range_2d_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal range_2d_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal ref_uninit_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal ref_uninit_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function compare_globals
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 22-25) in 'compare_globals':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'lt_same_ok' in 'compare_globals':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'lt_distinct_ko' in 'compare_globals':
++Let a = global(G_gx_27).
++Let a_1 = global(G_gy_28).
++Prove: addr_lt(a, a_1) /\ addr_lt(a_1, a).
++
++------------------------------------------------------------
++
++Goal Post-condition 'leq_distinct_ko' in 'compare_globals':
++Let a = global(G_gx_27).
++Let a_1 = global(G_gy_28).
++Prove: (!addr_le(a, a_1)) /\ (!addr_le(a_1, a)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 22-25) in 'compare_globals':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memvar_soundness.i", line 17, characters 13-15) in 'compare_globals':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function const_local
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 37-43) in 'const_local':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 37-43) in 'const_local':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check 'readable_x_ok' ("memvar_soundness.i", line 40, characters 28-43):
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Check 'writable_x_ko' ("memvar_soundness.i", line 41, characters 28-38):
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Check 'readonly_p_ok' ("memvar_soundness.i", line 42, characters 28-38):
++Assume { (* Heap *) Type: linked(Malloc_0). }
++Prove: !valid_rw(Malloc_0[L_x_39 <- 1], global(L_x_39), 1).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'const_local':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function range_2d
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 11-13) in 'range_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'valid_row_ok' in 'range_2d':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'valid_oob_ko' in 'range_2d':
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 11-13) in 'range_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memvar_soundness.i", line 7, characters 13-20) in 'range_2d':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function ref_uninit
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 32-34) in 'ref_uninit':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'init_ok' in 'ref_uninit':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'false_ko' in 'ref_uninit':
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memvar_soundness.i", lines 32-34) in 'ref_uninit':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memvar_soundness.i", line 28, characters 13-15) in 'ref_uninit':
++Prove: true.
++
++------------------------------------------------------------
++[wp] memvar_soundness.i:32: Warning: 
++  Memory model hypotheses for function 'ref_uninit':
++  /*@ behavior wp_typed_ref:
++        requires \valid(p); */
++  void ref_uninit(int *p);
+-- 
+2.47.3
+

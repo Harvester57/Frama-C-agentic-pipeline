@@ -32,7 +32,7 @@ tmp=$(mktemp -d)
 frama-c -version
 
 all_proved() {
-  awk '/Proved goals:/ { if ($3 == $5 && $5 + 0 > 0) ok=1 } END { exit (ok ? 0 : 1) }' "$1"
+  awk '/Proved goals:/ { if ($4 == $6 && $6 + 0 > 0) ok=1 } END { exit (ok ? 0 : 1) }' "$1"
 }
 
 echo "== 1. Qed getmatrix 2D index reversal ($n-2drev.c) =="

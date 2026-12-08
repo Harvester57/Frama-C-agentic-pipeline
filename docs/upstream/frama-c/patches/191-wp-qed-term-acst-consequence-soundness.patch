@@ -1,0 +1,228 @@
+From d83e517165a4fdc9e8e9bc0176b7229b7dba32db Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:03:23 +0000
+Subject: [PATCH] [qed] fix Acst equality, substitution/binding, and
+ consequence on Or/Imply
+
+Fix three soundness defects in Qed.Term (src/lib/qed/term.ml):
+
+- In eq_symb and neq_symb, stop rewriting Aset(m, k, v) = Acst(_, v0)
+  into v = v0 /\ m = Acst(_, v0) (and the dual disjunction for
+  disequality), since m may differ from v0 at the overwritten index k.
+  Only discharge the comparison directly when v != v0 is already known.
+- In consequence_aux, call consequence_or instead of consequence_and
+  in the Or branch, and return e_true when Absorbent is raised on an
+  Imply premise.
+- In lc_alpha and rebuild, recurse into the value argument of Acst(t, v).
+
+Add regression test plugins/wp/tests/wp/qed_term_acst_consequence.{i,ml}
+and its oracle.
+---
+ .../qed_term_acst_consequence.0.res.oracle    | 18 ++++
+ .../wp/tests/wp/qed_term_acst_consequence.i   |  7 ++
+ .../wp/tests/wp/qed_term_acst_consequence.ml  | 91 +++++++++++++++++++
+ src/lib/qed/term.ml                           | 16 ++--
+ 4 files changed, 124 insertions(+), 8 deletions(-)
+ create mode 100644 plugins/wp/tests/wp/oracle/qed_term_acst_consequence.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp/qed_term_acst_consequence.i
+ create mode 100644 plugins/wp/tests/wp/qed_term_acst_consequence.ml
+
+diff --git a/plugins/wp/tests/wp/oracle/qed_term_acst_consequence.0.res.oracle b/plugins/wp/tests/wp/oracle/qed_term_acst_consequence.0.res.oracle
+new file mode 100644
+index 0000000000..228273ceea
+--- /dev/null
++++ b/plugins/wp/tests/wp/oracle/qed_term_acst_consequence.0.res.oracle
+@@ -0,0 +1,18 @@
++# frama-c -wp [...]
++[kernel] Parsing qed_term_acst_consequence.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] No proof obligations
++acst_aset_eq_lr: direct=true subst=true
++acst_aset_eq_rl: direct=true subst=true
++acst_aset_neq_lr: direct=false subst=false
++acst_aset_neq_rl: direct=false subst=false
++acst_aset_diff_eq: false
++acst_aset_diff_neq: true
++consequence_or_true: true
++consequence_or_filter: b_0
++consequence_or_false: false
++consequence_imply_absurd: true
++consequence_imply_discharged: c_0
++acst_subst: [42..]
++acst_forall_free_x: false
++acst_unbind_alpha: true
+diff --git a/plugins/wp/tests/wp/qed_term_acst_consequence.i b/plugins/wp/tests/wp/qed_term_acst_consequence.i
+new file mode 100644
+index 0000000000..739f855650
+--- /dev/null
++++ b/plugins/wp/tests/wp/qed_term_acst_consequence.i
+@@ -0,0 +1,7 @@
++/* run.config
++  MODULE: @PTEST_NAME@
++  OPT:
++*/
++/* run.config_qualif
++  DONTRUN:
++*/
+diff --git a/plugins/wp/tests/wp/qed_term_acst_consequence.ml b/plugins/wp/tests/wp/qed_term_acst_consequence.ml
+new file mode 100644
+index 0000000000..c17d1661fc
+--- /dev/null
++++ b/plugins/wp/tests/wp/qed_term_acst_consequence.ml
+@@ -0,0 +1,91 @@
++module Lang = Wp.Lang
++module F = Wp.Lang.F
++module Cint = Wp.Cint
++module Cfloat = Wp.Cfloat
++module Factory = Wp.Factory
++module WpContext = Wp.WpContext
++module LogicBuiltins = Wp.LogicBuiltins
++
++let pp_term t = Format.asprintf "%a" F.pp_term t
++
++let run () =
++  (* 1. eq_symb / neq_symb on Acst vs Aset *)
++  Lang.local (fun () ->
++      let m_var = Lang.freshvar ~basename:"m" (Lang.t_array Lang.t_int) in
++      let m = F.e_var m_var in
++      let acst0 = F.e_const Lang.t_int (F.e_int 0) in
++      let aset_same = F.e_set m (F.e_int 5) (F.e_int 0) in
++      let aset_diff = F.e_set m (F.e_int 5) (F.e_int 1) in
++      let eq_lr = F.e_eq aset_same acst0 in
++      let eq_rl = F.e_eq acst0 aset_same in
++      let neq_lr = F.e_neq aset_same acst0 in
++      let neq_rl = F.e_neq acst0 aset_same in
++      let m_val = F.e_set acst0 (F.e_int 5) (F.e_int 1) in
++      let direct_eq = F.e_eq (F.e_set m_val (F.e_int 5) (F.e_int 0)) acst0 in
++      let direct_neq = F.e_neq (F.e_set m_val (F.e_int 5) (F.e_int 0)) acst0 in
++      let subst_eq_lr = F.QED.e_subst_var m_var m_val eq_lr in
++      let subst_eq_rl = F.QED.e_subst_var m_var m_val eq_rl in
++      let subst_neq_lr = F.QED.e_subst_var m_var m_val neq_lr in
++      let subst_neq_rl = F.QED.e_subst_var m_var m_val neq_rl in
++      let eq_diff = F.e_eq aset_diff acst0 in
++      let neq_diff = F.e_neq aset_diff acst0 in
++      Format.printf "acst_aset_eq_lr: direct=%s subst=%s@."
++        (pp_term direct_eq) (pp_term subst_eq_lr);
++      Format.printf "acst_aset_eq_rl: direct=%s subst=%s@."
++        (pp_term direct_eq) (pp_term subst_eq_rl);
++      Format.printf "acst_aset_neq_lr: direct=%s subst=%s@."
++        (pp_term direct_neq) (pp_term subst_neq_lr);
++      Format.printf "acst_aset_neq_rl: direct=%s subst=%s@."
++        (pp_term direct_neq) (pp_term subst_neq_rl);
++      Format.printf "acst_aset_diff_eq: %s@." (pp_term eq_diff);
++      Format.printf "acst_aset_diff_neq: %s@." (pp_term neq_diff)
++    ) ();
++
++  (* 2. consequence on Or and Imply *)
++  Lang.local (fun () ->
++      let a = F.e_var (Lang.freshvar ~basename:"a" Lang.t_bool) in
++      let b = F.e_var (Lang.freshvar ~basename:"b" Lang.t_bool) in
++      let c = F.e_var (Lang.freshvar ~basename:"c" Lang.t_bool) in
++      let r_or1 = F.QED.consequence (F.e_and [a; b]) (F.e_or [a; b]) in
++      let r_or2 = F.QED.consequence a (F.e_or [F.e_not a; b]) in
++      let r_or3 =
++        F.QED.consequence (F.e_and [F.e_not a; F.e_not b]) (F.e_or [a; b])
++      in
++      let r_imp1 = F.QED.consequence a (F.e_imply [F.e_not a; b] c) in
++      let r_imp2 = F.QED.consequence (F.e_and [a; b]) (F.e_imply [a; b] c) in
++      Format.printf "consequence_or_true: %s@." (pp_term r_or1);
++      Format.printf "consequence_or_filter: %s@." (pp_term r_or2);
++      Format.printf "consequence_or_false: %s@." (pp_term r_or3);
++      Format.printf "consequence_imply_absurd: %s@." (pp_term r_imp1);
++      Format.printf "consequence_imply_discharged: %s@." (pp_term r_imp2)
++    ) ();
++
++  (* 3. lc_alpha and rebuild on Acst(t, v) *)
++  Lang.local (fun () ->
++      let x = Lang.freshvar ~basename:"x" Lang.t_int in
++      let y = Lang.freshvar ~basename:"y" Lang.t_int in
++      let m = F.e_var (Lang.freshvar ~basename:"m" (Lang.t_array Lang.t_int)) in
++      let acst_x = F.e_const Lang.t_int (F.e_var x) in
++      let sub_42 = F.QED.e_subst_var x (F.e_int 42) acst_x in
++      let q = F.QED.e_forall [x] (F.e_eq m acst_x) in
++      let unbind_ok =
++        match F.repr q with
++        | Qed.Logic.Bind (_, _, lc) ->
++          let opened = F.QED.e_unbind y lc in
++          F.Vars.mem y (F.vars opened) && not (F.Vars.mem x (F.vars opened))
++        | _ -> false
++      in
++      Format.printf "acst_subst: %s@." (pp_term sub_42);
++      Format.printf "acst_forall_free_x: %b@." (F.Vars.mem x (F.vars q));
++      Format.printf "acst_unbind_alpha: %b@." unbind_ok
++    ) ()
++
++let main () =
++  let drv = LogicBuiltins.new_driver ~id:"qed_term_acst_consequence" () in
++  let setup =
++    { Factory.default with cint = Cint.Machine; cfloat = Cfloat.Float }
++  in
++  let model = Factory.instance setup drv in
++  WpContext.on_context (model, WpContext.Global) run ()
++
++let () = Frama_c_kernel.Boot.Main.extend main
+diff --git a/src/lib/qed/term.ml b/src/lib/qed/term.ml
+index ab72c13e8e..1435945a8e 100644
+--- a/src/lib/qed/term.ml
++++ b/src/lib/qed/term.ml
+@@ -1748,7 +1748,7 @@ struct
+         with Absorbent -> e_false
+       end
+     | Or xs -> begin try
+-          match consequence_and hs xs with
++          match consequence_or hs xs with
+           | [] -> e_false
+           | [x] -> consequence_aux hs x
+           | hs -> if hs==xs then x else c_or hs
+@@ -1766,7 +1766,7 @@ struct
+               | _,     false, [] -> b'
+               | true,  false, _  -> c_imply xs' b'
+               | false, _,     _  -> implication xs' b'
+-            with Absorbent -> e_false
++            with Absorbent -> e_true
+           end
+       end
+     | _ -> x
+@@ -1866,8 +1866,8 @@ struct
+       end
+ 
+     | Acst(_,a) , Acst(_,b) -> e_eq a b
+-    | Acst(_,v0) , Aset(m,_,v) -> conjunction [e_eq v v0 ; e_eq x m]
+-    | Aset(m,_,v) , Acst(_,v0) -> conjunction [e_eq v v0 ; e_eq m y]
++    | Acst(_,v0) , Aset(_,_,v) | Aset(_,_,v) , Acst(_,v0) ->
++      if e_eq v v0 == e_false then e_false else c_eq x y
+ 
+     | _ when contrary x y -> e_false
+ 
+@@ -1931,8 +1931,8 @@ struct
+       end
+ 
+     | Acst(_,a) , Acst(_,b) -> e_neq a b
+-    | Acst(_,v0) , Aset(m,_,v) -> disjunction [e_neq v v0 ; e_neq x m]
+-    | Aset(m,_,v) , Acst(_,v0) -> disjunction [e_neq v v0 ; e_neq m y]
++    | Acst(_,v0) , Aset(_,_,v) | Aset(_,_,v) , Acst(_,v0) ->
++      if e_neq v v0 == e_true then e_true else c_neq x y
+ 
+     | _ when contrary x y -> e_true
+ 
+@@ -2167,7 +2167,7 @@ struct
+     | If(e,a,b) -> c_if (f e) (f a) (f b)
+     | Imply(hs,p) -> c_imply (List.map f hs) (f p)
+     | Fun(g,xs) -> c_fun g (List.map f xs) e0.tau
+-    | Acst(t,v) -> c_const t v
++    | Acst(t,v) -> c_const t (f v)
+     | Aget(x,y) -> c_get (f x) (f y)
+     | Aset(x,y,z) -> c_set (f x) (f y) (f z)
+     | Rget(x,g) -> c_getfield (f x) g
+@@ -2253,7 +2253,7 @@ struct
+     | If(e,a,b) -> e_if (f e) (f a) (f b)
+     | Imply(hs,p) -> e_imply (List.map f hs) (f p)
+     | Fun(g,xs) -> e_fungen g (List.map f xs) e0.tau
+-    | Acst(t,v) -> e_const t v
++    | Acst(t,v) -> e_const t (f v)
+     | Aget(x,y) -> e_get (f x) (f y)
+     | Aset(x,y,z) -> e_set (f x) (f y) (f z)
+     | Rget(x,g) -> e_getfield (f x) g
+-- 
+2.47.3
+

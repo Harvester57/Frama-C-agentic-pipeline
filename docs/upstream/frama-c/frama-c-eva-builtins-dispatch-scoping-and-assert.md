@@ -7,7 +7,7 @@
 - **Affected files:** `plugins/eva/src/domains/cvalue/builtins.ml` (`inconsistent_builtin_typ`, lines 149–164; `compute_arguments`, lines 248–256; `process_result`, lines 258–281; `apply_builtin`, lines 283–300), `plugins/eva/src/engine/compute_functions.ml` (`compute_builtin`, lines 145–168), and `plugins/eva/src/domains/cvalue/builtins_misc.ml` (`frama_C_assert`, lines 11–42)
 - **Filing text:** [`./filing/198-eva-builtins-dispatch-scoping-and-assert-issue.md`](./filing/198-eva-builtins-dispatch-scoping-and-assert-issue.md)
 - **Reproducer:** [`./repro/198-eva-builtins-dispatch-scoping-and-assert.sh`](./repro/198-eva-builtins-dispatch-scoping-and-assert.sh) ([`clobbered.c`](./repro/198-eva-builtins-dispatch-scoping-and-assert-clobbered.c), [`typedef.c`](./repro/198-eva-builtins-dispatch-scoping-and-assert-typedef.c), [`extra-args.c`](./repro/198-eva-builtins-dispatch-scoping-and-assert-extra-args.c), [`uninit.c`](./repro/198-eva-builtins-dispatch-scoping-and-assert-uninit.c), [`struct.c`](./repro/198-eva-builtins-dispatch-scoping-and-assert-struct.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/198-eva-builtins-dispatch-scoping-and-assert.patch`](./patches/198-eva-builtins-dispatch-scoping-and-assert.patch) (MR text: [`./filing/198-eva-builtins-dispatch-scoping-and-assert-mr.md`](./filing/198-eva-builtins-dispatch-scoping-and-assert-mr.md))
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#151`, `#152`, `#153`
 
 ## Diagnosis
@@ -38,4 +38,5 @@ Checked [`./README.md`](./README.md) (including packages `154`–`161` and `165`
 
 Verified offline (`--network=none`) inside `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2`, Debian 13 trixie, glibc 2.41, gcc 14.2.0, clang 19.1.7):
 
-- [`./repro/198-eva-builtins-dispatch-scoping-and-assert.sh`](./repro/198-eva-builtins-dispatch-scoping-and-assert.sh) exits `1`: `RESULT: bug present (clob=0, typedef=0, xargs=0, uninit=0, struct=0)`.
+- [`./repro/198-eva-builtins-dispatch-scoping-and-assert.sh`](./repro/198-eva-builtins-dispatch-scoping-and-assert.sh) exits `1` before the patch (`RESULT: bug present (clob=0, typedef=0, xargs=0, uninit=0, struct=0)`) and exits `0` after installing [`./patches/198-eva-builtins-dispatch-scoping-and-assert.patch`](./patches/198-eva-builtins-dispatch-scoping-and-assert.patch) (`RESULT: fixed`).
+- Regression test `dispatch_scoping_and_assert.c` (5 configurations) fails on unpatched `master` and passes with the patch; `plugins/eva/tests/{builtins,value,float,utils}` pass with zero diffs on existing oracles, and `./dev/check-files.sh -p HEAD~1` passes. Stacks cleanly with packages `196` and `197`.

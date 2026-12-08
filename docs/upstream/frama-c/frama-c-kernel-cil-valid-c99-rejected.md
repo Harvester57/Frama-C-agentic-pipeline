@@ -5,9 +5,9 @@
 - **Severity:** Three valid ISO C99 front-end rejections (`User Error`, exit 1; no soundness impact)
 - **Affected versions:** Frama-C `35.0~~dev (Bromine)`, `master` `438c6df4c2`
 - **Affected files:** `src/kernel/internals/typing/cabs2cil.ml` (`collectInitializer`, lines 3084–3115; `doType` `Cabs.ARRAY`, lines 4781–4795; `getIntConstExp`, lines 5383–5394; `Cabs.TYPE_SIZEOF`, lines 5774–5778; `doExp` `Cabs.CALL`, lines 7065–7072; `doCondExp`, lines 7676–7731; `doPureExp`, lines 7820–7827)
-- **Filing text:** [`./filing/190-kernel-cil-valid-c99-rejected-issue.md`](./filing/190-kernel-cil-valid-c99-rejected-issue.md)
+- **Filing text:** [`./filing/190-kernel-cil-valid-c99-rejected-issue.md`](./filing/190-kernel-cil-valid-c99-rejected-issue.md), [`./filing/190-kernel-cil-valid-c99-rejected-mr.md`](./filing/190-kernel-cil-valid-c99-rejected-mr.md)
 - **Reproducer:** [`./repro/190-kernel-cil-valid-c99-rejected.sh`](./repro/190-kernel-cil-valid-c99-rejected.sh) ([`union`](./repro/190-kernel-cil-valid-c99-rejected-union.c), [`vla`](./repro/190-kernel-cil-valid-c99-rejected-vla.c), [`lnot`](./repro/190-kernel-cil-valid-c99-rejected-lnot.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/190-kernel-cil-valid-c99-rejected.patch`](./patches/190-kernel-cil-valid-c99-rejected.patch)
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#206`, `#207`, `#208`
 
 ## Diagnosis
@@ -38,4 +38,5 @@ Checked [`./README.md`](./README.md) and live `pub/frama-c` (read-only `glab api
 Verified offline (`--network=none`) in `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2`, Debian 13, glibc 2.41, gcc 14.2.0, clang 19.1.7):
 
 - `gcc -std=c99 -pedantic` and `clang -std=c99 -pedantic` (and `-pedantic-errors` on `lnot.c`) compile and execute all three C files with exit code `0`.
-- [`./repro/190-kernel-cil-valid-c99-rejected.sh`](./repro/190-kernel-cil-valid-c99-rejected.sh) exits `1` (`RESULT: bug present (union=0, vla=0, lnot=0)`).
+- [`./repro/190-kernel-cil-valid-c99-rejected.sh`](./repro/190-kernel-cil-valid-c99-rejected.sh) exits `1` before the patch (`RESULT: bug present (union=0, vla=0, lnot=0)`) and `0` after installing [`./patches/190-kernel-cil-valid-c99-rejected.patch`](./patches/190-kernel-cil-valid-c99-rejected.patch) (`RESULT: fixed`).
+- New regression test `tests/misc/c99_union_vla_lnot.c` fails on unpatched `master` and passes with the patch; `./dev/test.sh -p tests/syntax tests/misc tests/cil` and `./dev/check-files.sh -p HEAD~1` pass with zero diffs on existing oracles, both standalone and stacked with patches `187`–`189`.

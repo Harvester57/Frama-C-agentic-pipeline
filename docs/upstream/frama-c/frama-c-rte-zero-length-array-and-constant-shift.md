@@ -7,7 +7,7 @@
 - **Affected files:** `plugins/rte/src/rte.ml` (`valid_index`, lines 24–53; `lval_assertion` / `check_array_access`, lines 60–91; `shift_overflow_assertion`, lines 286–316) and `src/lib/zarith/z.ml` (`shift_left_z`, line 43)
 - **Filing text:** [`./filing/186-rte-zero-length-array-and-constant-shift-issue.md`](./filing/186-rte-zero-length-array-and-constant-shift-issue.md)
 - **Reproducer:** [`./repro/186-rte-zero-length-array-and-constant-shift.sh`](./repro/186-rte-zero-length-array-and-constant-shift.sh) ([`zla`](./repro/186-rte-zero-length-array-and-constant-shift-zla.c), [`shiftmax`](./repro/186-rte-zero-length-array-and-constant-shift-shiftmax.c), [`shiftcrash`](./repro/186-rte-zero-length-array-and-constant-shift-shiftcrash.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/186-rte-zero-length-array-and-constant-shift.patch`](./patches/186-rte-zero-length-array-and-constant-shift.patch) (MR text: [`./filing/186-rte-zero-length-array-and-constant-shift-mr.md`](./filing/186-rte-zero-length-array-and-constant-shift-mr.md))
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#195`, `#196`, `#197`
 
 ## Diagnosis
@@ -49,4 +49,5 @@ Checked [`./README.md`](./README.md) and live `pub/frama-c` issues and merge req
 Verified offline (`--network=none`) in `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4`):
 
 - `zla` compiles cleanly with `gcc -std=gnu99 -Wall -Wextra -c`; `shiftmax` compiles cleanly with `gcc -std=c99 -Wall -Wextra -c`; `shiftcrash` compiles with `gcc -std=c99 -c` (with `-Wshift-count-overflow` warnings as expected).
-- [`./repro/186-rte-zero-length-array-and-constant-shift.sh`](./repro/186-rte-zero-length-array-and-constant-shift.sh) exits `1` (`RESULT: bug present (zla=0, shiftmax=0, shiftcrash=0)`): `zla` emits only 1 `mem_access` (for `ctrl`, none for `f`/`g`), `shiftmax` emits 2 false `guaranteed RTE` alarms, and `shiftcrash` exits `125` with `Unexpected error (Z.Overflow)` and full backtrace at `plugins/rte/src/rte.ml:312`.
+- [`./repro/186-rte-zero-length-array-and-constant-shift.sh`](./repro/186-rte-zero-length-array-and-constant-shift.sh) exits `1` (`RESULT: bug present (zla=0, shiftmax=0, shiftcrash=0)`) on unpatched `master` and exits `0` (`RESULT: fixed`: 4 `mem_access` assertions, 0 false `guaranteed RTE` alarms on max shifts by 0, exit `0` with 4 `guaranteed RTE` alarms on huge constant shift counts) after applying and installing [`./patches/186-rte-zero-length-array-and-constant-shift.patch`](./patches/186-rte-zero-length-array-and-constant-shift.patch).
+- New regression tests `plugins/rte/tests/basic/gnu_zero_length_var.c` and `plugins/rte/tests/basic/shift_const_overflow.c` fail on unpatched `master` and pass with the patch; `./dev/test.sh -p plugins/rte/tests` (zero diffs on existing oracles) and `./dev/check-files.sh -p HEAD~1` pass (including when stacked with package `185`).

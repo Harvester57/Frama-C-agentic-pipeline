@@ -4,10 +4,10 @@
 - **Tracker:** `pub/frama-c` (`[Kernel]`)
 - **Severity:** Four soundness bugs in `Cil.constFold` / `Cil.constFoldBinOp` (default mode for 64-bit int-to-float casts and `enum` absorbing; `-constfold` and `-keep-logical-operators -constfold` for UB wrapping, absorbing, and logical normalization)
 - **Affected versions:** Frama-C `35.0~~dev (Bromine)`, `master` `438c6df4c2`
-- **Affected files:** `src/kernel/services/ast_queries/cil.ml` (`kinteger64`, lines 2499–2515; `constFold`, lines 3690–3693, 3766–3769; `constFoldBinOp`, lines 3847–3908, 3940–3949)
-- **Filing text:** [`./filing/187-kernel-cil-constfold-ub-float-and-logic-issue.md`](./filing/187-kernel-cil-constfold-ub-float-and-logic-issue.md)
+- **Affected files:** `src/kernel/services/ast_queries/cil.ml` (`kinteger64`, lines 2499–2515; `constFold`, lines 3690–3693, 3766–3769; `constFoldBinOp`, lines 3847–3908, 3940–3949), `src/kernel/services/abstract_interp/fc_float.ml` (`of_integer`, lines 54–56), `src/lib/floating_point/floating_point.ml` / `floating_point.mli`
+- **Filing text:** [`./filing/187-kernel-cil-constfold-ub-float-and-logic-issue.md`](./filing/187-kernel-cil-constfold-ub-float-and-logic-issue.md), [`./filing/187-kernel-cil-constfold-ub-float-and-logic-mr.md`](./filing/187-kernel-cil-constfold-ub-float-and-logic-mr.md)
 - **Reproducer:** [`./repro/187-kernel-cil-constfold-ub-float-and-logic.sh`](./repro/187-kernel-cil-constfold-ub-float-and-logic.sh) ([`ub`](./repro/187-kernel-cil-constfold-ub-float-and-logic-ub.c), [`absorb`](./repro/187-kernel-cil-constfold-ub-float-and-logic-absorb.c), [`absorb-enum`](./repro/187-kernel-cil-constfold-ub-float-and-logic-absorb-enum.c), [`i2f`](./repro/187-kernel-cil-constfold-ub-float-and-logic-i2f.c), [`logic`](./repro/187-kernel-cil-constfold-ub-float-and-logic-logic.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/187-kernel-cil-constfold-ub-float-and-logic.patch`](./patches/187-kernel-cil-constfold-ub-float-and-logic.patch)
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#199`, `#200`, `#201`, `#210` (note: `#202` and `#211` omitted as duplicates of existing packages `80` / `!92` and `57` / `!72`; see Duplicate Search below)
 
 ## Diagnosis
@@ -51,4 +51,5 @@ Checked [`./README.md`](./README.md) and live `pub/frama-c` (read-only `glab api
 Verified offline (`--network=none`) in `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2`, Debian 13, glibc 2.41, gcc 14.2.0, clang 19.1.7):
 
 - `gcc -std=c99` and `clang -std=c99` reject `absorb-enum.c` (`exit 1`) and execute `i2f.c` and `logic.c` with `exit 0`.
-- [`./repro/187-kernel-cil-constfold-ub-float-and-logic.sh`](./repro/187-kernel-cil-constfold-ub-float-and-logic.sh) exits `1` (`RESULT: bug present (ub=0, absorb=0, absorb_enum=0, i2f=0, logic=0)`).
+- [`./repro/187-kernel-cil-constfold-ub-float-and-logic.sh`](./repro/187-kernel-cil-constfold-ub-float-and-logic.sh) exits `1` before the patch (`RESULT: bug present (ub=0, absorb=0, absorb_enum=0, i2f=0, logic=0)`) and `0` after installing [`./patches/187-kernel-cil-constfold-ub-float-and-logic.patch`](./patches/187-kernel-cil-constfold-ub-float-and-logic.patch) (`RESULT: fixed`).
+- New regression tests `tests/syntax/constfold_enum_divzero.i` and `tests/misc/constfold_soundness.c` fail on unpatched `master` and pass with the patch; `./dev/test.sh -p tests/syntax tests/misc tests/cil plugins/constant_propagation/tests plugins/eva/tests/float` and `./dev/check-files.sh -p HEAD~1` pass with zero diffs on existing oracles, both standalone and stacked with patches `188`–`190`.

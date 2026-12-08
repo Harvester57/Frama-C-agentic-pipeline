@@ -1,0 +1,346 @@
+From 0d2ae6649503b049d1182848cac2c0b47a3e098e Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:06:18 +0000
+Subject: [PATCH] [wp] fix Cmath.builtin_pow and Cint simplifier soundness and
+ Z.Overflow crash
+
+Fix four soundness defects and one uncaught Z.Overflow crash in WP's
+Cmath and Cint Qed simplifiers:
+
+- Cmath.builtin_pow: require domain_log a (a > 0) before simplifying
+  pow(a, 0) to 1 and pow(a, 1) to a, matching the domain guard in
+  cmath.mlw.
+- Cint.smp_cmp_with_lsl: use Sign_val.gt_zero instead of sign_a.pos
+  for non-equality comparisons so Sign_val.non_zero is not treated as
+  strictly positive.
+- Cint.smp_bitk_positive: require is_positive ~strict:false k before
+  rewriting bit_test terms, preserving congruence on negative bit
+  indices.
+- Cint.smp_eq_with_lsl_cst: require is_positive ~strict:false e rather
+  than rejecting only strictly negative shift counts.
+- Cint.smp_shift and sibling shift sites: wrap Z.shift_left_z and
+  Z.shift_right_z with bounds/overflow-safe helpers raising Not_found
+  on Z.Overflow or exponents above the -pow-limit bound.
+
+Add regression test plugins/wp/tests/wp/cint_cmath_simplifiers.{i,ml}
+and its oracle.
+---
+ plugins/wp/src/Cint.ml                        | 64 ++++++++++++-------
+ plugins/wp/src/Cmath.ml                       |  6 +-
+ plugins/wp/tests/wp/cint_cmath_simplifiers.i  | 14 ++++
+ plugins/wp/tests/wp/cint_cmath_simplifiers.ml | 45 +++++++++++++
+ .../cint_cmath_simplifiers.0.res.oracle       | 64 +++++++++++++++++++
+ 5 files changed, 168 insertions(+), 25 deletions(-)
+ create mode 100644 plugins/wp/tests/wp/cint_cmath_simplifiers.i
+ create mode 100644 plugins/wp/tests/wp/cint_cmath_simplifiers.ml
+ create mode 100644 plugins/wp/tests/wp/oracle/cint_cmath_simplifiers.0.res.oracle
+
+diff --git a/plugins/wp/src/Cint.ml b/plugins/wp/src/Cint.ml
+index b9c92579dc..50fbab0f3c 100644
+--- a/plugins/wp/src/Cint.ml
++++ b/plugins/wp/src/Cint.ml
+@@ -446,15 +446,41 @@ let smp2 f zf = (* f(c1,c2) ~> zf(c1,c2),  f(c1,c2,...) ~> f(zf(c1,c2),...) *)
+     end
+   | _ -> raise Not_found
+ 
++let two_power_k k =
++  try Z.two_power k
++  with Z.Overflow -> raise Not_found
++
++let two_power_k_minus1 k =
++  try Z.pred (Z.two_power k)
++  with Z.Overflow -> raise Not_found
++
++let shift_left_z a n =
++  if Z.is_zero a then Z.zero
++  else
++    try
++      let k = Z.to_int n in
++      if k < 0 then raise Not_found ;
++      if k > 1024 then ignore (Z.two_power_of_int k) ;
++      Z.shift_left a k
++    with Z.Overflow -> raise Not_found
++
++let shift_right_z a n =
++  try
++    let k = Z.to_int n in
++    if k < 0 then raise Not_found ;
++    Z.shift_right a k
++  with Z.Overflow -> raise Not_found
++
+ let smp_bitk_positive = function
+   | [ a ; k ] -> (* requires k>=0 *)
++    if not (is_positive ~strict:false k) then raise Not_found ;
+     begin
+       try e_eq (match_power2 a) k
+       with Not_found ->
+       match F.repr a with
+       | Logic.Kint za ->
+         let zk = match_positive_or_null_integer k (* simplifies constants *)
+-        in if Z.(is_zero (za land (shift_left_z one zk)))
++        in if Z.(is_zero (za land (two_power_k zk)))
+         then e_false else e_true
+       | Logic.Fun( f , [e;n] )
+         when f_lsr @= f && is_positive ~strict:false n ->
+@@ -666,14 +692,6 @@ let smp_eq_with_lnot a b =
+ (* --- Comparison with LSL / LSR                                         --- *)
+ (* -------------------------------------------------------------------------- *)
+ 
+-let two_power_k k =
+-  try Z.two_power k
+-  with Z.Overflow -> raise Not_found
+-
+-let two_power_k_minus1 k =
+-  try Z.pred (Z.two_power k)
+-  with Z.Overflow -> raise Not_found
+-
+ let smp_eq_with_lsl_cst a0 b0 =
+   let b1 = match_integer b0 in
+   let es = match_fun !@f_lsl a0 in
+@@ -685,10 +703,10 @@ let smp_eq_with_lsl_cst a0 b0 =
+       e_false
+     else
+       (* a2>=0 && 0==(b1 & ((2**a2)-1)) ==> ( (e<<a2)==b1 <==> e==(b1>>a2) ) *)
+-      e_eq e (e_zint (Z.shift_right_z b1 a2))
++      e_eq e (e_zint (shift_right_z b1 a2))
+   with Not_found -> (* looks at the fistt arg of a0 *)
+     let a1,e= match_integer_arg1 es in
+-    if is_negative ~strict:true e then raise Not_found ;
++    if not (is_positive ~strict:false e) then raise Not_found ;
+     (* [PB] can be generalized to any term for a1 *)
+     if Z.leq Z.zero a1 && Z.lt b1 a1 then
+       (* e>=0 && 0<=a1 && b1<a1 ==> ( (a1<<e)==b1 <==> false ) *)
+@@ -713,7 +731,7 @@ let smp_cmp_with_lsl cmp a0 b0 =
+       (* p>=0 && q>=0 && p==q ==> ( ((a<<p)cmp(b<<q))<==>(a cmp b) ) *)
+       cmp a b
+     else if a == b && not sign_a.Sign_val.zero &&
+-            (cmp==e_eq || sign_a.Sign_val.pos)
++            (cmp == e_eq || Sign_val.gt_zero sign_a)
+     then
+       (* p>=0 && q>=0 && a==b && a != 0 ==> ( ((a<<p)== (b<<q))<==>(p ==  q) ) *)
+       (* p>=0 && q>=0 && a==b && a > 0  ==> ( ((a<<p)cmp(b<<q))<==>(p cmp q) ) *)
+@@ -755,7 +773,7 @@ let smp_eq_with_lsr a0 b0 =
+     *)
+     (* build (e&~((2**a2)-1)) == (b1<<a2) *)
+     e_eq
+-      (e_zint (Z.shift_left_z b1 a2))
++      (e_zint (shift_left_z b1 a2))
+       (e_fun !@f_land [e_zint (Z.lognot (two_power_k_minus1 a2));e])
+   with Not_found ->
+     (* This rule takes into account several cases.
+@@ -822,9 +840,9 @@ let () =
+         let bi_land = mk_builtin "f_land" !@f_land ~eq:smp_eq_with_land ~leq:smp_leq_with_land
+             smp_land in
+         let bi_lsl  = mk_builtin "f_lsl" !@f_lsl ~eq:smp_eq_with_lsl ~leq:smp_leq_with_lsl
+-            (smp_shift Z.shift_left_z) in
++            (smp_shift shift_left_z) in
+         let bi_lsr  = mk_builtin "f_lsr" !@f_lsr ~eq:smp_eq_with_lsr ~leq:smp_leq_with_lsr
+-            (smp_shift Z.shift_right_z) in
++            (smp_shift shift_right_z) in
+ 
+         List.iter
+           begin fun (_name, { f; eq; leq; smp }) ->
+@@ -1325,16 +1343,16 @@ module Masks = struct
+     try
+       let n = match_positive_or_null_integer n in
+       let v = eval_exn ctx x in (* may raise Bottom *)
+-      mk ~set:(Z.shift_right_z v.set n) (* cannot build a bottom *)
+-        ~unset:(Z.shift_right_z v.unset n)
++      mk ~set:(shift_right_z v.set n) (* cannot build a bottom *)
++        ~unset:(shift_right_z v.unset n)
+     with Not_found -> top
+ 
+   let eval_lsl eval_exn ctx x n =
+     try
+       let n = match_positive_or_null_integer n in
+       let v = eval_exn ctx x in (* may raise Bottom *)
+-      mk ~set:(Z.shift_left_z v.set n) (* cannot build a bottom *)
+-        ~unset:(Z.shift_left_z v.unset n)
++      mk ~set:(shift_left_z v.set n) (* cannot build a bottom *)
++        ~unset:(shift_left_z v.unset n)
+     with Not_found -> top
+ 
+   let eval_to_cint eval_exn ctx iota e =
+@@ -1425,8 +1443,8 @@ module Masks = struct
+   let reduce_lsr reduce_exn ctx v e n =
+     try (* yes, that uses the opposite shift *)
+       let n = match_positive_or_null_integer n in
+-      reduce_exn ctx e (mk ~set:(Z.shift_left_z v.set   n)
+-                          ~unset:(Z.shift_left_z v.unset n))
++      reduce_exn ctx e (mk ~set:(shift_left_z v.set   n)
++                          ~unset:(shift_left_z v.unset n))
+     with Not_found -> ctx
+ 
+   let reduce_lsl narrow_exn t reduce_exn ctx v e n =
+@@ -1434,8 +1452,8 @@ module Masks = struct
+       let n = match_positive_or_null_integer n in
+       (* the lowest bits of the left shift have to be set *)
+       let ctx = narrow_exn ctx t { top with unset = two_power_k_minus1 n } in
+-      reduce_exn ctx e (mk ~set:(Z.shift_right_z v.set n)
+-                          ~unset:(Z.shift_right_z v.unset n))
++      reduce_exn ctx e (mk ~set:(shift_right_z v.set n)
++                          ~unset:(shift_right_z v.unset n))
+     with Not_found -> ctx
+ 
+ end
+diff --git a/plugins/wp/src/Cmath.ml b/plugins/wp/src/Cmath.ml
+index 6398f2f612..c290366bba 100644
+--- a/plugins/wp/src/Cmath.ml
++++ b/plugins/wp/src/Cmath.ml
+@@ -258,8 +258,10 @@ let builtin_log e =
+ let builtin_pow a n =
+   let open Qed.Logic in
+   match F.repr n with
+-  | Kreal r when Q.(equal r zero) -> F.e_one_real (* a^0 == 1 *)
+-  | Kreal r when Q.(equal r one) -> a             (* a^1 == a *)
++  | Kreal r when Q.(equal r zero) && domain_log a ->
++    F.e_one_real (* 0<a ==> a^0 == 1 *)
++  | Kreal r when Q.(equal r one) && domain_log a ->
++    a            (* 0<a ==> a^1 == a *)
+   | _ -> raise Not_found
+ 
+ let builtin_exp_eq = builtin_strict_eq f_exp
+diff --git a/plugins/wp/tests/wp/cint_cmath_simplifiers.i b/plugins/wp/tests/wp/cint_cmath_simplifiers.i
+new file mode 100644
+index 0000000000..be3e706400
+--- /dev/null
++++ b/plugins/wp/tests/wp/cint_cmath_simplifiers.i
+@@ -0,0 +1,14 @@
++/* run.config
++  MODULE: @PTEST_NAME@
++  OPT: -wp-prover qed -wp-print
++*/
++/* run.config_qualif
++  DONTRUN:
++*/
++
++/*@ lemma pow_nonpos: \pow(0.0, 0.0) == 1.0 && \pow(-1.0, 1.0) == -1.0; */
++/*@ lemma pow_pos: \pow(2.0, 0.0) == 1.0 && \pow(2.0, 1.0) == 2.0; */
++/*@ lemma bad_lsl_cmp: \forall integer x; ((1 | x) << 1) <= ((1 | x) << 2); */
++/*@ lemma bad_lsl_cst: \forall integer k; (1 << k) != 0; */
++/*@ lemma shift_overflow: (1 << 4611686018427387904) == 0; */
++/*@ lemma shift_right_overflow: (1 >> 4611686018427387904) == 0; */
+diff --git a/plugins/wp/tests/wp/cint_cmath_simplifiers.ml b/plugins/wp/tests/wp/cint_cmath_simplifiers.ml
+new file mode 100644
+index 0000000000..f567c5afdc
+--- /dev/null
++++ b/plugins/wp/tests/wp/cint_cmath_simplifiers.ml
+@@ -0,0 +1,45 @@
++module Lang = Wp.Lang
++module F = Wp.Lang.F
++module Cint = Wp.Cint
++module Cfloat = Wp.Cfloat
++module Factory = Wp.Factory
++module WpContext = Wp.WpContext
++module LogicBuiltins = Wp.LogicBuiltins
++
++let pp_term t = Format.asprintf "%a" F.pp_term t
++let pp_pred p = Format.asprintf "%a" F.pp_pred p
++
++let run () =
++  Lang.local (fun () ->
++      let x_var = Lang.freshvar ~basename:"x" Lang.t_int in
++      let x = F.e_var x_var in
++      let p_lsr = Cint.bit_test (Cint.l_lsr x (F.e_int 1)) (F.e_int (-1)) in
++      let p_lsr_at5 =
++        F.p_bool (F.QED.e_subst_var x_var (F.e_int 5) (F.e_prop p_lsr))
++      in
++      let lsr_5_1 = Cint.l_lsr (F.e_int 5) (F.e_int 1) in
++      let p_direct = Cint.bit_test lsr_5_1 (F.e_int (-1)) in
++      let congruent =
++        not (F.equal (F.e_prop p_lsr_at5) F.e_true
++             && F.equal (F.e_prop p_direct) F.e_false)
++      in
++      let huge = F.e_zint (Z.of_string "4611686018427387904") in
++      let p_huge_bit = Cint.bit_test (F.e_int 5) huge in
++      Format.printf "lsr(5, 1) = %s@." (pp_term lsr_5_1);
++      Format.printf "bit_test(lsr(x, 1), -1) = %s@." (pp_pred p_lsr);
++      Format.printf "subst(x=5, bit_test(lsr(x, 1), -1)) = %s@."
++        (pp_pred p_lsr_at5);
++      Format.printf "bit_test(lsr(5, 1), -1) = %s@." (pp_pred p_direct);
++      Format.printf "bittest_neg_k_congruent: %b@." congruent;
++      Format.printf "bit_test(5, 2^62) = %s@." (pp_pred p_huge_bit)
++    ) ()
++
++let main () =
++  let drv = LogicBuiltins.new_driver ~id:"cint_cmath_simplifiers" () in
++  let setup =
++    { Factory.default with cint = Cint.Machine; cfloat = Cfloat.Float }
++  in
++  let model = Factory.instance setup drv in
++  WpContext.on_context (model, WpContext.Global) run ()
++
++let () = Frama_c_kernel.Boot.Main.extend main
+diff --git a/plugins/wp/tests/wp/oracle/cint_cmath_simplifiers.0.res.oracle b/plugins/wp/tests/wp/oracle/cint_cmath_simplifiers.0.res.oracle
+new file mode 100644
+index 0000000000..a437f4cc45
+--- /dev/null
++++ b/plugins/wp/tests/wp/oracle/cint_cmath_simplifiers.0.res.oracle
+@@ -0,0 +1,64 @@
++# frama-c -wp [...]
++[kernel] Parsing cint_cmath_simplifiers.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] 6 goals scheduled
++[wp] [Unsuccess] typed_lemma_bad_lsl_cmp (Qed)
++[wp] [Unsuccess] typed_lemma_bad_lsl_cst (Qed)
++[wp] [Unsuccess] typed_lemma_pow_nonpos (Qed)
++[wp] [Valid] typed_lemma_pow_pos (Qed)
++[wp] [Unsuccess] typed_lemma_shift_overflow (Qed)
++[wp] [Unsuccess] typed_lemma_shift_right_overflow (Qed)
++[wp] Proved goals:    1 / 6
++  Qed:             1
++  Unsuccess:       5
++------------------------------------------------------------
++  Global
++------------------------------------------------------------
++
++Goal Lemma 'bad_lsl_cmp':
++Assume Lemmas: 'pow_pos' 'pow_nonpos'
++Let x_1 = 1 lor x. Prove: x_1 <= lsl(x_1, 1).
++Prover Qed returns Unsuccess
++
++------------------------------------------------------------
++
++Goal Lemma 'bad_lsl_cst':
++Assume Lemmas: 'bad_lsl_cmp' 'pow_pos' 'pow_nonpos'
++Prove: lsl(1, k) != 0.
++Prover Qed returns Unsuccess
++
++------------------------------------------------------------
++
++Goal Lemma 'pow_nonpos':
++Prove: (pow(-1.0, 1.0) = (-1.0)) /\ (pow(.0, .0) = 1.0).
++Prover Qed returns Unsuccess
++
++------------------------------------------------------------
++
++Goal Lemma 'pow_pos':
++Assume Lemmas: 'pow_nonpos'
++Prove: true.
++Prover Qed returns Valid
++
++------------------------------------------------------------
++
++Goal Lemma 'shift_overflow':
++Assume Lemmas: 'bad_lsl_cst' 'bad_lsl_cmp' 'pow_pos' 'pow_nonpos'
++Prove: false.
++Prover Qed returns Unsuccess
++
++------------------------------------------------------------
++
++Goal Lemma 'shift_right_overflow':
++Assume Lemmas: 'shift_overflow' 'bad_lsl_cst' 'bad_lsl_cmp' 'pow_pos'
++  'pow_nonpos'
++Prove: lsr(1, 4611686018427387904) = 0.
++Prover Qed returns Unsuccess
++
++------------------------------------------------------------
++lsr(5, 1) = 2
++bit_test(lsr(x, 1), -1) = (bit_test (lsr x_0 1) -1)
++subst(x=5, bit_test(lsr(x, 1), -1)) = (bit_test 2 -1)
++bit_test(lsr(5, 1), -1) = (bit_test 2 -1)
++bittest_neg_k_congruent: true
++bit_test(5, 2^62) = (bit_test 5 4611686018427387904)
+-- 
+2.47.3
+

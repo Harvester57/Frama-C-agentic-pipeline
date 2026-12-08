@@ -1,0 +1,727 @@
+From 9780429fd2dd4e05ce2191c44656038c1271cb8d Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:07:22 +0000
+Subject: [PATCH] [rte] fix float_to_int for typedefs, enums, and rounded float
+ expressions
+
+Three soundness defects prevented effective float_to_int alarms:
+
+1. Rte.float_to_int_assertion matched the raw destination ty.tnode
+   without unrolling TNamed, dropping float_to_int alarms on typedef'd
+   integer destinations (including <stdint.h> types). Unroll ty via
+   Ast_types.C.unroll_node while passing ty to Cil.bitsSizeOfBitfield
+   so bitfield widths are preserved.
+2. Both Visit's CastE dispatch and Rte.float_to_int_assertion matched
+   only TInt and skipped TEnum, omitting float_to_int alarms on
+   enumerated destinations (integer types under ISO C99 6.2.5p17 and
+   6.3.1.4p1). Handle TEnum { ekind } alongside TInt ikind.
+3. Alarms.create_predicate built Float_to_int assertions using
+   overflowed_expr_to_term, translating floating-point operations into
+   exact real arithmetic rather than IEEE-754 rounded builtins and
+   allowing WP to prove overflowing compound casts valid. Use
+   Logic_utils.expr_to_term ~coerce:`Always instead, and drop the
+   erroneous ~coerce:`Always on the operand of float unary builtins in
+   Logic_utils.expr_to_term so \neg_float / \neg_double terms remain
+   well-typed.
+
+Add regression test plugins/rte/tests/basic/float_to_int_typedef_enum.c
+and update existing float_to_int oracles whose predicates now preserve
+floating-point rounding.
+---
+ .../tests/arith/oracle/gen_neg_rte_int.0.c    |  77 ++++--------
+ .../arith/oracle/neg_rte_int.0.res.oracle     |   2 -
+ .../idct/oracle/ieee_1180_1990.0.res.oracle   |  48 +++++---
+ .../ieee_1180_1990.0.res.oracle               |  64 ++++++----
+ .../overflow_cast_float_int.0.res.oracle      |   2 +-
+ plugins/rte/src/rte.ml                        |   4 +-
+ plugins/rte/src/visit.ml                      |   2 +-
+ .../tests/basic/float_to_int_typedef_enum.c   |  33 +++++
+ .../basic/oracle/float_to_int.0.res.oracle    |   7 +-
+ .../float_to_int_typedef_enum.0.res.oracle    | 114 ++++++++++++++++++
+ .../tests/manual/oracle/float.0.res.oracle    |   4 +-
+ src/kernel/services/ast_data/alarms.ml        |   2 +-
+ .../services/ast_queries/logic_utils.ml       |   2 +-
+ .../oracle/float_gcc_builtins.3.res.oracle    |   2 +-
+ .../oracle/float_gcc_builtins.4.res.oracle    |   2 +-
+ 15 files changed, 256 insertions(+), 109 deletions(-)
+ create mode 100644 plugins/rte/tests/basic/float_to_int_typedef_enum.c
+ create mode 100644 plugins/rte/tests/basic/oracle/float_to_int_typedef_enum.0.res.oracle
+
+diff --git a/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c b/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c
+index 32ad66b7bb..a7c3dfde10 100644
+--- a/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c
++++ b/plugins/e-acsl/tests/arith/oracle/gen_neg_rte_int.0.c
+@@ -8,69 +8,36 @@ extern  __attribute__((__FC_BUILTIN__)) int __e_acsl_sound_verdict;
+ 
+ char c;
+ float f;
++void __e_acsl_globals_init(void)
++{
++  static char __e_acsl_already_run = 0;
++  if (! __e_acsl_already_run) {
++    __e_acsl_already_run = 1;
++    __e_acsl_store_block((void *)(& f),4UL);
++    __e_acsl_full_init((void *)(& f));
++  }
++  return;
++}
++
++void __e_acsl_globals_clean(void)
++{
++  __e_acsl_delete_block((void *)(& f));
++  return;
++}
++
+ void main(void)
+ {
+   __e_acsl_memory_init((int *)0,(char ***)0,8UL);
+-  {
+-    __e_acsl_mpq_t __gen_e_acsl_;
+-    __e_acsl_mpq_t __gen_e_acsl__2;
+-    __e_acsl_mpq_t __gen_e_acsl__3;
+-    __e_acsl_mpq_t __gen_e_acsl_add;
+-    int __gen_e_acsl_lt;
+-    __e_acsl_mpq_t __gen_e_acsl__4;
+-    int __gen_e_acsl_lt_2;
+-    __e_acsl_assert_data_t __gen_e_acsl_assert_data = {.values = (void *)0};
+-    __gmpq_init(__gen_e_acsl_);
+-    __gmpq_set_str(__gen_e_acsl_,"-129",10);
+-    __gmpq_init(__gen_e_acsl__2);
+-    __gmpq_set_d(__gen_e_acsl__2,(double)f);
+-    __gmpq_init(__gen_e_acsl__3);
+-    __gmpq_set_d(__gen_e_acsl__3,0.5);
+-    __gmpq_init(__gen_e_acsl_add);
+-    __gmpq_add(__gen_e_acsl_add,
+-               (__e_acsl_mpq_struct const *)(__gen_e_acsl__2),
+-               (__e_acsl_mpq_struct const *)(__gen_e_acsl__3));
+-    __gen_e_acsl_lt = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_),
+-                                 (__e_acsl_mpq_struct const *)(__gen_e_acsl_add));
+-    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data,"f",f);
+-    __gen_e_acsl_assert_data.blocking = 1;
+-    __gen_e_acsl_assert_data.kind = "Assertion";
+-    __gen_e_acsl_assert_data.pred_txt = "-129 < (double)f + 0.5";
+-    __gen_e_acsl_assert_data.file = "neg_rte_int.c";
+-    __gen_e_acsl_assert_data.fct = "main";
+-    __gen_e_acsl_assert_data.line = 10;
+-    __gen_e_acsl_assert_data.name = "rte/float_to_int";
+-    __e_acsl_assert(__gen_e_acsl_lt < 0,& __gen_e_acsl_assert_data);
+-    __e_acsl_assert_clean(& __gen_e_acsl_assert_data);
+-    __e_acsl_assert_data_t __gen_e_acsl_assert_data_2 =
+-      {.values = (void *)0};
+-    __gmpq_init(__gen_e_acsl__4);
+-    __gmpq_set_str(__gen_e_acsl__4,"128",10);
+-    __gen_e_acsl_lt_2 = __gmpq_cmp((__e_acsl_mpq_struct const *)(__gen_e_acsl_add),
+-                                   (__e_acsl_mpq_struct const *)(__gen_e_acsl__4));
+-    __e_acsl_assert_register_float(& __gen_e_acsl_assert_data_2,"f",f);
+-    __gen_e_acsl_assert_data_2.blocking = 1;
+-    __gen_e_acsl_assert_data_2.kind = "Assertion";
+-    __gen_e_acsl_assert_data_2.pred_txt = "(double)f + 0.5 < 128";
+-    __gen_e_acsl_assert_data_2.file = "neg_rte_int.c";
+-    __gen_e_acsl_assert_data_2.fct = "main";
+-    __gen_e_acsl_assert_data_2.line = 10;
+-    __gen_e_acsl_assert_data_2.name = "rte/float_to_int";
+-    __e_acsl_assert(__gen_e_acsl_lt_2 < 0,& __gen_e_acsl_assert_data_2);
+-    __e_acsl_assert_clean(& __gen_e_acsl_assert_data_2);
+-    __gmpq_clear(__gen_e_acsl_);
+-    __gmpq_clear(__gen_e_acsl__2);
+-    __gmpq_clear(__gen_e_acsl__3);
+-    __gmpq_clear(__gen_e_acsl_add);
+-    __gmpq_clear(__gen_e_acsl__4);
+-  }
++  __e_acsl_globals_init();
+   /*@ assert
+         rte: is_nan_or_infinite:
+           \is_finite(\add_double((double)f, (double)0.5));
+   */
+-  /*@ assert rte: float_to_int: (double)f + 0.5 < 128; */
+-  /*@ assert rte: float_to_int: -129 < (double)f + 0.5; */
++  /*@ assert rte: float_to_int: \add_double((double)f, (double)0.5) < 128; */
++  /*@ assert rte: float_to_int: -129 < \add_double((double)f, (double)0.5);
++  */
+   c = (char)((double)f + 0.5);
++  __e_acsl_globals_clean();
+   __e_acsl_memory_clean();
+   return;
+ }
+diff --git a/plugins/e-acsl/tests/arith/oracle/neg_rte_int.0.res.oracle b/plugins/e-acsl/tests/arith/oracle/neg_rte_int.0.res.oracle
+index da303873a6..2cf68abe95 100644
+--- a/plugins/e-acsl/tests/arith/oracle/neg_rte_int.0.res.oracle
++++ b/plugins/e-acsl/tests/arith/oracle/neg_rte_int.0.res.oracle
+@@ -8,5 +8,3 @@
+   is not yet supported.
+   Ignoring annotation.
+ [e-acsl] translation done in project "e-acsl".
+-[eva:alarm] neg_rte_int.c:10: Warning: 
+-  function __e_acsl_assert, behavior blocking: precondition got status unknown.
+diff --git a/plugins/eva/tests/idct/oracle/ieee_1180_1990.0.res.oracle b/plugins/eva/tests/idct/oracle/ieee_1180_1990.0.res.oracle
+index 0d52e5151a..a107c418fd 100644
+--- a/plugins/eva/tests/idct/oracle/ieee_1180_1990.0.res.oracle
++++ b/plugins/eva/tests/idct/oracle/ieee_1180_1990.0.res.oracle
+@@ -241,18 +241,18 @@
+   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ [eva:alarm] ieee_1180_1990.c:122: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -2147483649 < tmp2[i][j] + 0.5;
++  assert -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+ [eva:alarm] ieee_1180_1990.c:122: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert tmp2[i][j] + 0.5 < 2147483648;
++  assert \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+ [eva:alarm] ieee_1180_1990.c:124: Warning: 
+   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ [eva:alarm] ieee_1180_1990.c:124: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -2147483649 < tmp2[i][j] - 0.5;
++  assert -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+ [eva:alarm] ieee_1180_1990.c:124: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert tmp2[i][j] - 0.5 < 2147483648;
++  assert \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+ [eva:partition] ieee_1180_1990.c:111: starting to merge loop iterations
+ [eva:progress] Recording results for IEEE_1180_1990_dctf
+ [eva:progress] Done for function IEEE_1180_1990_dctf
+@@ -334,18 +334,18 @@
+   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ [eva:alarm] ieee_1180_1990.c:163: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -2147483649 < tmp2[i][j] + 0.5;
++  assert -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+ [eva:alarm] ieee_1180_1990.c:163: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert tmp2[i][j] + 0.5 < 2147483648;
++  assert \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+ [eva:alarm] ieee_1180_1990.c:165: Warning: 
+   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ [eva:alarm] ieee_1180_1990.c:165: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -2147483649 < tmp2[i][j] - 0.5;
++  assert -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+ [eva:alarm] ieee_1180_1990.c:165: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert tmp2[i][j] - 0.5 < 2147483648;
++  assert \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+ [eva:partition] ieee_1180_1990.c:152: starting to merge loop iterations
+ [eva:progress] Recording results for IEEE_1180_1990_idctf
+ [eva:progress] Done for function IEEE_1180_1990_idctf
+@@ -1446,20 +1446,28 @@
+             By RedundantAlarms, with pending:
+              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 117)
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 122)
+-            assert Eva: float_to_int: -2147483649 < tmp2[i][j] + 0.5;
++            assert
++              Eva: float_to_int:
++                -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+             tried with Eva.
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 122)
+-            assert Eva: float_to_int: tmp2[i][j] + 0.5 < 2147483648;
++            assert
++              Eva: float_to_int:
++                \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+             tried with Eva.
+ [ Partial ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 124)
+             assert Eva: initialization: \initialized(&tmp2[i][j]);
+             By RedundantAlarms, with pending:
+              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 117)
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 124)
+-            assert Eva: float_to_int: -2147483649 < tmp2[i][j] - 0.5;
++            assert
++              Eva: float_to_int:
++                -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+             tried with Eva.
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 124)
+-            assert Eva: float_to_int: tmp2[i][j] - 0.5 < 2147483648;
++            assert
++              Eva: float_to_int:
++                \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+             tried with Eva.
+ [  Valid  ] Instance of 'Pre-condition 'finite_arg'' at call 'sqrt' ("ieee_1180_1990.c", line 100)
+ 
+@@ -1506,20 +1514,28 @@
+             By RedundantAlarms, with pending:
+              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 158)
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 163)
+-            assert Eva: float_to_int: -2147483649 < tmp2[i][j] + 0.5;
++            assert
++              Eva: float_to_int:
++                -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+             tried with Eva.
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 163)
+-            assert Eva: float_to_int: tmp2[i][j] + 0.5 < 2147483648;
++            assert
++              Eva: float_to_int:
++                \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+             tried with Eva.
+ [ Partial ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 165)
+             assert Eva: initialization: \initialized(&tmp2[i][j]);
+             By RedundantAlarms, with pending:
+              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 158)
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 165)
+-            assert Eva: float_to_int: -2147483649 < tmp2[i][j] - 0.5;
++            assert
++              Eva: float_to_int:
++                -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+             tried with Eva.
+ [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 165)
+-            assert Eva: float_to_int: tmp2[i][j] - 0.5 < 2147483648;
++            assert
++              Eva: float_to_int:
++                \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+             tried with Eva.
+ [  Valid  ] Instance of 'Pre-condition 'finite_arg'' at call 'sqrt' ("ieee_1180_1990.c", line 140)
+ 
+diff --git a/plugins/eva/tests/idct/oracle_multidim/ieee_1180_1990.0.res.oracle b/plugins/eva/tests/idct/oracle_multidim/ieee_1180_1990.0.res.oracle
+index bb08f5d1c0..941549e96a 100644
+--- a/plugins/eva/tests/idct/oracle_multidim/ieee_1180_1990.0.res.oracle
++++ b/plugins/eva/tests/idct/oracle_multidim/ieee_1180_1990.0.res.oracle
+@@ -62,18 +62,18 @@
+ <   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ < [eva:alarm] ieee_1180_1990.c:122: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert -2147483649 < tmp2[i][j] + 0.5;
++<   assert -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+ < [eva:alarm] ieee_1180_1990.c:122: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert tmp2[i][j] + 0.5 < 2147483648;
++<   assert \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+ < [eva:alarm] ieee_1180_1990.c:124: Warning: 
+ <   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ < [eva:alarm] ieee_1180_1990.c:124: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert -2147483649 < tmp2[i][j] - 0.5;
++<   assert -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+ < [eva:alarm] ieee_1180_1990.c:124: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert tmp2[i][j] - 0.5 < 2147483648;
++<   assert \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+ 318,319d247
+ < [eva:alarm] ieee_1180_1990.c:150: Warning: 
+ <   accessing uninitialized left-value. assert \initialized(&tmp1[i][j]);
+@@ -90,18 +90,18 @@
+ <   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ < [eva:alarm] ieee_1180_1990.c:163: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert -2147483649 < tmp2[i][j] + 0.5;
++<   assert -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+ < [eva:alarm] ieee_1180_1990.c:163: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert tmp2[i][j] + 0.5 < 2147483648;
++<   assert \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+ < [eva:alarm] ieee_1180_1990.c:165: Warning: 
+ <   accessing uninitialized left-value. assert \initialized(&tmp2[i][j]);
+ < [eva:alarm] ieee_1180_1990.c:165: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert -2147483649 < tmp2[i][j] - 0.5;
++<   assert -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+ < [eva:alarm] ieee_1180_1990.c:165: Warning: 
+ <   overflow in conversion from floating-point to integer.
+-<   assert tmp2[i][j] - 0.5 < 2147483648;
++<   assert \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+ 355d258
+ < [eva:signed-overflow] idct.c:129: Warning: 2's complement assumed for overflow
+ 357a261,262
+@@ -312,7 +312,7 @@
+ < [    -    ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 109)
+ <             assert Eva: initialization: \initialized(&tmp1[i][j]);
+ <             tried with Eva.
+-1430,1463d1220
++1430,1471d1220
+ < [    -    ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 116)
+ <             assert Eva: initialization: \initialized(&tmp2[i][j]);
+ <             tried with Eva.
+@@ -332,26 +332,34 @@
+ <             By RedundantAlarms, with pending:
+ <              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 117)
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 122)
+-<             assert Eva: float_to_int: -2147483649 < tmp2[i][j] + 0.5;
++<             assert
++<               Eva: float_to_int:
++<                 -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+ <             tried with Eva.
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 122)
+-<             assert Eva: float_to_int: tmp2[i][j] + 0.5 < 2147483648;
++<             assert
++<               Eva: float_to_int:
++<                 \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+ <             tried with Eva.
+ < [ Partial ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 124)
+ <             assert Eva: initialization: \initialized(&tmp2[i][j]);
+ <             By RedundantAlarms, with pending:
+ <              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 117)
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 124)
+-<             assert Eva: float_to_int: -2147483649 < tmp2[i][j] - 0.5;
++<             assert
++<               Eva: float_to_int:
++<                 -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+ <             tried with Eva.
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 124)
+-<             assert Eva: float_to_int: tmp2[i][j] - 0.5 < 2147483648;
++<             assert
++<               Eva: float_to_int:
++<                 \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+ <             tried with Eva.
+-1484,1486d1240
++1492,1494d1240
+ < [    -    ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 150)
+ <             assert Eva: initialization: \initialized(&tmp1[i][j]);
+ <             tried with Eva.
+-1490,1523d1243
++1498,1539d1243
+ < [    -    ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 157)
+ <             assert Eva: initialization: \initialized(&tmp2[i][j]);
+ <             tried with Eva.
+@@ -371,22 +379,30 @@
+ <             By RedundantAlarms, with pending:
+ <              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 158)
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 163)
+-<             assert Eva: float_to_int: -2147483649 < tmp2[i][j] + 0.5;
++<             assert
++<               Eva: float_to_int:
++<                 -2147483649 < \add_double(tmp2[i][j], (double)0.5);
+ <             tried with Eva.
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 163)
+-<             assert Eva: float_to_int: tmp2[i][j] + 0.5 < 2147483648;
++<             assert
++<               Eva: float_to_int:
++<                 \add_double(tmp2[i][j], (double)0.5) < 2147483648;
+ <             tried with Eva.
+ < [ Partial ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 165)
+ <             assert Eva: initialization: \initialized(&tmp2[i][j]);
+ <             By RedundantAlarms, with pending:
+ <              - Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 158)
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 165)
+-<             assert Eva: float_to_int: -2147483649 < tmp2[i][j] - 0.5;
++<             assert
++<               Eva: float_to_int:
++<                 -2147483649 < \sub_double(tmp2[i][j], (double)0.5);
+ <             tried with Eva.
+ < [    -    ] Assertion 'Eva,float_to_int' ("ieee_1180_1990.c", line 165)
+-<             assert Eva: float_to_int: tmp2[i][j] - 0.5 < 2147483648;
++<             assert
++<               Eva: float_to_int:
++<                 \sub_double(tmp2[i][j], (double)0.5) < 2147483648;
+ <             tried with Eva.
+-1623,1639c1343,1349
++1639,1655c1343,1349
+ < [ Partial ] Assertion 'Eva,initialization' ("ieee_1180_1990.c", line 358)
+ <             assert Eva: initialization: \initialized(&res[i].pmse[j][k]);
+ <             By RedundantAlarms, with pending:
+@@ -412,7 +428,7 @@
+ >             reachability of stmt ieee_1180_1990.c:196 in main
+ >             by Eva.
+ > [  Dead   ] Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 238)' at call 'printf_va_1' ("ieee_1180_1990.c", line 195)
+-1643,1644c1353,1356
++1659,1660c1353,1356
+ <             by Eva.
+ < [  Valid  ] Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 238)' at call 'printf_va_2' ("ieee_1180_1990.c", line 196)
+ ---
+@@ -420,18 +436,18 @@
+ >             By Eva because:
+ >              - Unreachable call 'printf_va_1' ("ieee_1180_1990.c", line 195)
+ > [  Dead   ] Instance of 'Pre-condition ("FRAMAC_SHARE/libc/stdio.h", line 238)' at call 'printf_va_2' ("ieee_1180_1990.c", line 196)
+-1648c1360,1362
++1664c1360,1362
+ <             by Eva.
+ ---
+ >             Locally valid, but unreachable.
+ >             By Eva because:
+ >              - Unreachable call 'printf_va_2' ("ieee_1180_1990.c", line 196)
+-1705,1706c1419
++1721,1722c1419
+ <     36 Completely validated
+ <     16 Locally validated
+ ---
+ >     34 Completely validated
+-1708,1709c1421,1424
++1724,1725c1421,1424
+ <     56 To be validated
+ <    160 Total
+ ---
+diff --git a/plugins/eva/tests/value/oracle/overflow_cast_float_int.0.res.oracle b/plugins/eva/tests/value/oracle/overflow_cast_float_int.0.res.oracle
+index b5653a3d5b..26e1d4fc21 100644
+--- a/plugins/eva/tests/value/oracle/overflow_cast_float_int.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/overflow_cast_float_int.0.res.oracle
+@@ -9,7 +9,7 @@
+   assert vf1 < 2147483648;
+ [eva:alarm] overflow_cast_float_int.i:20: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -2147483649 < -2147483649.5;
++  assert -2147483649 < \neg_double((double)2147483649.5);
+ [eva:alarm] overflow_cast_float_int.i:24: Warning: 
+   overflow in conversion from floating-point to integer.
+   assert -2147483649 < dd;
+diff --git a/plugins/rte/src/rte.ml b/plugins/rte/src/rte.ml
+index 9ce4713759..1c69be5a0b 100644
+--- a/plugins/rte/src/rte.ml
++++ b/plugins/rte/src/rte.ml
+@@ -356,8 +356,8 @@ let downcast_assertion ~remove_trivial ~on_alarm (dst_type, exp) =
+ (* assertion for casting a floating-point value to an integer *)
+ let float_to_int_assertion ~remove_trivial ~on_alarm (ty, exp) =
+   let e_typ = Ast_types.C.unroll (Cil.typeOf exp) in
+-  match e_typ.tnode, ty.tnode with
+-  | TFloat _, TInt ikind ->
++  match e_typ.tnode, Ast_types.C.unroll_node ty with
++  | TFloat _, (TInt ikind | TEnum { ekind = ikind }) ->
+     let signed = Cil.isSigned ikind in
+     let size = Cil.bitsSizeOfBitfield ty in
+     let largest = Cil.max_unsigned_number size in
+diff --git a/plugins/rte/src/visit.ml b/plugins/rte/src/visit.ml
+index 48b7e66175..439521b44e 100644
+--- a/plugins/rte/src/visit.ml
++++ b/plugins/rte/src/visit.ml
+@@ -338,7 +338,7 @@ class annot_visitor kf flags on_alarm = object (self)
+              if signed && self#do_signed_downcast ()
+              then self#mark_to_skip e;
+ 
+-           | TInt _, TFloat _ ->
++           | (TInt _ | TEnum _), TFloat _ ->
+              if self#do_float_to_int () then
+                self#generate_assertion Rte.float_to_int_assertion (ty, e)
+ 
+diff --git a/plugins/rte/tests/basic/float_to_int_typedef_enum.c b/plugins/rte/tests/basic/float_to_int_typedef_enum.c
+new file mode 100644
+index 0000000000..51971a975b
+--- /dev/null
++++ b/plugins/rte/tests/basic/float_to_int_typedef_enum.c
+@@ -0,0 +1,33 @@
++/* run.config
++   STDOPT: #" -rte-float-to-int -print -machdep x86_64"
++*/
++
++#include <stdint.h>
++
++typedef int myint;
++
++enum E { A, B };
++typedef enum E myenum;
++
++enum SE { NEG = -1, POS = 1 };
++
++myint cast_typedef(double d) { return (myint)d; }
++
++int32_t init_stdint(double d) {
++  int32_t x = d;
++  return x;
++}
++
++uint8_t cast_uint8(float d) { return (uint8_t)d; }
++
++enum E cast_enum(double d) { return (enum E)d; }
++
++myenum cast_typedef_enum(double d) { return (myenum)d; }
++
++enum SE cast_signed_enum(double d) { return (enum SE)d; }
++
++int cast_float_sum(float a) { return (int)(a + 64.0f); }
++
++long long cast_double_sum(double d) { return (long long)(d + 512.0); }
++
++int cast_neg_float(float a) { return (int)(-a); }
+diff --git a/plugins/rte/tests/basic/oracle/float_to_int.0.res.oracle b/plugins/rte/tests/basic/oracle/float_to_int.0.res.oracle
+index 6f8fff9407..5983313a3d 100644
+--- a/plugins/rte/tests/basic/oracle/float_to_int.0.res.oracle
++++ b/plugins/rte/tests/basic/oracle/float_to_int.0.res.oracle
+@@ -6,7 +6,8 @@
+ [rte] float_to_int.c:14: Warning: 
+   guaranteed RTE: assert float_to_int: 258. < 128;
+ [rte] float_to_int.c:16: Warning: 
+-  guaranteed RTE: assert float_to_int: -2147483649 < -2147483649.5;
++  guaranteed RTE:
++  assert float_to_int: -2147483649 < \neg_double((double)2147483649.5);
+ /* Generated by Frama-C */
+ void main(void)
+ {
+@@ -26,7 +27,9 @@ void main(void)
+   /*@ assert rte: float_to_int: 258. < 128; */
+   char ci3 = (char)258.;
+   int ci4 = (int)2147483647.5;
+-  /*@ assert rte: float_to_int: -2147483649 < -2147483649.5; */
++  /*@ assert
++        rte: float_to_int: -2147483649 < \neg_double((double)2147483649.5);
++  */
+   int ci5 = (int)(- 2147483649.5);
+   return;
+ }
+diff --git a/plugins/rte/tests/basic/oracle/float_to_int_typedef_enum.0.res.oracle b/plugins/rte/tests/basic/oracle/float_to_int_typedef_enum.0.res.oracle
+new file mode 100644
+index 0000000000..bdc4f371fa
+--- /dev/null
++++ b/plugins/rte/tests/basic/oracle/float_to_int_typedef_enum.0.res.oracle
+@@ -0,0 +1,114 @@
++[kernel] Parsing float_to_int_typedef_enum.c (with preprocessing)
++[rte:annot] annotating function cast_double_sum
++[rte:annot] annotating function cast_enum
++[rte:annot] annotating function cast_float_sum
++[rte:annot] annotating function cast_neg_float
++[rte:annot] annotating function cast_signed_enum
++[rte:annot] annotating function cast_typedef
++[rte:annot] annotating function cast_typedef_enum
++[rte:annot] annotating function cast_uint8
++[rte:annot] annotating function init_stdint
++/* Generated by Frama-C */
++#include "stdint.h"
++typedef int myint;
++enum E {
++    A = 0U,
++    B = 1U
++};
++typedef enum E myenum;
++enum SE {
++    NEG = -1,
++    POS = 1
++};
++myint cast_typedef(double d)
++{
++  myint __retres;
++  /*@ assert rte: float_to_int: d < 2147483648; */
++  /*@ assert rte: float_to_int: -2147483649 < d; */
++  __retres = (myint)d;
++  return __retres;
++}
++
++int32_t init_stdint(double d)
++{
++  /*@ assert rte: float_to_int: d < 2147483648; */
++  /*@ assert rte: float_to_int: -2147483649 < d; */
++  int32_t x = (int32_t)d;
++  return x;
++}
++
++uint8_t cast_uint8(float d)
++{
++  uint8_t __retres;
++  /*@ assert rte: float_to_int: d < 256; */
++  /*@ assert rte: float_to_int: -1 < d; */
++  __retres = (uint8_t)d;
++  return __retres;
++}
++
++enum E cast_enum(double d)
++{
++  enum E __retres;
++  /*@ assert rte: float_to_int: d < 4294967296; */
++  /*@ assert rte: float_to_int: -1 < d; */
++  __retres = (enum E)d;
++  return __retres;
++}
++
++myenum cast_typedef_enum(double d)
++{
++  myenum __retres;
++  /*@ assert rte: float_to_int: d < 4294967296; */
++  /*@ assert rte: float_to_int: -1 < d; */
++  __retres = (myenum)d;
++  return __retres;
++}
++
++enum SE cast_signed_enum(double d)
++{
++  enum SE __retres;
++  /*@ assert rte: float_to_int: d < 2147483648; */
++  /*@ assert rte: float_to_int: -2147483649 < d; */
++  __retres = (enum SE)d;
++  return __retres;
++}
++
++int cast_float_sum(float a)
++{
++  int __retres;
++  /*@ assert rte: is_nan_or_infinite: \is_finite(\add_float(a, 64.0f)); */
++  /*@ assert rte: float_to_int: \add_float(a, 64.0f) < 2147483648; */
++  /*@ assert rte: float_to_int: -2147483649 < \add_float(a, 64.0f); */
++  __retres = (int)(a + 64.0f);
++  return __retres;
++}
++
++long long cast_double_sum(double d)
++{
++  long long __retres;
++  /*@ assert
++        rte: is_nan_or_infinite: \is_finite(\add_double(d, (double)512.0));
++  */
++  /*@ assert
++        rte: float_to_int:
++          \add_double(d, (double)512.0) < 9223372036854775808;
++  */
++  /*@ assert
++        rte: float_to_int:
++          -9223372036854775809 < \add_double(d, (double)512.0);
++  */
++  __retres = (long long)(d + 512.0);
++  return __retres;
++}
++
++int cast_neg_float(float a)
++{
++  int __retres;
++  /*@ assert rte: is_nan_or_infinite: \is_finite(a); */
++  /*@ assert rte: float_to_int: \neg_float(a) < 2147483648; */
++  /*@ assert rte: float_to_int: -2147483649 < \neg_float(a); */
++  __retres = (int)(- a);
++  return __retres;
++}
++
++
+diff --git a/plugins/rte/tests/manual/oracle/float.0.res.oracle b/plugins/rte/tests/manual/oracle/float.0.res.oracle
+index 0eb2d2a724..5f525fee63 100644
+--- a/plugins/rte/tests/manual/oracle/float.0.res.oracle
++++ b/plugins/rte/tests/manual/oracle/float.0.res.oracle
+@@ -3,8 +3,8 @@
+ /* Generated by Frama-C */
+ int f(float v)
+ {
+-  /*@ assert rte: float_to_int: v + 3.0f < 2147483648; */
+-  /*@ assert rte: float_to_int: -2147483649 < v + 3.0f; */
++  /*@ assert rte: float_to_int: \add_float(v, 3.0f) < 2147483648; */
++  /*@ assert rte: float_to_int: -2147483649 < \add_float(v, 3.0f); */
+   int i = (int)(v + 3.0f);
+   return i;
+ }
+diff --git a/src/kernel/services/ast_data/alarms.ml b/src/kernel/services/ast_data/alarms.ml
+index e058f59db6..eb16ce11f2 100644
+--- a/src/kernel/services/ast_data/alarms.ml
++++ b/src/kernel/services/ast_data/alarms.ml
+@@ -591,7 +591,7 @@ let create_predicate ?(loc=Kernel.gen_loc) alarm =
+     | Float_to_int(e, n, bound) ->
+       (* n < e or e < n according to bound *)
+       let loc = best_loc ~loc e.eloc in
+-      let te = overflowed_expr_to_term ~loc e in
++      let te = Logic_utils.expr_to_term ~coerce:`Always e in
+       let t = Logic_const.tlogic_coerce ~loc te Lreal in
+       let n =
+         (match bound with
+diff --git a/src/kernel/services/ast_queries/logic_utils.ml b/src/kernel/services/ast_queries/logic_utils.ml
+index 02ad4d0455..697893e33a 100644
+--- a/src/kernel/services/ast_queries/logic_utils.ml
++++ b/src/kernel/services/ast_queries/logic_utils.ml
+@@ -628,7 +628,7 @@ let rec expr_to_term ?(coerce:[`Always|`Never|`Minimize_cast]=`Never) e =
+     | UnOp(op, a, _) ->
+       begin match get_float_unop op typ with
+         | Some phi ->
+-          let va = expr_to_term ~coerce:`Always a in
++          let va = expr_to_term a in
+           Tapp(phi,[],[va]) , ctyp
+         | None ->
+           let va = expr_to_term ~coerce:`Always a in
+diff --git a/tests/libc/oracle/float_gcc_builtins.3.res.oracle b/tests/libc/oracle/float_gcc_builtins.3.res.oracle
+index e05ecc1fbc..47e446c8d8 100644
+--- a/tests/libc/oracle/float_gcc_builtins.3.res.oracle
++++ b/tests/libc/oracle/float_gcc_builtins.3.res.oracle
+@@ -106,4 +106,4 @@
+   assert inf_cst < 2147483648;
+ [eva:alarm] float_gcc_builtins.c:134: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -inf_cst < 2147483648;
++  assert \neg_float32(inf_cst) < 2147483648;
+diff --git a/tests/libc/oracle/float_gcc_builtins.4.res.oracle b/tests/libc/oracle/float_gcc_builtins.4.res.oracle
+index 30fa6555d7..98d2d6af35 100644
+--- a/tests/libc/oracle/float_gcc_builtins.4.res.oracle
++++ b/tests/libc/oracle/float_gcc_builtins.4.res.oracle
+@@ -103,4 +103,4 @@
+   Calling undeclared function __builtin_isnan. Old style K&R code?
+ [eva:alarm] float_gcc_builtins.c:134: Warning: 
+   overflow in conversion from floating-point to integer.
+-  assert -inf_cst < 2147483648;
++  assert \neg_float64(inf_cst) < 2147483648;
+-- 
+2.47.3
+

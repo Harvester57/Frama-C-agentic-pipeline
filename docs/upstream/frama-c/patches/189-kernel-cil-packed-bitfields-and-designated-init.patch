@@ -1,0 +1,217 @@
+From 9de3a5cd90c0f07b3a52f6bc85d879f26dfb5460 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:16:34 +0000
+Subject: [PATCH] [kernel] fix packed bit-field layout and designated brace
+ re-initialization
+
+---
+ src/kernel/internals/typing/cabs2cil.ml       |  4 ++
+ src/kernel/services/ast_queries/cil.ml        | 24 +++++---
+ ...cked_bitfields_and_desig_init.0.res.oracle | 57 +++++++++++++++++++
+ tests/misc/packed_bitfields_and_desig_init.c  | 49 ++++++++++++++++
+ 4 files changed, 127 insertions(+), 7 deletions(-)
+ create mode 100644 tests/misc/oracle/packed_bitfields_and_desig_init.0.res.oracle
+ create mode 100644 tests/misc/packed_bitfields_and_desig_init.c
+
+diff --git a/src/kernel/internals/typing/cabs2cil.ml b/src/kernel/internals/typing/cabs2cil.ml
+index 4ab0f4ae98..204d27fd57 100644
+--- a/src/kernel/internals/typing/cabs2cil.ml
++++ b/src/kernel/internals/typing/cabs2cil.ml
+@@ -8054,6 +8054,7 @@ and doInit local_env asconst preinit so acc initl =
+     let leno = integerArrayLength leno in
+     so'.stack <- [InArray(so'.curOff, bt, leno, ref 0)];
+     normalSubobj so';
++    let preinit = setOneInit preinit so'.curOff NoInitPre in
+     let acc', preinit', initl' =
+       doInit local_env asconst preinit so' acc charinits in
+     if initl' <> [] then
+@@ -8127,6 +8128,7 @@ and doInit local_env asconst preinit so acc initl =
+     let leno = integerArrayLength leno in
+     so'.stack <- [InArray(so'.curOff, bt, leno, ref 0)];
+     normalSubobj so';
++    let preinit = setOneInit preinit so'.curOff NoInitPre in
+     let acc', preinit', initl' =
+       doInit local_env asconst preinit so' acc charinits
+     in
+@@ -8217,6 +8219,7 @@ and doInit local_env asconst preinit so acc initl =
+            no need to change the chunk.*)
+         acc, preinit', []
+       | _ ->
++        let preinit = setOneInit preinit so'.curOff NoInitPre in
+         doInit local_env asconst preinit so' acc initl
+     in
+     if initl' <> [] then
+@@ -8273,6 +8276,7 @@ and doInit local_env asconst preinit so acc initl =
+         let preinit' = setOneInit preinit so'.curOff (empty_preinit()) in
+         acc, preinit', []
+       | _ ->
++        let preinit = setOneInit preinit so'.curOff NoInitPre in
+         doInit local_env asconst preinit so' acc initl
+     in
+     if initl' <> [] then
+diff --git a/src/kernel/services/ast_queries/cil.ml b/src/kernel/services/ast_queries/cil.ml
+index e3412a1483..8e4802f552 100644
+--- a/src/kernel/services/ast_queries/cil.ml
++++ b/src/kernel/services/ast_queries/cil.ml
+@@ -3352,23 +3352,33 @@ and offsetOfFieldAcc ~last ~(fi: fieldinfo) ~(sofar: offsetAcc) : offsetAcc =
+ and offsetOfFieldAcc_GCC last (fi: fieldinfo) (sofar: offsetAcc) : offsetAcc =
+   (* field type *)
+   let ftype = Ast_types.C.unroll fi.ftype in
++  let fieldIsPacked =
++    Ast_attributes.(
++      (contains "packed" fi.fattr || contains "packed" fi.fcomp.cattr)
++      && not (contains "aligned" fi.fattr))
++  in
+   let ftypeAlign = 8 * bytesAlignOfField ~standard_or_gcc:`Standard fi in
+   let ftypeBits = (if last then bitsSizeOfEmptyArray else bitsSizeOf) ftype in
+   match ftype, fi.fbitfield with
+-  (* A width of 0 means that we must end the current packing. It seems that
+-   * GCC pads only up to the alignment boundary for the type of this field.
+-   * *)
++  (* A width of 0 means that we must end the current packing. GCC pads up to
++   * the alignment boundary for the type of this field, even in a packed
++   * struct. *)
+   | _, Some 0 ->
+-    let firstFree      = addTrailing sofar.oaFirstFree ftypeAlign in
++    let zeroAlign =
++      if fieldIsPacked then 8 * bytesAlignOf ~standard_or_gcc:`Standard fi.ftype
++      else ftypeAlign
++    in
++    let firstFree      = addTrailing sofar.oaFirstFree zeroAlign in
+     { oaFirstFree      = firstFree;
+       oaLastFieldStart = firstFree;
+       oaLastFieldWidth = 0;
+       oaPrevBitPack    = None }
+ 
+-  (* A bitfield cannot span more alignment boundaries of its type than the
+-   * type itself *)
++  (* A non-packed bitfield cannot span more alignment boundaries of its type
++   * than the type itself. Packed bitfields are placed at the next free bit. *)
+   | _, Some wdthis
+-    when (sofar.oaFirstFree + wdthis + ftypeAlign - 1) / ftypeAlign
++    when (not fieldIsPacked)
++      && (sofar.oaFirstFree + wdthis + ftypeAlign - 1) / ftypeAlign
+          - sofar.oaFirstFree / ftypeAlign > ftypeBits / ftypeAlign ->
+     let start = addTrailing sofar.oaFirstFree ftypeAlign in
+     { oaFirstFree      = start + wdthis;
+diff --git a/tests/misc/oracle/packed_bitfields_and_desig_init.0.res.oracle b/tests/misc/oracle/packed_bitfields_and_desig_init.0.res.oracle
+new file mode 100644
+index 0000000000..4b92e136ea
+--- /dev/null
++++ b/tests/misc/oracle/packed_bitfields_and_desig_init.0.res.oracle
+@@ -0,0 +1,57 @@
++[kernel] Parsing packed_bitfields_and_desig_init.c (with preprocessing)
++[kernel:typing:addr-of-packed-field] Warning: 
++  taking address of packed member of 'P1' may result in an unaligned pointer value
++[kernel:typing:addr-of-packed-field] Warning: 
++  taking address of packed member of 'P2' may result in an unaligned pointer value
++[eva] Analyzing a complete application starting at main
++[eva:initial-state] Values of globals at initialization
++  g_p1 ∈ {0}
++  g_p3 ∈ {0}
++  g1.a ∈ {0}
++    .b[0] ∈ {7}
++    .b[1..2] ∈ {0}
++  g2.p.x ∈ {1}
++    {.p.y; .z} ∈ {0}
++  g3[0][0] ∈ {2}
++    {[0][1]; [1][0..1]} ∈ {0}
++  g4.s[0] ∈ {97}
++    .s[1..3] ∈ {0}
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  g_p1{.a; .[bits 8 to 31]} ∈ {0}
++      .b ∈ {7}
++  g_p3{.a; .b} ∈ {0}
++      .c ∈ {3}
++  sz1 ∈ {5}
++  ob1 ∈ {4}
++  sz2 ∈ {9}
++  ob2 ∈ {8}
++  sz3 ∈ {5}
++  byte1 ∈ {0}
++  c3 ∈ {3}
++  l1.a ∈ {0}
++    .b[0] ∈ {7}
++    .b[1..2] ∈ {0}
++  g1b0 ∈ {7}
++  g1b1 ∈ {0}
++  g2py ∈ {0}
++  g3_01 ∈ {0}
++  g4s2 ∈ {0}
++  l1b1 ∈ {0}
++  __retres ∈ {0}
++[eva:summary] ====== ANALYSIS SUMMARY ======
++  ----------------------------------------------------------------------------
++  1 function analyzed (out of 1): 100% coverage.
++  In this function, 20 statements reached (out of 20): 100% coverage.
++  ----------------------------------------------------------------------------
++  Some errors and warnings have been raised during the analysis:
++    by the Eva analyzer:      0 errors    0 warnings
++    by the Frama-C kernel:    0 errors    2 warnings
++  ----------------------------------------------------------------------------
++  0 alarms generated by the analysis.
++  ----------------------------------------------------------------------------
++  Evaluation of the logical properties reached by the analysis:
++    Assertions        2 valid     0 unknown     0 invalid      2 total
++    Preconditions     0 valid     0 unknown     0 invalid      0 total
++  100% of the logical properties reached have been proven.
++  ----------------------------------------------------------------------------
+diff --git a/tests/misc/packed_bitfields_and_desig_init.c b/tests/misc/packed_bitfields_and_desig_init.c
+new file mode 100644
+index 0000000000..d5d855c3ee
+--- /dev/null
++++ b/tests/misc/packed_bitfields_and_desig_init.c
+@@ -0,0 +1,49 @@
++/* run.config*
++   PLUGIN: @EVA_PLUGINS@
++   OPT: -machdep gcc_x86_64 -eva
++*/
++#include <stddef.h>
++
++struct __attribute__((packed)) P1 { char a; int : 0; char b; };
++struct __attribute__((packed)) P2 { char a : 3; long long : 0; char b; };
++struct __attribute__((packed)) P3 { unsigned char a : 7; unsigned b : 31; unsigned char c : 2; };
++
++struct P1 g_p1;
++struct P3 g_p3;
++
++struct I { int a; int b[3]; };
++struct P { int x; int y; };
++struct Q { struct P p; int z; };
++struct S { char s[4]; };
++
++struct I g1 = { .b[1] = 5, .b = { 7 } };
++struct Q g2 = { .p.y = 4, .p = { 1 } };
++int g3[2][2] = { [0][1] = 6, [0] = { 2 } };
++struct S g4 = { .s[2] = 'x', .s = "a" };
++
++int main(void) {
++  g_p1.b = 7;
++  g_p3.c = 3;
++  size_t sz1 = sizeof(struct P1);
++  size_t ob1 = offsetof(struct P1, b);
++  size_t sz2 = sizeof(struct P2);
++  size_t ob2 = offsetof(struct P2, b);
++  size_t sz3 = sizeof(struct P3);
++  unsigned char byte1 = ((unsigned char *)&g_p1)[1];
++  unsigned char c3 = ((unsigned char *)&g_p3)[4] >> 6;
++  /*@ check packed_ok:
++        sz1 == 5 && ob1 == 4 && sz2 == 9 && ob2 == 8 && sz3 == 5 &&
++        byte1 == 0 && c3 == 3; */
++
++  struct I l1 = { .b[1] = 5, .b = { 7 } };
++  int g1b0 = g1.b[0];
++  int g1b1 = g1.b[1];
++  int g2py = g2.p.y;
++  int g3_01 = g3[0][1];
++  int g4s2 = g4.s[2];
++  int l1b1 = l1.b[1];
++  /*@ check desig_ok:
++        g1b0 == 7 && g1b1 == 0 && g2py == 0 && g3_01 == 0 &&
++        g4s2 == 0 && l1b1 == 0; */
++  return 0;
++}
+-- 
+2.47.3
+

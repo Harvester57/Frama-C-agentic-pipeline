@@ -5,9 +5,9 @@
 - **Severity:** Two soundness bugs under `-constfold` (wrong values, erased out-of-bounds alarms, dropped volatile loads)
 - **Affected versions:** Frama-C `35.0~~dev (Bromine)`, `master` `438c6df4c2`
 - **Affected files:** `src/kernel/internals/typing/substitute_const_globals.ml` (`replace_by_zero`, lines 15–22; `vglob`, lines 44–56; `vexpr`, lines 66–95)
-- **Filing text:** [`./filing/188-kernel-cil-substitute-const-globals-issue.md`](./filing/188-kernel-cil-substitute-const-globals-issue.md)
+- **Filing text:** [`./filing/188-kernel-cil-substitute-const-globals-issue.md`](./filing/188-kernel-cil-substitute-const-globals-issue.md), [`./filing/188-kernel-cil-substitute-const-globals-mr.md`](./filing/188-kernel-cil-substitute-const-globals-mr.md)
 - **Reproducer:** [`./repro/188-kernel-cil-substitute-const-globals.sh`](./repro/188-kernel-cil-substitute-const-globals.sh) ([`index`](./repro/188-kernel-cil-substitute-const-globals-index.c), [`volatile`](./repro/188-kernel-cil-substitute-const-globals-volatile.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/188-kernel-cil-substitute-const-globals.patch`](./patches/188-kernel-cil-substitute-const-globals.patch)
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#203`, `#204`
 
 ## Diagnosis
@@ -37,4 +37,5 @@ Checked [`./README.md`](./README.md) and live `pub/frama-c` (read-only `glab api
 Verified offline (`--network=none`) in `framac-dropin-src:local` (`35.0~~dev (Bromine)`, `master` `438c6df4c2`, Debian 13, glibc 2.41, gcc 14.2.0, clang 19.1.7):
 
 - `gcc -std=c99` and `clang -std=c99` exit `0` on `index.c` (`a == 20 && c == 4`), and both emit `movl hw(%rip), %eax` in `read_hw` at `-O2 -S`.
-- [`./repro/188-kernel-cil-substitute-const-globals.sh`](./repro/188-kernel-cil-substitute-const-globals.sh) exits `1` (`RESULT: bug present (index=0, volatile=0)`).
+- [`./repro/188-kernel-cil-substitute-const-globals.sh`](./repro/188-kernel-cil-substitute-const-globals.sh) exits `1` before the patch (`RESULT: bug present (index=0, volatile=0)`) and `0` after installing [`./patches/188-kernel-cil-substitute-const-globals.patch`](./patches/188-kernel-cil-substitute-const-globals.patch) (`RESULT: fixed`).
+- New regression test `tests/misc/substitute_const_globals.c` fails on unpatched `master` and passes with the patch; `./dev/test.sh -p tests/syntax tests/misc tests/cil plugins/constant_propagation/tests` and `./dev/check-files.sh -p HEAD~1` pass with zero diffs on existing oracles (including `const_globals.c`), both standalone and stacked with patches `187`, `189`, and `190`.

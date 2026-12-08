@@ -1,0 +1,776 @@
+From d6b5f0bf771aab49d6b121e954eb2bfa17d64eba Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:44:45 +0000
+Subject: [PATCH] [eva] Fix queries, results, widen, split annotations, and
+ red-status defects
+
+---
+ .../eva/src/domains/cvalue/cvalue_queries.ml  |   3 +-
+ plugins/eva/src/legacy/eval_annots.ml         |   7 +-
+ .../partitioning/partitioning_parameters.ml   |  17 +++
+ plugins/eva/src/utils/eva_annotations.ml      |   4 +-
+ plugins/eva/src/utils/eva_results.ml          |   2 -
+ plugins/eva/src/utils/red_statuses.ml         |  28 ++---
+ plugins/eva/src/utils/results.ml              |  76 ++++++++-----
+ plugins/eva/src/utils/widen.ml                |   8 +-
+ .../queries-results-widen-red.t/callee.i      |   7 ++
+ .../utils/queries-results-widen-red.t/dune    |   8 ++
+ .../queries-results-widen-red.t/dune-project  |   3 +
+ .../queries-results-widen-red.t/red_at.i      |   6 ++
+ .../queries-results-widen-red.t/red_kglobal.i |   6 ++
+ .../queries-results-widen-red.t/results.i     |   4 +
+ .../queries-results-widen-red.t/roundtrip.i   |  12 +++
+ .../utils/queries-results-widen-red.t/run.t   |  76 +++++++++++++
+ .../test_queries_results.ml                   | 101 ++++++++++++++++++
+ .../queries-results-widen-red.t/widen_top.i   |  10 ++
+ .../eva/tests/value/backward_padded_struct.c  |  16 +++
+ .../backward_padded_struct.0.res.oracle       |  31 ++++++
+ .../oracle/split_cases_literal.0.res.oracle   |  27 +++++
+ plugins/eva/tests/value/split_cases_literal.c |   9 ++
+ 22 files changed, 412 insertions(+), 49 deletions(-)
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/callee.i
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/dune
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/dune-project
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/red_at.i
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/red_kglobal.i
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/results.i
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/roundtrip.i
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/run.t
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/test_queries_results.ml
+ create mode 100644 plugins/eva/tests/utils/queries-results-widen-red.t/widen_top.i
+ create mode 100644 plugins/eva/tests/value/backward_padded_struct.c
+ create mode 100644 plugins/eva/tests/value/oracle/backward_padded_struct.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/oracle/split_cases_literal.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/split_cases_literal.c
+
+diff --git a/plugins/eva/src/domains/cvalue/cvalue_queries.ml b/plugins/eva/src/domains/cvalue/cvalue_queries.ml
+index 8fc2b7d2a1..57088016ab 100644
+--- a/plugins/eva/src/domains/cvalue/cvalue_queries.ml
++++ b/plugins/eva/src/domains/cvalue/cvalue_queries.ml
+@@ -116,8 +116,9 @@ module Queries = struct
+     let size = Precise_locs.loc_size precise_loc in
+     let upto = succ (Int_set.get_small_cardinal()) in
+     let loc = Precise_locs.imprecise_location precise_loc in
++    let conflate_bottom = Ast_types.C.is_scalar lval.Eva_ast.typ in
+     let eval_one_loc single_loc =
+-      let v = Cvalue.Model.find state single_loc in
++      let v = Cvalue.Model.find ~conflate_bottom state single_loc in
+       Cvalue_forward.reinterpret lval.Eva_ast.typ v
+     in
+     let process_ival base ival (acc_loc, acc_val as acc) =
+diff --git a/plugins/eva/src/legacy/eval_annots.ml b/plugins/eva/src/legacy/eval_annots.ml
+index 93338bbd90..4a091fce5c 100644
+--- a/plugins/eva/src/legacy/eval_annots.ml
++++ b/plugins/eva/src/legacy/eval_annots.ml
+@@ -202,7 +202,12 @@ let mark_green_and_red () =
+         in
+         begin
+           match eval_by_callstack kf stmt p with
+-          | Eval_terms.False -> emit `False
++          | Eval_terms.False ->
++            if not (Red_statuses.is_red ip) then
++              (match Alarms.find ca with
++               | Some a -> Red_statuses.add_red_alarm (Kstmt stmt) a
++               | None -> Red_statuses.add_red_property (Kstmt stmt) ip);
++            emit `False
+           | Eval_terms.True ->
+             (* Should not happen for an alarm that has been emitted during this
+                analysis. However, this is possible for an 'old' alarm. *)
+diff --git a/plugins/eva/src/partitioning/partitioning_parameters.ml b/plugins/eva/src/partitioning/partitioning_parameters.ml
+index eb6e2a5d72..5642057625 100644
+--- a/plugins/eva/src/partitioning/partitioning_parameters.ml
++++ b/plugins/eva/src/partitioning/partitioning_parameters.ml
+@@ -131,8 +131,21 @@ struct
+     in
+     ValuePartitioning.fold add []
+ 
++  let has_logic_string term =
++    let vis = object
++      inherit Visitor.frama_c_inplace
++      method! vterm t = match t.term_node with
++        | TConst (LStr _ | LWStr _) -> raise Exit
++        | _ -> Cil.DoChildren
++    end in
++    try ignore (Visitor.visitFramacTerm vis term); false
++    with Exit -> true
++
++  exception Unsupported_string_literal
++
+   let translate_split_term = function
+     | Term term ->
++      if has_logic_string term then raise Unsupported_string_literal;
+       let exp = Logic_to_c.term_to_exp ?result:None term in
+       Partition.Expression (Eva_ast.translate_exp exp), exp.eloc
+     | Predicate pred ->
+@@ -169,6 +182,10 @@ struct
+         let term, _loc = translate_split_term term in
+         [vertex, Partition.Merge term]
+     with
++    | Unsupported_string_literal ->
++      Self.warning ~once:true ~current:true
++        "ACSL string literals are not supported in split/merge annotations; ignoring";
++      []
+     | Logic_to_c.No_conversion ->
+       warn "split/merge expressions must be valid expressions; ignoring";
+       []
+diff --git a/plugins/eva/src/utils/eva_annotations.ml b/plugins/eva/src/utils/eva_annotations.ml
+index e59dc5923d..db70dba5a6 100644
+--- a/plugins/eva/src/utils/eva_annotations.ml
++++ b/plugins/eva/src/utils/eva_annotations.ml
+@@ -230,10 +230,10 @@ struct
+   let export = function
+     | Term term -> Ext_terms [term]
+     | Predicate pred -> Ext_preds [pred]
+-    | ConditionalCases -> Ext_terms [ Logic_const.tstring "\\cases" ]
++    | ConditionalCases -> Ext_terms []
+ 
+   let import = function
+-    | Ext_terms [{term_node=TConst (LStr "\\cases")}] -> ConditionalCases
++    | Ext_terms [] -> ConditionalCases
+     | Ext_terms [term] -> Term term
+     | Ext_preds [pred] -> Predicate pred
+     | _ -> assert false
+diff --git a/plugins/eva/src/utils/eva_results.ml b/plugins/eva/src/utils/eva_results.ml
+index 930c3bf59a..910a6d38b8 100644
+--- a/plugins/eva/src/utils/eva_results.ml
++++ b/plugins/eva/src/utils/eva_results.ml
+@@ -134,8 +134,6 @@ let get_results () =
+         | None -> (* real property *) add ()
+         | Some _ -> (* alarm; do not save it here *) ()
+       end
+-    | Property.IPReachable _ ->
+-      () (* TODO: save them properly, and restore them *)
+     | _ -> add ()
+   in
+   Property_status.iter aux_ip;
+diff --git a/plugins/eva/src/utils/red_statuses.ml b/plugins/eva/src/utils/red_statuses.ml
+index 431db0e9fb..2b150c5724 100644
+--- a/plugins/eva/src/utils/red_statuses.ml
++++ b/plugins/eva/src/utils/red_statuses.ml
+@@ -83,24 +83,28 @@ let add_red_property ki (ip: Property.identified_property) =
+     add_red_ap Kglobal (Prop ip')
+   | _ -> ()
+ 
+-let is_red ip =
+-  let kinstr = Property.get_kinstr ip in
+-  let ap =
+-    match ip with
+-    | Property.IPCodeAnnot ica ->
+-      begin
+-        match Alarms.find ica.ica_ca with
+-        | Some a -> Alarm a
+-        | None -> Prop ip
+-      end
+-    | _ -> Prop ip
+-  in
++let has_red kinstr ap =
+   try
+     let map = RedStatusesTable.find kinstr in
+     let callstacks = AlarmOrProp.Map.find ap map in
+     not (Callstacks.is_empty callstacks)
+   with Not_found -> false
+ 
++let is_red ip =
++  let kinstr = Property.get_kinstr ip in
++  match ip with
++  | Property.IPCodeAnnot ica ->
++    begin
++      match Alarms.find ica.ica_ca with
++      | Some a ->
++        has_red kinstr (Alarm a)
++        || has_red Kglobal (Alarm a)
++        || has_red Kglobal (Prop ip)
++      | None ->
++        has_red kinstr (Prop ip) || has_red Kglobal (Prop ip)
++    end
++  | _ -> has_red kinstr (Prop ip) || has_red Kglobal (Prop ip)
++
+ let get_all () =
+   let gather kinstr map acc =
+     AlarmOrProp.Map.fold
+diff --git a/plugins/eva/src/utils/results.ml b/plugins/eva/src/utils/results.ml
+index 56af63322c..333193cf48 100644
+--- a/plugins/eva/src/utils/results.ml
++++ b/plugins/eva/src/utils/results.ml
+@@ -118,10 +118,9 @@ struct
+ 
+   (* Constructors *)
+ 
+-  let consolidated ~top =
+-    function
++  let consolidated = function
+     | `Bottom -> Bottom
+-    | `Top -> Consolidated top
++    | `Top -> Top
+     | `Value state -> Consolidated state
+ 
+   let by_callstack : context ->
+@@ -240,13 +239,13 @@ struct
+   let get (req : request) : (_, unrestricted_response) Response.t =
+     let open Response in
+     match req with
+-    | Cvalue state -> consolidated ~top:Engine.Dom.top  (get_from_cvalue state)
++    | Cvalue state -> consolidated (get_from_cvalue state)
+     | Point req ->
+       if req.filter <> [] || Option.is_some req.selector then
+         Response.coercion @@ get_by_callstack req
+       else
+         let state = Engine.get_state req.control_point in
+-        consolidated ~top:Engine.Dom.top state
++        consolidated state
+ 
+   let convert : 'a or_top_bottom -> 'a result = function
+     | `Top -> Result.error Top
+@@ -258,17 +257,18 @@ struct
+     | Cvalue _ -> []
+ 
+   let by_callstack = function
+-    | Cvalue _ -> assert false
++    | Cvalue _ -> []
+     | Point ctx as req ->
+       let f cs _res acc =
+         (cs, in_callstack cs req) :: acc
+       in
+       get_by_callstack ctx |> Response.fold f []
+ 
++  let is_empty req =
++    Response.is_bottom (get req)
++
+   let is_reachable req =
+-    match get req with
+-    | Bottom -> false
+-    | _ -> true
++    not (is_empty req)
+ 
+   let equality_class exp req =
+     let open Equality in
+@@ -331,26 +331,31 @@ struct
+ 
+   (* Evaluation *)
+ 
++  let eval_with_top eval req =
++    match get req with
++    | Response.Top -> Response.Consolidated (eval Engine.Dom.top)
++    | r -> Response.map eval r
++
+   let eval_lval lval req =
+     let eval state = Engine.Eval.copy_lvalue state lval in
+-    LValue (Response.map eval (get req))
++    LValue (eval_with_top eval req)
+ 
+   let eval_exp exp req =
+     let eval state = Engine.Eval.evaluate state exp in
+-    Value (Response.map eval (get req))
++    Value (eval_with_top eval req)
+ 
+   let eval_address ~for_writing lval req =
+     let eval state = Engine.Eval.lvaluate ~for_writing state lval in
+     let access = if for_writing then Locations.Write else Read in
+-    Address (Response.map eval (get req), access)
++    Address (eval_with_top eval req, access)
+ 
+-  let eval_callee f req =
++  let eval_callee ?args f req =
+     let join = (@)
+     and extract state =
+-      let r,_alarms = Engine.Eval.eval_function f state in
++      let r, _alarms = Engine.Eval.eval_function f ?args state in
+       r >>-: List.map fst
+     in
+-    get req |> Response.map_join' extract join |> convert |>
++    eval_with_top extract req |> Response.map_join' Fun.id join |> convert |>
+     Result.map (List.sort_uniq Kernel_function.compare)
+ 
+ 
+@@ -491,10 +496,21 @@ struct
+       in
+       Alarmset.fold add [] alarmset
+ 
+-  let is_bottom : type a c. (a,c) evaluation -> bool = function
+-    | LValue r -> Response.is_bottom r
+-    | Value r -> Response.is_bottom r
+-    | Address (r, _lval) -> Response.is_bottom r
++  let is_bottom : type a c. (a, c) evaluation -> bool =
++    let is_bot_res = function
++      | `Bottom -> true
++      | `Top | `Value _ -> false
++    in
++    let join () () = () in
++    function
++    | (LValue _ | Value _) as res ->
++      extract_value res
++      |> Response.map_join' (fun v -> v >>-: fun _ -> ()) join
++      |> is_bot_res
++    | Address _ as res ->
++      extract_loc res |> fst
++      |> Response.map_join' (fun loc -> loc >>-: fun _ -> ()) join
++      |> is_bot_res
+ end
+ 
+ 
+@@ -583,22 +599,26 @@ let eval_address ?(for_writing=false) lval req =
+   let lval = Eva_ast.translate_lval lval in
+   eval_address' ~for_writing lval req
+ 
+-let eval_callee f req =
++let eval_callee_with_args ?args f req =
+   let module M = Make () in
+   let f = Eva_ast.translate_host f in
+-  M.eval_callee f req
++  let args = Option.map (List.map Eva_ast.translate_exp) args in
++  M.eval_callee ?args f req
++
++let eval_callee f req =
++  eval_callee_with_args f req
+ 
+ let callee stmt =
+-  let callee_lv =
++  let callee_lv, args =
+     match stmt.Cil_types.skind with
+-    | Instr (Call (_lval, callee_lv, _args, _loc)) ->
+-      callee_lv
+-    | Instr (Local_init (_vi, ConsInit (f, _, _), _loc)) ->
+-      Var f
++    | Instr (Call (_lval, callee_lv, args, _loc)) ->
++      callee_lv, Some args
++    | Instr (Local_init (_vi, ConsInit (f, args, _), _loc)) ->
++      Var f, Some args
+     | _ ->
+       invalid_arg "Can only evaluate the callee on a statement which is a Call"
+   in
+-  before stmt |> eval_callee callee_lv |> Result.value ~default:[]
++  before stmt |> eval_callee_with_args ?args callee_lv |> Result.value ~default:[]
+ 
+ (* Value conversion *)
+ 
+@@ -752,7 +772,7 @@ let taint_names_by_kind zone request =
+ 
+ let is_empty rq =
+   let module E = Make () in
+-  E.callstacks rq = []
++  E.is_empty rq
+ 
+ let is_bottom : type a. a evaluation -> bool =
+   function
+diff --git a/plugins/eva/src/utils/widen.ml b/plugins/eva/src/utils/widen.ml
+index 64a109f495..58cc19dae1 100644
+--- a/plugins/eva/src/utils/widen.ml
++++ b/plugins/eva/src/utils/widen.ml
+@@ -424,9 +424,11 @@ let dynamic_bases_of_lval states e offset =
+   let lv = Eva_ast.mk_lval (Mem e, offset) in
+   List.fold_left (fun acc' state ->
+       let location = Cvalue_queries.lval_to_loc state lv in
+-      Addresses.Bits.fold_bases
+-        (fun base acc'' -> Base.Hptset.add base acc'')
+-        location.Locations.addr acc'
++      try
++        Addresses.Bits.fold_bases
++          (fun base acc'' -> Base.Hptset.add base acc'')
++          location.Locations.addr acc'
++      with Abstract_interp.Error_Top -> acc'
+     ) Base.Hptset.empty states
+ 
+ (* Find syntactically the dynamic hints on [stmt]. *)
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/callee.i b/plugins/eva/tests/utils/queries-results-widen-red.t/callee.i
+new file mode 100644
+index 0000000000..2d3a34693f
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/callee.i
+@@ -0,0 +1,7 @@
++void g(int a, int b) { (void)a; (void)b; }
++
++int main(void) {
++  void (*fp)() = (void (*)())&g;
++  fp(1);
++  return 0;
++}
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/dune b/plugins/eva/tests/utils/queries-results-widen-red.t/dune
+new file mode 100644
+index 0000000000..41294f707e
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/dune
+@@ -0,0 +1,8 @@
++(executable
++  (name "test_queries_results")
++  (modules "test_queries_results")
++  (modes plugin)
++  (libraries frama-c.kernel "frama-c-eva.core")
++  (flags :standard -open Frama_c_kernel)
++  (promote (until-clean))
++)
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/dune-project b/plugins/eva/tests/utils/queries-results-widen-red.t/dune-project
+new file mode 100644
+index 0000000000..148f2d4d97
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/dune-project
+@@ -0,0 +1,3 @@
++(lang dune 3.15)
++(name frama-c-test-eva-queries-results-widen-red)
++(package (name frama-c-test-eva-queries-results-widen-red))
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/red_at.i b/plugins/eva/tests/utils/queries-results-widen-red.t/red_at.i
+new file mode 100644
+index 0000000000..9b47f177b2
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/red_at.i
+@@ -0,0 +1,6 @@
++int main(void) {
++  int x = 1;
++  L: x = 2;
++  /*@ assert \at(x, L) == 99; */
++  return x;
++}
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/red_kglobal.i b/plugins/eva/tests/utils/queries-results-widen-red.t/red_kglobal.i
+new file mode 100644
+index 0000000000..ff904cc9b9
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/red_kglobal.i
+@@ -0,0 +1,6 @@
++int x;
++int *p = &x + 10;
++
++int main(void) {
++  return p != 0;
++}
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/results.i b/plugins/eva/tests/utils/queries-results-widen-red.t/results.i
+new file mode 100644
+index 0000000000..0160479b3f
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/results.i
+@@ -0,0 +1,4 @@
++int main(void) {
++  int x = 1;
++  return x;
++}
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/roundtrip.i b/plugins/eva/tests/utils/queries-results-widen-red.t/roundtrip.i
+new file mode 100644
+index 0000000000..adf1476604
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/roundtrip.i
+@@ -0,0 +1,12 @@
++/*@ ensures \result == 42; */
++int loop(void) {
++  while (1);
++}
++
++int main(void) {
++  int x = 0;
++  if (x != 0) {
++    /*@ assert 1 == 0; */
++  }
++  return loop();
++}
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/run.t b/plugins/eva/tests/utils/queries-results-widen-red.t/run.t
+new file mode 100644
+index 0000000000..08a34a9328
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/run.t
+@@ -0,0 +1,76 @@
++Tests Widen, Eva_results, Results, and Red_statuses fixes.
++
++  $ dune build --cache=disabled --root . _build/default/test_queries_results.cmxs
++
++1. Widen.dynamic_bases_of_lval handles Top initial state without raising Error_Top.
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 widen_top.i
++  [kernel] Parsing widen_top.i (no preprocessing)
++  [eva:volatile] widen_top.i:6: Warning: 
++    Lvalue *gp with non-volatile-qualified type may refer to an object defined with a volatile-qualified type.
++  [eva:alarm] widen_top.i:6: Warning: 
++    accessing uninitialized left-value. assert \initialized(&i);
++  [eva:alarm] widen_top.i:6: Warning: 
++    accessing left-value that contains escaping addresses. assert ¬\dangling(&i);
++  [eva:alarm] widen_top.i:7: Warning: 
++    accessing uninitialized left-value. assert \initialized(&i);
++  [eva:alarm] widen_top.i:7: Warning: 
++    accessing left-value that contains escaping addresses. assert ¬\dangling(&i);
++  [eva:alarm] widen_top.i:7: Warning: 
++    signed overflow. assert -2147483648 ≤ i + 1;
++  [eva:alarm] widen_top.i:7: Warning: 
++    signed overflow. assert i + 1 ≤ 2147483647;
++  [eva:alarm] widen_top.i:9: Warning: 
++    accessing uninitialized left-value. assert \initialized(&i);
++  [eva:alarm] widen_top.i:9: Warning: 
++    accessing left-value that contains escaping addresses. assert ¬\dangling(&i);
++  [scope:rm_asserts] removing 4 assertion(s)
++  widen_top: ok
++
++2. Eva_results.get_results/set_results preserves IPReachable (Valid_but_dead).
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 roundtrip.i
++  [kernel] Parsing roundtrip.i (no preprocessing)
++  before: Valid_but_dead
++  before: Valid_but_dead
++  after: Valid_but_dead
++  after: Valid_but_dead
++  roundtrip: preserved=true
++
++3. Results.is_bottom, is_empty, by_callstack, consolidated, and callee.
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 results.i
++  [kernel] Parsing results.i (no preprocessing)
++  results: div0_bottom=true cvalue_empty=false by_callstack_len=0
++
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 -eva-no-results results.i
++  [kernel] Parsing results.i (no preprocessing)
++  no_results: is_reachable=true is_empty=false plain=Error Top filtered=Error Top
++
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 callee.i
++  [kernel] Parsing callee.i (no preprocessing)
++  [eva:alarm] callee.i:5: Warning: 
++    pointer to function with incompatible type.
++    assert \valid_function((void (*)(int ))fp);
++  callee: []
++
++4. Red_statuses reports invalid \at(_, L) assertions and Kglobal initializer alarms.
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope -eva -eva-verbose 0 -eva-report-red-statuses red_at.csv red_at.i
++  [kernel] Parsing red_at.i (no preprocessing)
++  [eva:alarm] red_at.i:4: Warning: assertion got status unknown.
++  $ wc -l < red_at.csv | tr -d ' '
++  2
++
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 red_at.i
++  [kernel] Parsing red_at.i (no preprocessing)
++  [eva:alarm] red_at.i:4: Warning: assertion got status unknown.
++  red_check: is_red=true
++
++  $ frama-c -no-autoload-plugins -load-module eva,inout,scope,test_queries_results.cmxs -eva-verbose 0 -warn-invalid-pointer red_kglobal.i
++  [kernel] Parsing red_kglobal.i (no preprocessing)
++  [eva:alarm] red_kglobal.i:2: Warning: 
++    invalid pointer creation. assert \null ≡ &x + 10 ∨ \object_pointer(&x + 10);
++  [eva] red_kglobal.i:2: Warning: evaluation of initializer '& x + 10' failed
++  [eva] User Error: Eva not started because globals initialization is not computable.
++  red_check: is_red=true
++  [eva] Deferred error message was emitted during execution:
++    Eva not started because globals initialization is not computable.
++  [kernel] Plug-in eva aborted: invalid user input.
++  [1]
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/test_queries_results.ml b/plugins/eva/tests/utils/queries-results-widen-red.t/test_queries_results.ml
+new file mode 100644
+index 0000000000..871b3a816d
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/test_queries_results.ml
+@@ -0,0 +1,101 @@
++open Cil_types
++module Res = Eva__Results
++
++let pp_feedback = function
++  | Property_status.Feedback.Valid -> "Valid"
++  | Valid_but_dead -> "Valid_but_dead"
++  | Invalid -> "Invalid"
++  | Invalid_but_dead -> "Invalid_but_dead"
++  | Invalid_under_hyp -> "Invalid_under_hyp"
++  | Unknown -> "Unknown"
++  | Unknown_but_dead -> "Unknown_but_dead"
++  | Never_tried -> "Never_tried"
++  | Considered_valid -> "Considered_valid"
++  | Valid_under_hyp -> "Valid_under_hyp"
++  | Inconsistent -> "Inconsistent"
++
++let pp_res = function
++  | Ok _ -> "Ok"
++  | Error Res.Top -> "Error Top"
++  | Error Res.Bottom -> "Error Bottom"
++  | Error Res.DisabledDomain -> "Error DisabledDomain"
++
++let has_global name =
++  try ignore (Globals.Vars.find_from_astinfo name Global); true
++  with Not_found -> false
++
++let has_func name =
++  try ignore (Globals.Functions.find_by_name name); true
++  with Not_found -> false
++
++let run () =
++  if has_global "gp" then begin
++    Eva__Eva_results.set_initial_state Cvalue.Model.top;
++    Eva__Analysis.compute ();
++    Format.printf "widen_top: ok@."
++  end else if has_func "loop" then begin
++    Eva__Analysis.compute ();
++    let dump phase =
++      let dead = ref 0 in
++      let valid = ref 0 in
++      Property_status.iter (fun ip ->
++          match ip with
++          | Property.IPCodeAnnot _ | Property.IPPredicate _ ->
++            let fb = Property_status.Feedback.get ip in
++            if fb = Valid_but_dead then incr dead;
++            if fb = Valid then incr valid;
++            Format.printf "%s: %s@." phase (pp_feedback fb)
++          | _ -> ()
++        );
++      (!dead, !valid)
++    in
++    let b = dump "before" in
++    let saved = Eva__Eva_results.get_results () in
++    Eva__Eva_results.set_results saved;
++    let a = dump "after" in
++    Format.printf "roundtrip: preserved=%b@." (a = b)
++  end else if has_func "g" then begin
++    Eva__Analysis.compute ();
++    let main_kf = Globals.Functions.find_by_name "main" in
++    let fundec = Kernel_function.get_definition main_kf in
++    let found = ref [] in
++    List.iter (fun s ->
++        match s.skind with
++        | Instr (Call _) ->
++          found := !found @ List.map Kernel_function.get_name (Res.callee s)
++        | _ -> ()
++      ) fundec.sallstmts;
++    Format.printf "callee: [%s]@." (String.concat "; " !found)
++  end else if has_global "p" || Array.mem "red_at.i" Sys.argv then begin
++    (try Eva__Analysis.compute () with _ -> ());
++    Property_status.iter (fun ip ->
++        match ip with
++        | Property.IPCodeAnnot _ ->
++          let fb = Property_status.Feedback.get ip in
++          if fb = Invalid || fb = Invalid_under_hyp then
++            Format.printf "red_check: is_red=%b@." (Eva__Red_statuses.is_red ip)
++        | _ -> ()
++      )
++  end else begin
++    Eva__Analysis.compute ();
++    let main_kf = Globals.Functions.find_by_name "main" in
++    let ret_stmt = Kernel_function.find_return main_kf in
++    if Array.mem "-eva-no-results" Sys.argv then begin
++      Format.printf "no_results: is_reachable=%b is_empty=%b plain=%s filtered=%s@."
++        (Res.is_reachable ret_stmt)
++        (Res.(before ret_stmt |> is_empty))
++        (pp_res Res.(before ret_stmt |> get_cvalue_model_result))
++        (pp_res Res.(before ret_stmt |> filter_callstack (fun _ -> true) |> get_cvalue_model_result))
++    end else begin
++      let loc = Current_loc.get () in
++      let div0 = Cil.new_exp ~loc (BinOp (Div, Cil.one ~loc, Cil.zero ~loc, Cil_const.intType)) in
++      let ev = Res.(before ret_stmt |> eval_exp div0) in
++      let bycs = Res.(in_cvalue_state Cvalue.Model.empty_map |> by_callstack) in
++      Format.printf "results: div0_bottom=%b cvalue_empty=%b by_callstack_len=%d@."
++        (Res.is_bottom ev)
++        (Res.(in_cvalue_state Cvalue.Model.empty_map |> is_empty))
++        (List.length bycs)
++    end
++  end
++
++let () = Boot.Main.extend run
+diff --git a/plugins/eva/tests/utils/queries-results-widen-red.t/widen_top.i b/plugins/eva/tests/utils/queries-results-widen-red.t/widen_top.i
+new file mode 100644
+index 0000000000..fb4c771b07
+--- /dev/null
++++ b/plugins/eva/tests/utils/queries-results-widen-red.t/widen_top.i
+@@ -0,0 +1,10 @@
++int *gp;
++
++int main(void) {
++  int i = 0;
++  /*@ loop widen_hints *gp, 10; */
++  while (i < 100) {
++    i++;
++  }
++  return i;
++}
+diff --git a/plugins/eva/tests/value/backward_padded_struct.c b/plugins/eva/tests/value/backward_padded_struct.c
+new file mode 100644
+index 0000000000..5eb649c711
+--- /dev/null
++++ b/plugins/eva/tests/value/backward_padded_struct.c
+@@ -0,0 +1,16 @@
++/* run.config*
++   OPT: -eva @EVA_OPTIONS@
++*/
++
++#include <__fc_builtin.h>
++
++struct S { char c; int i; };
++
++int main(void) {
++  struct S a[2];
++  a[0].c = 1; a[0].i = 2;
++  a[1].c = 3; a[1].i = 4;
++  int k = Frama_C_interval(0, 1);
++  Frama_C_domain_show_each(a[k]);
++  return a[k].c + a[k].i;
++}
+diff --git a/plugins/eva/tests/value/oracle/backward_padded_struct.0.res.oracle b/plugins/eva/tests/value/oracle/backward_padded_struct.0.res.oracle
+new file mode 100644
+index 0000000000..5757280847
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/backward_padded_struct.0.res.oracle
+@@ -0,0 +1,31 @@
++[kernel] Parsing backward_padded_struct.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] 
++  computing for function Frama_C_interval <- main.
++  Called from backward_padded_struct.c:13.
++[eva] using specification for function Frama_C_interval
++[eva:progress] backward_padded_struct.c:13: 
++  function Frama_C_interval: precondition 'order' got status valid.
++[eva:progress] Done for function Frama_C_interval
++[eva:show] backward_padded_struct.c:14: 
++  Frama_C_domain_show_each:
++  a[k] : # cvalue: .c ∈ {1; 3}
++                   .[bits 8 to 31] ∈ UNINITIALIZED
++                   .i ∈ {2; 4}
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  Frama_C_entropy_source ∈ [--..--]
++  a[0].c ∈ {1}
++   [0].[bits 8 to 31] ∈ UNINITIALIZED
++   [0].i ∈ {2}
++   [1].c ∈ {3}
++   [1].[bits 8 to 31] ∈ UNINITIALIZED
++   [1].i ∈ {4}
++  k ∈ {0; 1}
++  __retres ∈ {3; 5; 7}
+diff --git a/plugins/eva/tests/value/oracle/split_cases_literal.0.res.oracle b/plugins/eva/tests/value/oracle/split_cases_literal.0.res.oracle
+new file mode 100644
+index 0000000000..58ef3455bb
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/split_cases_literal.0.res.oracle
+@@ -0,0 +1,27 @@
++[kernel] Parsing split_cases_literal.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva] <generated by Frama-C kernel>: Warning: 
++  ACSL string literals are not supported in split/merge annotations; ignoring
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  __retres ∈ {0; 1}
++/* Generated by Frama-C */
++int main(int c)
++{
++  int __retres;
++  /*@ \eva::split "\\cases"; */ ;
++  if (c) {
++    __retres = 1;
++    goto return_label;
++  }
++  __retres = 0;
++  return_label: return __retres;
++}
++
++
+diff --git a/plugins/eva/tests/value/split_cases_literal.c b/plugins/eva/tests/value/split_cases_literal.c
+new file mode 100644
+index 0000000000..67df6784ad
+--- /dev/null
++++ b/plugins/eva/tests/value/split_cases_literal.c
+@@ -0,0 +1,9 @@
++/* run.config*
++   OPT: -eva @EVA_OPTIONS@ -print
++*/
++
++int main(int c) {
++  /*@ split "\\cases"; */
++  if (c) return 1;
++  return 0;
++}
+-- 
+2.47.3
+

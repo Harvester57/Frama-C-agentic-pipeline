@@ -7,7 +7,7 @@
 - **Affected files:** `plugins/wp/src/MemVar.ml` (`load_init`, line 541; `loc_compare` / `loc_lt`, lines 626–639; `range_check`, lines 694–711, specifically line 706; `valid_base`, lines 745–755; `initialized`, lines 919 and 945; `scope_init`, line 1036; `monotonic_initialized`, line 1150; `domain`, line 1386), `plugins/wp/src/Cvalues.ml` (`always_initialized`, lines 175–176), and `plugins/wp/src/MemTyped.ml` (`Base.generate`, lines 588 and 599)
 - **Filing text:** [`./filing/195-wp-memvar-and-typed-ref-soundness-issue.md`](./filing/195-wp-memvar-and-typed-ref-soundness-issue.md)
 - **Reproducer:** [`./repro/195-wp-memvar-and-typed-ref-soundness.sh`](./repro/195-wp-memvar-and-typed-ref-soundness.sh) ([`2drange`](./repro/195-wp-memvar-and-typed-ref-soundness-2drange.c), [`loccmp`](./repro/195-wp-memvar-and-typed-ref-soundness-loccmp.c), [`refinit`](./repro/195-wp-memvar-and-typed-ref-soundness-refinit.c), [`constlocal`](./repro/195-wp-memvar-and-typed-ref-soundness-constlocal.c))
-- **Patch:** none (issue-only draft)
+- **Patch:** [`./patches/195-wp-memvar-and-typed-ref-soundness.patch`](./patches/195-wp-memvar-and-typed-ref-soundness.patch) (MR text: [`./filing/195-wp-memvar-and-typed-ref-soundness-mr.md`](./filing/195-wp-memvar-and-typed-ref-soundness-mr.md))
 - **Tracking issues (`Harvester57/Frama-C-verification`):** `#172`, `#173`, `#174`, `#176`
 
 ## Diagnosis
@@ -49,3 +49,10 @@ Verified offline (`--network=none`) inside `framac-dropin-src:local` (`35.0~~dev
 
 - [`./repro/195-wp-memvar-and-typed-ref-soundness.sh`](./repro/195-wp-memvar-and-typed-ref-soundness.sh) exits `1` (`RESULT: bug present (2drange=0, loccmp=0, refinit=0, constlocal=0)`).
 - `python tools/upstream_audit/file_upstream.py check 195` passes with 0 errors and 0 warnings.
+- **Patch verification (`438c6df4c2`, offline Docker):**
+  - Patch [`./patches/195-wp-memvar-and-typed-ref-soundness.patch`](./patches/195-wp-memvar-and-typed-ref-soundness.patch) fixes all four `MemVar.ml` defects (`#172`, `#173`, `#174`, `#176`).
+  - [`./repro/195-wp-memvar-and-typed-ref-soundness.sh`](./repro/195-wp-memvar-and-typed-ref-soundness.sh) transitions from exit `1` (`2drange=0, loccmp=0, refinit=0, constlocal=0`) to exit `0` (`RESULT: fixed`).
+  - New regression test `plugins/wp/tests/wp_typed/memvar_soundness.i` (default and `+ref`) fails on unpatched `master` and passes with the patch.
+  - Default configurations of `wp_typed`, `wp_acsl`, `wp_bts`, `wp_plugin`, and `wp` pass with zero diffs on existing oracles.
+  - `./dev/check-files.sh -p HEAD~1` passes (`Lint 4 file(s)`), with zero file-mode changes and LF endings.
+  - Stacks cleanly via `git am --3way --keep-non-patch` with `191` and `194` (`Lint 22 file(s)`, all 6 core WP test suites passing, `repro/195-*.sh` exit `0`).

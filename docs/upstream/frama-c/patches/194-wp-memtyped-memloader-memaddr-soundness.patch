@@ -1,0 +1,1490 @@
+From 908d4870a3620c31298a463cc0df545fa50da885 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:39:02 +0000
+Subject: [PATCH] [wp] fix Qed getmatrix, MemLoader bounds, MemTyped
+ chunk/layout/OBJ, and MemAddr ranges
+
+Fix seven soundness and Why3 type-mismatch defects across Qed.Term,
+MemLoader, MemTyped, and MemAddr, and mark incompatible casts under
+Typed+cast as severe warnings:
+
+- In src/lib/qed/term.ml (e_get/getmatrix), pass collected array
+  indices ks without List.rev to builtins_get so multi-dimensional
+  array loads preserve row-major order.
+- In plugins/wp/src/MemLoader.ml (ARRAY_GEN.generate), guard the
+  set_builtin_get rewrite with env.index_range so out-of-bounds array
+  reads are not rewritten unconditionally against Array_*_framed.
+- In plugins/wp/src/MemTyped.ml (Chunk.rank and all_value_chunks),
+  assign distinct ranks to M_f32..T_init (11..15) so UInt128/SInt128
+  do not collide with M_f32/M_f64 in Sigma, and include SInt128 and
+  UInt128 in all_value_chunks.
+- In plugins/wp/src/MemAddr.ml (range and range_set), preserve the
+  base pointer offset on semi-infinite ranges and convert half-open
+  LOC(l, n) to the closed Vset range [offset(l), offset(l) + n - 1].
+- In plugins/wp/src/MemTyped.ml (valid), check both endpoints of
+  Rrange(l, obj, Some a, Some b) under a <= b for OBJ (\object_pointer)
+  instead of dropping the range length.
+- In plugins/wp/src/MemTyped.ml (Layout), represent internal and tail
+  struct padding bits via Pad slots in clayout (and guard single-field
+  struct unwrapping in get_slot), and require pointed-to type equality
+  in eq_atom and fits instead of equating all pointer types.
+- In plugins/wp/src/MemTyped.ml (cast), emit Unsafe incompatible-cast
+  warnings with severe:true so Typed+cast goals are marked Degenerated
+  rather than Stronger.
+- In plugins/wp/src/MemTyped.ml (loc_of_int) and plugins/wp/src/MemAddr.ml
+  (phi_int_of_addr), truncate integer-to-pointer conversions to uintptr_t
+  width and guard int_of_addr(addr_of_int(a)) simplification by Ctypes.c_ptr
+  bounds.
+
+Add regression tests memtyped_soundness.i, memtyped_chunkrank.i, and
+memtyped_int_of_addr_32.i in plugins/wp/tests/wp_typed/ and update the
+affected oracles (loader.0, bug_9.{0,1}, opaque_struct.0).
+---
+ plugins/wp/src/MemAddr.ml                     |  15 +-
+ plugins/wp/src/MemLoader.ml                   |  10 +-
+ plugins/wp/src/MemTyped.ml                    |  93 ++++-
+ .../wp_acsl/oracle/opaque_struct.0.res.oracle |  39 +-
+ .../wp/tests/wp_typed/memtyped_chunkrank.i    |  42 +++
+ .../tests/wp_typed/memtyped_int_of_addr_32.i  |  16 +
+ .../wp/tests/wp_typed/memtyped_soundness.i    |  93 +++++
+ .../tests/wp_typed/oracle/bug_9.0.res.oracle  |   6 +
+ .../tests/wp_typed/oracle/bug_9.1.res.oracle  |   6 +
+ .../tests/wp_typed/oracle/loader.0.res.oracle |   4 +-
+ .../oracle/memtyped_chunkrank.0.res.oracle    | 128 +++++++
+ .../memtyped_int_of_addr_32.0.res.oracle      |  37 ++
+ .../oracle/memtyped_soundness.0.res.oracle    | 356 ++++++++++++++++++
+ .../oracle/memtyped_soundness.1.res.oracle    | 343 +++++++++++++++++
+ src/lib/qed/term.ml                           |   2 +-
+ 15 files changed, 1150 insertions(+), 40 deletions(-)
+ create mode 100644 plugins/wp/tests/wp_typed/memtyped_chunkrank.i
+ create mode 100644 plugins/wp/tests/wp_typed/memtyped_int_of_addr_32.i
+ create mode 100644 plugins/wp/tests/wp_typed/memtyped_soundness.i
+ create mode 100644 plugins/wp/tests/wp_typed/oracle/memtyped_chunkrank.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_typed/oracle/memtyped_int_of_addr_32.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle
+ create mode 100644 plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle
+
+diff --git a/plugins/wp/src/MemAddr.ml b/plugins/wp/src/MemAddr.ml
+index 8b5d2a92ca..168072caf9 100644
+--- a/plugins/wp/src/MemAddr.ml
++++ b/plugins/wp/src/MemAddr.ml
+@@ -293,7 +293,10 @@ let is_included args = is_true (r_included args)
+ let phi_int_of_addr ext p =
+   match repr p with
+   | Fun(f,[]) when f == ext.f_null -> e_zero
+-  | Fun(f,[a]) when f == ext.f_addr_of_int -> a
++  | Fun(f,[a]) when f == ext.f_addr_of_int ->
++    let lo, hi = Ctypes.bounds (Ctypes.c_ptr ()) in
++    if decide (e_and [ e_leq (e_zint lo) a ; e_leq a (e_zint hi) ]) then a
++    else raise Not_found
+   | _ -> raise Not_found
+ 
+ let phi_addr_of_int p =
+@@ -383,16 +386,18 @@ let range ~shift ~addrof ~sizeof = function
+   | Memory.Rrange(loc,_obj,None,None) ->
+     RANGE( base (addrof loc) , Vset.range None None )
+   | Memory.Rrange(loc,obj,Some a,None) ->
+-    let s = sizeof obj in
+-    RANGE( base (addrof loc) , Vset.range (Some (e_mul s a)) None )
++    let p = addrof (shift loc obj a) in
++    RANGE( base p , Vset.range (Some (offset p)) None )
+   | Memory.Rrange(loc,obj,None,Some b) ->
+     let s = sizeof obj in
+-    RANGE( base (addrof loc) , Vset.range None (Some (e_mul s b)) )
++    let p = addrof (shift loc obj b) in
++    let hi = e_sub (e_add (offset p) s) e_one in
++    RANGE( base p , Vset.range None (Some hi) )
+ 
+ let range_set = function
+   | LOC(l,n) ->
+     let a = offset l in
+-    let b = e_add a n in
++    let b = e_sub (e_add a n) e_one in
+     base l , Vset.range (Some a) (Some b)
+   | RANGE(base,set) -> base , set
+ 
+diff --git a/plugins/wp/src/MemLoader.ml b/plugins/wp/src/MemLoader.ml
+index bbdeb639f5..182a2bbd0e 100644
+--- a/plugins/wp/src/MemLoader.ml
++++ b/plugins/wp/src/MemLoader.ml
+@@ -301,11 +301,19 @@ struct
+             l_cluster = cluster ;
+           } ;
+           let pr = F.e_lambda (d_params @ env.index_var) vm in
++          let in_range =
++            F.e_lambda (d_params @ env.index_var)
++              (F.e_prop (F.p_conj env.index_range))
++          in
+           let nk = List.length env.index_var in
+           Lang.F.set_builtin_get d_lfun
+             (fun es ks ->
+                if List.length ks = nk then
+-                 F.e_apply pr (es @ ks)
++                 let args = es @ ks in
++                 if F.decide (F.e_apply in_range args) then
++                   F.e_apply pr args
++                 else
++                   raise Not_found
+                else
+                  raise Not_found
+             ) ;
+diff --git a/plugins/wp/src/MemTyped.ml b/plugins/wp/src/MemTyped.ml
+index 8772ffb938..086677076d 100644
+--- a/plugins/wp/src/MemTyped.ml
++++ b/plugins/wp/src/MemTyped.ml
+@@ -132,11 +132,11 @@ struct
+ 
+   let rank = function
+     | M_int i -> int_rank i
+-    | M_f32 -> 9
+-    | M_f64 -> 10
+-    | M_pointer -> 11
+-    | T_alloc -> 12
+-    | T_init -> 13
++    | M_f32 -> 11
++    | M_f64 -> 12
++    | M_pointer -> 13
++    | T_alloc -> 14
++    | T_init -> 15
+   let hash = rank
+   let basename_of_chunk = function
+     | M_int i when Ctypes.is_char i -> "Mchar"
+@@ -202,6 +202,7 @@ and all_value_chunks () =
+     addi SInt16 ; addi UInt16 ;
+     addi SInt32 ; addi UInt32 ;
+     addi SInt64 ; addi UInt64 ;
++    addi SInt128 ; addi UInt128 ;
+   end ; !pool
+ 
+ let init_footprint _ _ = State.singleton T_init
+@@ -650,18 +651,41 @@ module Layout : sig
+ end =
+ struct
+ 
+-  type atom = P of typ | I of c_int | F of c_float
++  type atom = P of typ | I of c_int | F of c_float | Pad
+ 
+   let pp_atom fmt = function
+     | P ty -> Printer.pp_typ fmt (Cil_const.mk_tptr ty)
+     | I i -> Ctypes.pp_int fmt i
+     | F f -> Ctypes.pp_float fmt f
++    | Pad -> Format.pp_print_string fmt "pad"
++
++  let rec eq_pointed o1 o2 =
++    match o1, o2 with
++    | C_int i1, C_int i2 -> i1 = i2
++    | C_float f1, C_float f2 -> f1 = f2
++    | C_comp c1, C_comp c2 -> Compinfo.equal c1 c2
++    | C_pointer t1, C_pointer t2 -> eq_pointer t1 t2
++    | C_array a1, C_array a2 ->
++      eq_pointed (Ctypes.object_of a1.arr_element)
++        (Ctypes.object_of a2.arr_element) &&
++      (match a1.arr_flat, a2.arr_flat with
++       | Some f1, Some f2 -> f1.arr_size = f2.arr_size
++       | None, None -> true
++       | _ -> false)
++    | _ -> false
++
++  and eq_pointer t1 t2 =
++    if Ast_types.C.is_void t1 || Ast_types.C.is_void t2 then
++      Ast_types.C.is_void t1 && Ast_types.C.is_void t2
++    else
++      eq_pointed (Ctypes.object_of t1) (Ctypes.object_of t2)
+ 
+   let eq_atom a1 a2 =
+     match a1 , a2 with
+-    | P _ , P _ -> true
++    | P t1 , P t2 -> eq_pointer t1 t2
+     | I i1 , I i2 -> i1 = i2
+     | F f1 , F f2 -> f1 = f2
++    | Pad , Pad -> true
+     | _ -> false
+ 
+   type slot = A of atom
+@@ -687,7 +711,13 @@ struct
+       begin (* union having only one field is equivalent to a struct *)
+         match Ctypes.object_of f.ftype with
+         | C_array _ -> (if c.cstruct then S c else U c)
+-        | cobj -> get_slot cobj
++        | cobj ->
++          let has_pad =
++            c.cstruct &&
++            (try Cil.bitsSizeOf (Cil_const.mk_tcomp c) <> Cil.bitsSizeOf f.ftype
++             with Cil.SizeOfError _ -> true)
++          in
++          if has_pad then S c else get_slot cobj
+       end
+     | C_comp c -> if c.cstruct then S c else U c
+     | C_array _ -> assert false
+@@ -752,13 +782,30 @@ struct
+ 
+   let layout (obj : c_object) : layout = rlayout [] obj
+ 
++  let add_pad bits w =
++    if bits > 0 then add_slot (A Pad) (Int64.of_int bits) w else w
++
+   let clayout (c: Cil_types.compinfo) : layout =
+     match c.cfields with
+     | None ->
+       [Garbled]
+-    | Some fields ->
++    | Some fields when not c.cstruct ->
+       let flayout w f = rlayout w (Ctypes.object_of f.ftype) in
+       List.fold_left flayout [] (List.rev fields)
++    | Some fields ->
++      try
++        let total_bits = Cil.bitsSizeOf (Cil_const.mk_tcomp c) in
++        let rec aux pos = function
++          | [] -> add_pad (total_bits - pos) []
++          | f :: fs ->
++            let fofs, fsize = Cil.fieldBitsOffset f in
++            let rest = aux (fofs + fsize) fs in
++            let with_field = rlayout rest (Ctypes.object_of f.ftype) in
++            add_pad (fofs - pos) with_field
++        in
++        aux 0 fields
++      with Cil.SizeOfError _ ->
++        [Garbled]
+ 
+   type comparison = Srem of layout | Drem of layout | Equal | Mismatch
+ 
+@@ -893,7 +940,7 @@ struct
+     | C_int i1 , C_int i2 -> i1 = i2
+     | C_float f1 , C_float f2 -> f1 = f2
+     | C_comp c , C_comp d when Compinfo.equal c d -> true
+-    | C_pointer _ , C_pointer _ -> true
++    | C_pointer t1 , C_pointer t2 -> eq_pointer t1 t2
+     | _ ->
+       let src = layout src in
+       match compare ~dst:(layout dst) ~src with
+@@ -932,12 +979,13 @@ let cast s l =
+           Warning.error ~source:"Typed Model" "%a" pp_mismatch s
+       | Unsafe ->
+         if not (Layout.fits ~dst:s.post ~src:s.pre) then
+-          Warning.emit ~severe:false ~source:"Typed Model"
++          Warning.emit ~severe:true ~source:"Typed Model"
+             ~fallback:"Keep pointer value"
+             "%a" pp_mismatch s ; l
+     end
+ 
+-let loc_of_int _ v = MemAddr.addr_of_int v
++let loc_of_int _ v =
++  MemAddr.addr_of_int (Cint.of_integer (Ctypes.c_ptr ()) v)
+ let int_of_loc iota l = Cint.of_integer iota @@ MemAddr.int_of_addr l
+ 
+ (* -------------------------------------------------------------------------- *)
+@@ -1081,7 +1129,26 @@ let segment phi = function
+       "Invalid infinite range @[<hov 2>%a+@,(%a@,..%a)@]"
+       F.pp_term l Vset.pp_bound a Vset.pp_bound b
+ 
+-let valid sigma acs = segment (s_valid sigma acs)
++let valid sigma acs = function
++  | Rloc(obj,l) ->
++    s_valid sigma acs l (length_of_object obj)
++  | Rrange(l,obj,Some a,Some b) ->
++    begin match acs with
++      | OBJ ->
++        let m = State.value sigma T_alloc in
++        let p_a = shift l obj a in
++        let p_b = shift l obj b in
++        F.p_imply (F.p_leq a b)
++          (F.p_and (MemAddr.valid_obj m p_a) (MemAddr.valid_obj m p_b))
++      | RW | RD ->
++        let l = shift l obj a in
++        let n = F.e_mul (length_of_object obj) (F.e_range a b) in
++        s_valid sigma acs l n
++    end
++  | Rrange(l,_,a,b) ->
++    Wp_parameters.abort ~current:true
++      "Invalid infinite range @[<hov 2>%a+@,(%a@,..%a)@]"
++      F.pp_term l Vset.pp_bound a Vset.pp_bound b
+ let invalid sigma = segment (s_invalid sigma)
+ let dangling sigma = function
+   | Rloc(_, l) | Rrange (l, _, _, _) ->
+diff --git a/plugins/wp/tests/wp_acsl/oracle/opaque_struct.0.res.oracle b/plugins/wp/tests/wp_acsl/oracle/opaque_struct.0.res.oracle
+index 104883d024..b266822d81 100644
+--- a/plugins/wp/tests/wp_acsl/oracle/opaque_struct.0.res.oracle
++++ b/plugins/wp/tests/wp_acsl/oracle/opaque_struct.0.res.oracle
+@@ -55,32 +55,35 @@ Prove: true.
+ 
+ Goal Check 'fail' ("opaque_struct.i", line 60, characters 19-48):
+ Let m = memcpy(Mint_0, p, Mint_undef_0, p, Length_of_S1_S).
+-Let m_1 = memcpy(Mint_3, p, Mint_undef_3, p, Length_of_S1_S).
+-Let m_2 = memcpy(Mint_5, p, Mint_undef_5, p, Length_of_S1_S).
+-Let m_3 = memcpy(Mint_7, p, Mint_undef_7, p, Length_of_S1_S).
+-Let m_4 = memcpy(Mchar_0, p, Mchar_undef_0, p, Length_of_S1_S).
+-Let m_5 = memcpy(Mint_2, p, Mint_undef_2, p, Length_of_S1_S).
+-Let m_6 = memcpy(Mint_4, p, Mint_undef_4, p, Length_of_S1_S).
+-Let m_7 = memcpy(Mint_6, p, Mint_undef_6, p, Length_of_S1_S).
+-Let m_8 = memcpy(Mint_1, p, Mint_undef_1, p, Length_of_S1_S).
++Let m_1 = memcpy(Mint_9, p, Mint_undef_9, p, Length_of_S1_S).
++Let m_2 = memcpy(Mint_3, p, Mint_undef_3, p, Length_of_S1_S).
++Let m_3 = memcpy(Mint_5, p, Mint_undef_5, p, Length_of_S1_S).
++Let m_4 = memcpy(Mint_7, p, Mint_undef_7, p, Length_of_S1_S).
++Let m_5 = memcpy(Mchar_0, p, Mchar_undef_0, p, Length_of_S1_S).
++Let m_6 = memcpy(Mint_8, p, Mint_undef_8, p, Length_of_S1_S).
++Let m_7 = memcpy(Mint_2, p, Mint_undef_2, p, Length_of_S1_S).
++Let m_8 = memcpy(Mint_4, p, Mint_undef_4, p, Length_of_S1_S).
++Let m_9 = memcpy(Mint_6, p, Mint_undef_6, p, Length_of_S1_S).
++Let m_10 = memcpy(Mint_1, p, Mint_undef_1, p, Length_of_S1_S).
+ Assume {
+-  Type: is_bool_chunk(Mint_0) /\ is_sint16_chunk(Mint_3) /\
+-      is_sint32_chunk(Mint_5) /\ is_sint64_chunk(Mint_7) /\
+-      is_sint8_chunk(Mchar_0) /\ is_uint16_chunk(Mint_2) /\
++  Type: is_bool_chunk(Mint_0) /\ is_sint128_chunk(Mint_9) /\
++      is_sint16_chunk(Mint_3) /\ is_sint32_chunk(Mint_5) /\
++      is_sint64_chunk(Mint_7) /\ is_sint8_chunk(Mchar_0) /\
++      is_uint128_chunk(Mint_8) /\ is_uint16_chunk(Mint_2) /\
+       is_uint32_chunk(Mint_4) /\ is_uint64_chunk(Mint_6) /\
+-      is_uint8_chunk(Mint_1) /\ is_bool_chunk(m) /\ is_sint16_chunk(m_1) /\
+-      is_sint32_chunk(m_2) /\ is_sint64_chunk(m_3) /\ is_sint8_chunk(m_4) /\
+-      is_uint16_chunk(m_5) /\ is_uint32_chunk(m_6) /\ is_uint64_chunk(m_7) /\
+-      is_uint8_chunk(m_8).
++      is_uint8_chunk(Mint_1) /\ is_bool_chunk(m) /\ is_sint128_chunk(m_1) /\
++      is_sint16_chunk(m_2) /\ is_sint32_chunk(m_3) /\ is_sint64_chunk(m_4) /\
++      is_sint8_chunk(m_5) /\ is_uint128_chunk(m_6) /\ is_uint16_chunk(m_7) /\
++      is_uint32_chunk(m_8) /\ is_uint64_chunk(m_9) /\ is_uint8_chunk(m_10).
+   (* Heap *)
+   Type: (region(p.base) <= 0) /\ sconst(Mchar_0) /\ framed(Mptr_0).
+ }
+-Prove: EqS1_S(Load_S1_S(p, m, m_8, m_4, m_5, m_1, m_6, m_2, m_7, m_3,
+-                memcpy(Mf32_0, p, Mf32_undef_0, p, Length_of_S1_S),
++Prove: EqS1_S(Load_S1_S(p, m, m_10, m_5, m_7, m_2, m_8, m_3, m_9, m_4, m_6,
++                m_1, memcpy(Mf32_0, p, Mf32_undef_0, p, Length_of_S1_S),
+                 memcpy(Mf64_0, p, Mf64_undef_0, p, Length_of_S1_S),
+                 memcpy(Mptr_0, p, Mptr_undef_0, p, Length_of_S1_S)),
+          Load_S1_S(p, Mint_0, Mint_1, Mchar_0, Mint_2, Mint_3, Mint_4,
+-           Mint_5, Mint_6, Mint_7, Mf32_0, Mf64_0, Mptr_0)).
++           Mint_5, Mint_6, Mint_7, Mint_8, Mint_9, Mf32_0, Mf64_0, Mptr_0)).
+ 
+ ------------------------------------------------------------
+ ------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/memtyped_chunkrank.i b/plugins/wp/tests/wp_typed/memtyped_chunkrank.i
+new file mode 100644
+index 0000000000..389f30848a
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/memtyped_chunkrank.i
+@@ -0,0 +1,42 @@
++/* run.config
++   OPT: -machdep gcc_x86_64
++*/
++/* run.config_qualif
++   DONTRUN:
++*/
++
++/*@ requires \valid(p) && \valid(q) && \separated(p, q);
++    requires *p == 1 && *q == 2.0f;
++    assigns *p, *q;
++    ensures *p == 1 && *q == 2.0f;
++*/
++void u128_f32(unsigned __int128 *p, float *q) {
++  *p = 1;
++  *q = 2.0f;
++}
++
++/*@ requires \valid(p) && \valid(q) && \separated(p, q);
++    requires *p == 1 && *q == 2.0;
++    assigns *p, *q;
++    ensures *p == 1 && *q == 2.0;
++*/
++void s128_f64(__int128 *p, double *q) {
++  *p = 1;
++  *q = 2.0;
++}
++
++/*@ requires \valid(p) && \valid(q) && \separated(p, q);
++    assigns *p;
++    ensures *q == \old(*q);
++*/
++void u128_f32_sep(unsigned __int128 *p, float *q) {
++  *p = 1;
++}
++
++/*@ requires \valid(p) && \valid(q) && \separated(p, q);
++    assigns *p;
++    ensures *q == \old(*q);
++*/
++void s128_f64_sep(__int128 *p, double *q) {
++  *p = 1;
++}
+diff --git a/plugins/wp/tests/wp_typed/memtyped_int_of_addr_32.i b/plugins/wp/tests/wp_typed/memtyped_int_of_addr_32.i
+new file mode 100644
+index 0000000000..27e88f0a4f
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/memtyped_int_of_addr_32.i
+@@ -0,0 +1,16 @@
++/* run.config
++   OPT: -machdep gcc_x86_32
++*/
++/* run.config_qualif
++   DONTRUN:
++*/
++
++/*@ assigns \nothing;
++    ensures ok_trunc: \result == 0ULL;
++    ensures ko_notrunc: \result == 4294967296ULL;
++*/
++unsigned long long ptr_roundtrip_32(void) {
++  unsigned long long a = 4294967296ULL;
++  void *p = (void *)a;
++  return (unsigned long long)p;
++}
+diff --git a/plugins/wp/tests/wp_typed/memtyped_soundness.i b/plugins/wp/tests/wp_typed/memtyped_soundness.i
+new file mode 100644
+index 0000000000..1e18f8c0a1
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/memtyped_soundness.i
+@@ -0,0 +1,93 @@
++/* run.config_qualif
++   DONTRUN:
++*/
++
++struct S2D {
++  int a[2][3];
++};
++
++/*@ requires \valid(p);
++    requires p->a[0][1] == 1 && p->a[1][0] == 2;
++    assigns \nothing;
++    ensures ok_val: \result == 1;
++    ensures ko_swapped: \result == 2;
++*/
++int load_2d(struct S2D *p) {
++  struct S2D s = *p;
++  return s.a[0][1];
++}
++
++struct S1D {
++  int a[2];
++};
++
++/*@ requires \valid(p) && \valid(&p->a[2]);
++    assigns p->a[2];
++    ensures ko_false: \false;
++*/
++void oob_framed(struct S1D *p) {
++  struct S1D s1 = *p;
++  int *q = &p->a[2];
++  *q = p->a[2] + 1;
++  struct S1D s2 = *p;
++  /*@ check ko_oob_pre: s1.a[2] == p->a[2] - 1; */
++  /*@ check ko_oob_post: s2.a[2] == p->a[2]; */
++  /*@ check ok_framed: s1 == s2; */
++}
++
++/*@ requires \valid(a + (0..9));
++    assigns \nothing;
++    ensures ok_sep_offset: \separated(a + 2, (a + 5) + (0..));
++    ensures ok_sep_adj: \separated(a + 0, a + (1..));
++    ensures ok_sep_left: \separated(a + 5, (a + 4) + (..0));
++    ensures ko_drop_offset: !\separated(a + 2, (a + 5) + (0..));
++    ensures ko_closed_vset: !\separated(a + 0, a + (1..));
++*/
++void separated_ranges(int *a) {
++}
++
++/*@ requires \valid(p);
++    assigns *p;
++    ensures ok_obj_in: \object_pointer(p + (0..1));
++    ensures ko_obj_oob: \object_pointer(p + (0..1000));
++*/
++void obj_range(int *p) {
++  *p = 1;
++}
++
++struct Inner {
++  int a;
++  char b;
++};
++
++struct O1 {
++  struct Inner in1;
++  char c;
++};
++
++struct O2 {
++  int a;
++  char b;
++  char c;
++};
++
++/*@ assigns \nothing;
++    ensures ko_pad: \result == 4;
++*/
++char tail_pad(void) {
++  struct O1 o1;
++  o1.in1.a = 1;
++  o1.in1.b = 2;
++  o1.c = 7;
++  ((struct O2 *)&o1)->c = 4;
++  return o1.c;
++}
++
++/*@ assigns \nothing; */
++int ptr_ptr(void) {
++  int x = 1;
++  int *p = &x;
++  char **qq = (char **)&p;
++  **qq = 0;
++  return x;
++}
+diff --git a/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle
+index 87dea358e7..c2670f9dc0 100644
+--- a/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle
++++ b/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle
+@@ -4,6 +4,12 @@
+ [wp] [Valid] Goal main_exits (Cfg) (Unreachable)
+ [wp] [Valid] Goal main_terminates (Cfg) (Trivial)
+ [wp] Warning: Missing RTE guards
++[wp] bug_9.c:13: Warning: 
++  Cast with incompatible pointers types (source: unsigned char*[1]*)
++     (target: char**)
++[wp] bug_9.c:12: Warning: 
++  Cast with incompatible pointers types (source: unsigned int*[1]*)
++     (target: int**)
+ ------------------------------------------------------------
+   Function main
+ ------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle b/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle
+index 43be214874..4870fc60a7 100644
+--- a/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle
++++ b/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle
+@@ -4,6 +4,12 @@
+ [wp] [Valid] Goal main_exits (Cfg) (Unreachable)
+ [wp] [Valid] Goal main_terminates (Cfg) (Trivial)
+ [wp] Warning: Missing RTE guards
++[wp] bug_9.c:13: Warning: 
++  Cast with incompatible pointers types (source: unsigned char*[1]*)
++     (target: char**)
++[wp] bug_9.c:12: Warning: 
++  Cast with incompatible pointers types (source: unsigned int*[1]*)
++     (target: int**)
+ ------------------------------------------------------------
+   Function main
+ ------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle
+index e9b9142a71..3107adbbe3 100644
+--- a/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle
++++ b/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle
+@@ -22,7 +22,7 @@ Prove: P_Obs(Mint_0[shiftfield_F1_S_f(x)]).
+ 
+ Goal Post-condition 'G' in 'load':
+ Assume { Type: is_sint32(k). (* Heap *) Type: region(x.base) <= 0. }
+-Prove: P_Obs(Mint_0[shift_sint32(shiftfield_F1_S_g(x), k)]).
++Prove: P_Obs(Array_sint32(shiftfield_F1_S_g(x), 4, Mint_0)[k]).
+ 
+ ------------------------------------------------------------
+ 
+@@ -32,7 +32,7 @@ Assume {
+   (* Heap *)
+   Type: region(x.base) <= 0.
+ }
+-Prove: P_Obs(Mint_0[shift_sint32(shiftfield_F1_S_m(x), i + (5 * j))]).
++Prove: P_Obs(Array_sint32_d2(shiftfield_F1_S_m(x), 3, 5, Mint_0)[i][j]).
+ 
+ ------------------------------------------------------------
+ 
+diff --git a/plugins/wp/tests/wp_typed/oracle/memtyped_chunkrank.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/memtyped_chunkrank.0.res.oracle
+new file mode 100644
+index 0000000000..ef46fcf3b0
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/oracle/memtyped_chunkrank.0.res.oracle
+@@ -0,0 +1,128 @@
++# frama-c -wp [...]
++[kernel] Parsing memtyped_chunkrank.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal s128_f64_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal s128_f64_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal s128_f64_sep_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal s128_f64_sep_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal u128_f32_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal u128_f32_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal u128_f32_sep_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal u128_f32_sep_terminates (Cfg) (Trivial)
++------------------------------------------------------------
++  Function s128_f64
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 23-26) in 's128_f64':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("memtyped_chunkrank.i", line 21, characters 13-33) in 's128_f64':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 23-26) in 's128_f64':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_chunkrank.i", line 20, characters 13-15) in 's128_f64' (1/2):
++Effect at line 24
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_chunkrank.i", line 20, characters 13-15) in 's128_f64' (2/2):
++Effect at line 25
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function s128_f64_sep
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 40-42) in 's128_f64_sep':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("memtyped_chunkrank.i", line 38, characters 13-27) in 's128_f64_sep':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 40-42) in 's128_f64_sep':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_chunkrank.i", line 37, characters 13-15) in 's128_f64_sep':
++Effect at line 41
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function u128_f32
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 13-16) in 'u128_f32':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("memtyped_chunkrank.i", line 11, characters 13-34) in 'u128_f32':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 13-16) in 'u128_f32':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_chunkrank.i", line 10, characters 13-15) in 'u128_f32' (1/2):
++Effect at line 14
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_chunkrank.i", line 10, characters 13-15) in 'u128_f32' (2/2):
++Effect at line 15
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function u128_f32_sep
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 32-34) in 'u128_f32_sep':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition ("memtyped_chunkrank.i", line 30, characters 13-27) in 'u128_f32_sep':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_chunkrank.i", lines 32-34) in 'u128_f32_sep':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_chunkrank.i", line 29, characters 13-15) in 'u128_f32_sep':
++Effect at line 33
++Prove: true.
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/oracle/memtyped_int_of_addr_32.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/memtyped_int_of_addr_32.0.res.oracle
+new file mode 100644
+index 0000000000..ec16a4081f
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/oracle/memtyped_int_of_addr_32.0.res.oracle
+@@ -0,0 +1,37 @@
++# frama-c -wp [...]
++[kernel] Parsing memtyped_int_of_addr_32.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal ptr_roundtrip_32_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal ptr_roundtrip_32_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++------------------------------------------------------------
++  Function ptr_roundtrip_32
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_int_of_addr_32.i", lines 12-16) in 'ptr_roundtrip_32':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_trunc' in 'ptr_roundtrip_32':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_notrunc' in 'ptr_roundtrip_32':
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_int_of_addr_32.i", lines 12-16) in 'ptr_roundtrip_32':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'ptr_roundtrip_32':
++Effect at line 15
++Prove: true.
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle
+new file mode 100644
+index 0000000000..c5b87ce01c
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle
+@@ -0,0 +1,356 @@
++# frama-c -wp [...]
++[kernel] Parsing memtyped_soundness.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal load_2d_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal load_2d_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal obj_range_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal obj_range_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal oob_framed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal oob_framed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal ptr_ptr_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal ptr_ptr_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal separated_ranges_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal separated_ranges_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal tail_pad_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal tail_pad_terminates (Cfg) (Trivial)
++[wp] memtyped_soundness.i:82: Warning: 
++  Cast with incompatible pointers types (source: O1*) (target: O2*)
++[wp] memtyped_soundness.i:90: Warning: 
++  Cast with incompatible pointers types (source: int**) (target: char**)
++------------------------------------------------------------
++  Function load_2d
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 15-18) in 'load_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_val' in 'load_2d':
++Let a = shiftfield_F1_S2D_a(p).
++Let x = Array_sint32_d2(a, 2, 3, Mint_0)[0][1].
++Assume {
++  Type: is_sint32(x).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 6).
++  (* Pre-condition *)
++  Have: (Mint_0[shift_sint32(shift_A3_sint32(a, 0), 1)] = 1) /\
++      (Mint_0[shift_sint32(shift_A3_sint32(a, 1), 0)] = 2).
++}
++Prove: x = 1.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_swapped' in 'load_2d':
++Let a = shiftfield_F1_S2D_a(p).
++Let x = Array_sint32_d2(a, 2, 3, Mint_0)[0][1].
++Assume {
++  Type: is_sint32(x).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 6).
++  (* Pre-condition *)
++  Have: (Mint_0[shift_sint32(shift_A3_sint32(a, 0), 1)] = 1) /\
++      (Mint_0[shift_sint32(shift_A3_sint32(a, 1), 0)] = 2).
++}
++Prove: x = 2.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 15-18) in 'load_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'load_2d':
++Effect at line 17
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function obj_range
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 54-56) in 'obj_range':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_obj_in' in 'obj_range':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 1).
++}
++Prove: valid_obj(Malloc_0, shift_sint32(p, 0)) /\
++    valid_obj(Malloc_0, shift_sint32(p, 1)).
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_obj_oob' in 'obj_range':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 1).
++}
++Prove: valid_obj(Malloc_0, shift_sint32(p, 0)) /\
++    valid_obj(Malloc_0, shift_sint32(p, 1000)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 54-56) in 'obj_range':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_soundness.i", line 50, characters 13-15) in 'obj_range':
++Effect at line 55
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function oob_framed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 28-36) in 'oob_framed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_false' in 'oob_framed':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\
++      valid_rw(Malloc_0, shift_sint32(shiftfield_F2_S1D_a(p), 2), 1).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 28-36) in 'oob_framed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check 'ko_oob_pre' ("memtyped_soundness.i", line 33, characters 25-47):
++Let a = shiftfield_F2_S1D_a(p).
++Let a_1 = shift_sint32(a, 2).
++Let x = Mint_0[a_1].
++Let x_1 = Array_sint32(a, 2, Mint_0)[2].
++Let x_2 = 1 + x.
++Assume {
++  Type: is_sint32(x) /\ is_sint32(x_1) /\ is_sint32(x_2) /\
++      is_sint32(Array_sint32(a, 2, Mint_0[a_1 <- x_2])[2]).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\ valid_rw(Malloc_0, a_1, 1).
++}
++Prove: x_1 = x.
++
++------------------------------------------------------------
++
++Goal Check 'ko_oob_post' ("memtyped_soundness.i", line 34, characters 26-44):
++Let a = shiftfield_F2_S1D_a(p).
++Let a_1 = shift_sint32(a, 2).
++Let x = Mint_0[a_1].
++Let x_1 = 1 + x.
++Let x_2 = Array_sint32(a, 2, Mint_0[a_1 <- x_1])[2].
++Assume {
++  Type: is_sint32(x) /\ is_sint32(Array_sint32(a, 2, Mint_0)[2]) /\
++      is_sint32(x_1) /\ is_sint32(x_2).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\ valid_rw(Malloc_0, a_1, 1).
++}
++Prove: x_2 = x_1.
++
++------------------------------------------------------------
++
++Goal Check 'ok_framed' ("memtyped_soundness.i", line 35, characters 24-32):
++Let a = shiftfield_F2_S1D_a(p).
++Let a_1 = shift_sint32(a, 2).
++Let a_2 = Load_S2_S1D(p, Mint_0).
++Let x = Mint_0[a_1].
++Let x_1 = 1 + x.
++Let m = Mint_0[a_1 <- x_1].
++Let a_3 = Load_S2_S1D(p, m).
++Assume {
++  Type: IsS2_S1D(a_2) /\ is_sint32(x) /\
++      is_sint32(Array_sint32(a, 2, Mint_0)[2]) /\ is_sint32(x_1) /\
++      IsS2_S1D(a_3) /\ is_sint32(Array_sint32(a, 2, m)[2]).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\ valid_rw(Malloc_0, a_1, 1).
++}
++Prove: EqS2_S1D(a_2, a_3).
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_soundness.i", line 25, characters 13-20) in 'oob_framed':
++Effect at line 31
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function ptr_ptr
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'ptr_ptr':
++Effect at line 91
++memtyped_soundness.i:90: warning from Typed Model:
++ - Warning: Hide sub-term definition
++   Reason: Cast with incompatible pointers types (source: int**) (target: char**)
++Assume {
++  (* Heap *)
++  Type: linked(Malloc_0) /\ framed(Mptr_0).
++  (* Initializer *)
++  Init: Mptr_0[global(L_p_54)] = global(L_x_53).
++}
++Prove: invalid(Malloc_0, Mptr_0[qq_0], 1).
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function separated_ranges
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 46-47) in 'separated_ranges':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_sep_offset' in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_sep_adj' in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_sep_left' in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_drop_offset' in 'separated_ranges':
++Assume {
++  (* Heap *)
++  Type: (region(a.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, shift_sint32(a, 0), 10).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_closed_vset' in 'separated_ranges':
++Assume {
++  (* Heap *)
++  Type: (region(a.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, shift_sint32(a, 0), 10).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 46-47) in 'separated_ranges':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function tail_pad
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 77-84) in 'tail_pad':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_pad' in 'tail_pad':
++memtyped_soundness.i:82: warning from Typed Model:
++ - Warning: Hide sub-term definition
++   Reason: Cast with incompatible pointers types (source: O1*) (target: O2*)
++Let a = global(L_o1_48).
++Let a_1 = shiftfield_F4_O1_c(a).
++Let x = Mchar_0[shiftfield_F3_Inner_b(shiftfield_F4_O1_in1(a)) <- 2][a_1
++          <- 7][shiftfield_F5_O2_c(w) <- 4][a_1].
++Assume { Type: is_sint8(x). (* Heap *) Type: sconst(Mchar_0). }
++Prove: x = 4.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 77-84) in 'tail_pad':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (1/5):
++Effect at line 79
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (2/5):
++Effect at line 80
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (3/5):
++Effect at line 81
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (4/5):
++Effect at line 82
++Assume { (* Heap *) Type: linked(Malloc_0). }
++Prove: invalid(Malloc_0, shiftfield_F5_O2_c(w), 1).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (5/5):
++Effect at line 83
++Prove: true.
++
++------------------------------------------------------------
+diff --git a/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle
+new file mode 100644
+index 0000000000..b09fe01818
+--- /dev/null
++++ b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle
+@@ -0,0 +1,343 @@
++# frama-c -wp -wp-model 'Typed (Ref)' [...]
++[kernel] Parsing memtyped_soundness.i (no preprocessing)
++[wp] Running WP plugin...
++[wp] [Valid] Goal load_2d_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal load_2d_terminates (Cfg) (Trivial)
++[wp] Warning: Missing RTE guards
++[wp] [Valid] Goal obj_range_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal obj_range_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal oob_framed_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal oob_framed_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal ptr_ptr_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal ptr_ptr_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal separated_ranges_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal separated_ranges_terminates (Cfg) (Trivial)
++[wp] [Valid] Goal tail_pad_exits (Cfg) (Unreachable)
++[wp] [Valid] Goal tail_pad_terminates (Cfg) (Trivial)
++[wp] memtyped_soundness.i:82: Warning: 
++  Cast with incompatible pointers types (source: O1*) (target: O2*)
++[wp] memtyped_soundness.i:90: Warning: 
++  Cast with incompatible pointers types (source: int**) (target: char**)
++------------------------------------------------------------
++  Function load_2d
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 15-18) in 'load_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_val' in 'load_2d':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_swapped' in 'load_2d':
++Let a = p.a.
++Assume {
++  Type: IsS1_S2D(p).
++  (* Pre-condition *)
++  Have: (a[0][1] = 1) /\ (a[1][0] = 2).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 15-18) in 'load_2d':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'load_2d':
++Effect at line 17
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function obj_range
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 54-56) in 'obj_range':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_obj_in' in 'obj_range':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 1).
++}
++Prove: valid_obj(Malloc_0, shift_sint32(p, 0)) /\
++    valid_obj(Malloc_0, shift_sint32(p, 1)).
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_obj_oob' in 'obj_range':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 1).
++}
++Prove: valid_obj(Malloc_0, shift_sint32(p, 0)) /\
++    valid_obj(Malloc_0, shift_sint32(p, 1000)).
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 54-56) in 'obj_range':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_soundness.i", line 50, characters 13-15) in 'obj_range':
++Effect at line 55
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function oob_framed
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 28-36) in 'oob_framed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_false' in 'oob_framed':
++Assume {
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\
++      valid_rw(Malloc_0, shift_sint32(shiftfield_F2_S1D_a(p), 2), 1).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 28-36) in 'oob_framed':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Check 'ko_oob_pre' ("memtyped_soundness.i", line 33, characters 25-47):
++Let a = shiftfield_F2_S1D_a(p).
++Let a_1 = shift_sint32(a, 2).
++Let x = Mint_0[a_1].
++Let x_1 = Array_sint32(a, 2, Mint_0)[2].
++Let x_2 = 1 + x.
++Assume {
++  Type: is_sint32(x) /\ is_sint32(x_1) /\ is_sint32(x_2) /\
++      is_sint32(Array_sint32(a, 2, Mint_0[a_1 <- x_2])[2]).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\ valid_rw(Malloc_0, a_1, 1).
++}
++Prove: x_1 = x.
++
++------------------------------------------------------------
++
++Goal Check 'ko_oob_post' ("memtyped_soundness.i", line 34, characters 26-44):
++Let a = shiftfield_F2_S1D_a(p).
++Let a_1 = shift_sint32(a, 2).
++Let x = Mint_0[a_1].
++Let x_1 = 1 + x.
++Let x_2 = Array_sint32(a, 2, Mint_0[a_1 <- x_1])[2].
++Assume {
++  Type: is_sint32(x) /\ is_sint32(Array_sint32(a, 2, Mint_0)[2]) /\
++      is_sint32(x_1) /\ is_sint32(x_2).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\ valid_rw(Malloc_0, a_1, 1).
++}
++Prove: x_2 = x_1.
++
++------------------------------------------------------------
++
++Goal Check 'ok_framed' ("memtyped_soundness.i", line 35, characters 24-32):
++Let a = shiftfield_F2_S1D_a(p).
++Let a_1 = shift_sint32(a, 2).
++Let a_2 = Load_S2_S1D(p, Mint_0).
++Let x = Mint_0[a_1].
++Let x_1 = 1 + x.
++Let m = Mint_0[a_1 <- x_1].
++Let a_3 = Load_S2_S1D(p, m).
++Assume {
++  Type: IsS2_S1D(a_2) /\ is_sint32(x) /\
++      is_sint32(Array_sint32(a, 2, Mint_0)[2]) /\ is_sint32(x_1) /\
++      IsS2_S1D(a_3) /\ is_sint32(Array_sint32(a, 2, m)[2]).
++  (* Heap *)
++  Type: (region(p.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, p, 2) /\ valid_rw(Malloc_0, a_1, 1).
++}
++Prove: EqS2_S1D(a_2, a_3).
++
++------------------------------------------------------------
++
++Goal Assigns ("memtyped_soundness.i", line 25, characters 13-20) in 'oob_framed':
++Effect at line 31
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function ptr_ptr
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'ptr_ptr':
++Effect at line 91
++memtyped_soundness.i:90: warning from Typed Model:
++ - Warning: Hide sub-term definition
++   Reason: Cast with incompatible pointers types (source: int**) (target: char**)
++Assume {
++  (* Heap *)
++  Type: linked(Malloc_0) /\ framed(Mptr_0).
++  (* Initializer *)
++  Init: Mptr_0[global(L_p_54)] = global(L_x_53).
++}
++Prove: invalid(Malloc_0, Mptr_0[qq_0], 1).
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function separated_ranges
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 46-47) in 'separated_ranges':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_sep_offset' in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_sep_adj' in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ok_sep_left' in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_drop_offset' in 'separated_ranges':
++Assume {
++  (* Heap *)
++  Type: (region(a.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, shift_sint32(a, 0), 10).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_closed_vset' in 'separated_ranges':
++Assume {
++  (* Heap *)
++  Type: (region(a.base) <= 0) /\ linked(Malloc_0).
++  (* Pre-condition *)
++  Have: valid_rw(Malloc_0, shift_sint32(a, 0), 10).
++}
++Prove: false.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 46-47) in 'separated_ranges':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'separated_ranges':
++Prove: true.
++
++------------------------------------------------------------
++------------------------------------------------------------
++  Function tail_pad
++------------------------------------------------------------
++
++Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 77-84) in 'tail_pad':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Post-condition 'ko_pad' in 'tail_pad':
++memtyped_soundness.i:82: warning from Typed Model:
++ - Warning: Hide sub-term definition
++   Reason: Cast with incompatible pointers types (source: O1*) (target: O2*)
++Let a = global(L_o1_48).
++Let a_1 = shiftfield_F4_O1_c(a).
++Let x = Mchar_0[shiftfield_F3_Inner_b(shiftfield_F4_O1_in1(a)) <- 2][a_1
++          <- 7][shiftfield_F5_O2_c(w) <- 4][a_1].
++Assume { Type: is_sint8(x). (* Heap *) Type: sconst(Mchar_0). }
++Prove: x = 4.
++
++------------------------------------------------------------
++
++Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 77-84) in 'tail_pad':
++Prove: true.
++Prover CFG returns Valid
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (1/5):
++Effect at line 79
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (2/5):
++Effect at line 80
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (3/5):
++Effect at line 81
++Prove: true.
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (4/5):
++Effect at line 82
++Assume { (* Heap *) Type: linked(Malloc_0). }
++Prove: invalid(Malloc_0, shiftfield_F5_O2_c(w), 1).
++
++------------------------------------------------------------
++
++Goal Assigns nothing in 'tail_pad' (5/5):
++Effect at line 83
++Prove: true.
++
++------------------------------------------------------------
++[wp] memtyped_soundness.i:15: Warning: 
++  Memory model hypotheses for function 'load_2d':
++  /*@ behavior wp_typed_ref:
++        requires \valid(p); */
++  int load_2d(struct S2D *p);
+diff --git a/src/lib/qed/term.ml b/src/lib/qed/term.ml
+index ab72c13e8e..48342e7f99 100644
+--- a/src/lib/qed/term.ml
++++ b/src/lib/qed/term.ml
+@@ -2066,7 +2066,7 @@ struct
+           let rec getmatrix m0 ks =
+             match m0.repr with
+             | Aget(m0,k) -> getmatrix m0 (k::ks)
+-            | Fun(f,es) -> (BUILTIN.find f !state.builtins_get) es (List.rev ks)
++            | Fun(f,es) -> (BUILTIN.find f !state.builtins_get) es ks
+             | _ -> raise Not_found
+           in getmatrix m [k]
+         with Not_found -> c_get m k
+-- 
+2.47.3
+

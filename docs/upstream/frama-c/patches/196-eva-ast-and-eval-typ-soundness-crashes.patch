@@ -1,0 +1,519 @@
+From 811cf03b74225f21ded7fe7376418060e1a7af03 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:30:19 +0000
+Subject: [PATCH] [eva] Fix float condition negation, const_fold, builder, and
+ eval_typ defects
+
+---
+ plugins/eva/src/ast/eva_ast_builder.ml        | 13 ++++-
+ plugins/eva/src/ast/eva_ast_utils.ml          | 51 ++++++++++++++--
+ plugins/eva/src/utils/eval_typ.ml             | 34 ++++++++---
+ plugins/eva/tests/float/nan_neg_cond.c        | 15 +++++
+ .../float/oracle/nan_neg_cond.0.res.oracle    | 14 +++++
+ .../float/oracle/special_floats.0.res.oracle  |  6 +-
+ .../eva/tests/utils/ast-and-eval-typ.t/dune   |  8 +++
+ .../utils/ast-and-eval-typ.t/dune-project     |  3 +
+ .../eva/tests/utils/ast-and-eval-typ.t/file.i |  7 +++
+ .../eva/tests/utils/ast-and-eval-typ.t/run.t  | 13 +++++
+ .../test_ast_and_eval_typ.ml                  | 58 +++++++++++++++++++
+ .../eva/tests/value/cast_elision_and_bf0.c    | 25 ++++++++
+ .../oracle/cast_elision_and_bf0.0.res.oracle  | 16 +++++
+ .../oracle/cast_elision_and_bf0.1.res.oracle  | 16 +++++
+ .../oracle/cast_elision_and_bf0.2.res.oracle  | 12 ++++
+ 15 files changed, 271 insertions(+), 20 deletions(-)
+ create mode 100644 plugins/eva/tests/float/nan_neg_cond.c
+ create mode 100644 plugins/eva/tests/float/oracle/nan_neg_cond.0.res.oracle
+ create mode 100644 plugins/eva/tests/utils/ast-and-eval-typ.t/dune
+ create mode 100644 plugins/eva/tests/utils/ast-and-eval-typ.t/dune-project
+ create mode 100644 plugins/eva/tests/utils/ast-and-eval-typ.t/file.i
+ create mode 100644 plugins/eva/tests/utils/ast-and-eval-typ.t/run.t
+ create mode 100644 plugins/eva/tests/utils/ast-and-eval-typ.t/test_ast_and_eval_typ.ml
+ create mode 100644 plugins/eva/tests/value/cast_elision_and_bf0.c
+ create mode 100644 plugins/eva/tests/value/oracle/cast_elision_and_bf0.0.res.oracle
+ create mode 100644 plugins/eva/tests/value/oracle/cast_elision_and_bf0.1.res.oracle
+ create mode 100644 plugins/eva/tests/value/oracle/cast_elision_and_bf0.2.res.oracle
+
+diff --git a/plugins/eva/src/ast/eva_ast_builder.ml b/plugins/eva/src/ast/eva_ast_builder.ml
+index 2f80edd765..80114fc474 100644
+--- a/plugins/eva/src/ast/eva_ast_builder.ml
++++ b/plugins/eva/src/ast/eva_ast_builder.ml
+@@ -209,7 +209,7 @@ struct
+ 
+   let field (base : lval) (field : Cil_types.fieldinfo) : lval =
+     let field_belongs_to_typ fi typ =
+-      match typ.Cil_types.tnode with
++      match Ast_types.C.unroll_node typ with
+       | TComp ci -> ci == fi.Cil_types.fcomp
+       | _ -> false
+     in
+@@ -227,7 +227,8 @@ struct
+   let var_addr vi = mk_exp (AddrOf (var vi))
+ 
+   let lval lv =
+-    Eva_ast_types.mk_tag ~node:(Lval lv) ~typ:lv.typ ~origin:lv.origin
++    let typ = Ast_types.C.remove_qualifiers lv.typ in
++    Eva_ast_types.mk_tag ~node:(Lval lv) ~typ ~origin:lv.origin
+ end
+ 
+ 
+@@ -250,7 +251,13 @@ let zero_typed (typ : Cil_types.typ) =
+ let rec normalize_condition exp positive =
+   match exp.node with
+   | UnOp (LNot, e, _) -> normalize_condition e (not positive)
+-  | BinOp ((Le|Ne|Eq|Gt|Lt|Ge as binop), e1, e2, typ) ->
++  | BinOp ((Eq | Ne as binop), e1, e2, typ) ->
++    if positive
++    then exp
++    else mk_exp (BinOp (invert_relation binop, e1, e2, typ))
++  | BinOp ((Le | Gt | Lt | Ge as binop), e1, e2, typ)
++    when positive
++      || not (Ast_types.C.is_float e1.typ || Ast_types.C.is_float e2.typ) ->
+     if positive
+     then exp
+     else mk_exp (BinOp (invert_relation binop, e1, e2, typ))
+diff --git a/plugins/eva/src/ast/eva_ast_utils.ml b/plugins/eva/src/ast/eva_ast_utils.ml
+index 8361270ac5..37067c99c3 100644
+--- a/plugins/eva/src/ast/eva_ast_utils.ml
++++ b/plugins/eva/src/ast/eva_ast_utils.ml
+@@ -232,6 +232,8 @@ let apply_binop_to_integers binop i1 i2 ikind =
+     | Ge -> bool Z.geq
+     | Lt -> bool Z.lt
+     | Gt -> bool Z.gt
++    | LAnd -> bool (fun x y -> not (Z.is_zero x) && not (Z.is_zero y))
++    | LOr -> bool (fun x y -> not (Z.is_zero x) || not (Z.is_zero y))
+     | _ -> raise Not_found
+   in
+   try Some (integer_op binop i1 i2)
+@@ -284,7 +286,34 @@ and const_fold_cast (t : typ) (e : exp) : exp  =
+         | Overflow | Underflow | Integer _ -> default ()
+       end
+     (* int -> float *)
+-    | `Int i, `Float fkind -> Build.float ~fkind (Z.to_float i)
++    | `Int i, `Float fkind ->
++      let f =
++        match fkind with
++        | FFloat | FFloat32 ->
++          (* Round directly from Z.t to binary32 (24 significand bits) to
++             avoid double rounding through binary64. *)
++          if Z.equal i Z.zero then 0.0
++          else
++            let neg = Z.lt i Z.zero in
++            let a = Z.abs i in
++            let n = Z.numbits a in
++            let mag =
++              if n <= 24 then Z.to_float a
++              else
++                let shift = n - 24 in
++                let q = Z.shift_right a shift in
++                let rem = Z.extract a 0 shift in
++                let half = Z.shift_left Z.one (shift - 1) in
++                let cmp = Z.compare rem half in
++                let q' =
++                  if cmp > 0 || (cmp = 0 && Z.is_odd q) then Z.succ q else q
++                in
++                Float.ldexp (Z.to_float q') shift
++            in
++            if neg then -.mag else mag
++        | FDouble | FFloat64 | FLongDouble -> Z.to_float i
++      in
++      Build.float ~fkind f
+     | _, _ -> default ()
+ 
+ and const_fold_unop (op : unop) (e : exp) (t : typ) : exp =
+@@ -326,6 +355,18 @@ and const_fold_binop (op : binop) (e1 : exp) (e2 : exp) (t : typ) : exp =
+     let is_zero = function `Int i -> Z.is_zero i | _ -> false in
+     let is_one = function `Int i -> Z.is_one i | _ -> false in
+     let is_non_zero = function `Int i -> not (Z.is_zero i) | _ -> false in
++    let to_bool e =
++      match to_integer e with
++      | Some i -> if Z.is_zero i then Build.zero else Build.one
++      | None ->
++        match e.node with
++        | Const (CReal (f, _, _)) ->
++          if f = 0.0 then Build.zero else Build.one
++        | BinOp ((Eq | Ne | Lt | Le | Gt | Ge | LAnd | LOr), _, _, _)
++        | UnOp (LNot, _, _) -> e
++        | _ when Ast_types.C.is_scalar e.typ -> normalize_condition e true
++        | _ -> default ()
++    in
+     begin
+       match op with
+       | PlusA when is_zero i1 -> e2
+@@ -340,10 +381,10 @@ and const_fold_binop (op : binop) (e1 : exp) (e2 : exp) (t : typ) : exp =
+       | Shiftlt | Shiftrt when is_zero i1 || is_zero i2 -> e1
+       | LAnd when is_zero i1 || is_zero i2 -> Build.zero
+       | LOr when is_non_zero i1 || is_non_zero i2 -> Build.one
+-      | LAnd when is_non_zero i1 -> e2
+-      | LAnd when is_non_zero i2 -> e1
+-      | LOr when is_zero i1 -> e2
+-      | LOr when is_zero i2 -> e1
++      | LAnd when is_non_zero i1 -> to_bool e2
++      | LAnd when is_non_zero i2 -> to_bool e1
++      | LOr when is_zero i1 -> to_bool e2
++      | LOr when is_zero i2 -> to_bool e1
+       | _ -> default ()
+     end
+   (* Floating-point operation *)
+diff --git a/plugins/eva/src/utils/eval_typ.ml b/plugins/eva/src/utils/eval_typ.ml
+index 5a5685afe0..18dc6c071c 100644
+--- a/plugins/eva/src/utils/eval_typ.ml
++++ b/plugins/eva/src/utils/eval_typ.ml
+@@ -11,15 +11,15 @@ open Cvalue
+ 
+ let bitfield_size_attributes attrs =
+   match Ast_attributes.(find_params bitfield_attribute_name attrs) with
+-  | [AInt size] -> Some size
++  | [AInt size] when Z.gt size Z.zero && Z.fits_int size -> Some size
+   | _ -> None
+ 
+ let sizeof_lval_typ typlv =
+   match Ast_types.C.unroll typlv with
+   | { tnode = (TInt _ | TEnum _); tattr } as t ->
+-    (match Ast_attributes.(find_params bitfield_attribute_name tattr) with
+-     | [AInt i] -> `Value i
+-     | _ -> Bit_utils.sizeof t)
++    (match bitfield_size_attributes tattr with
++     | Some i -> `Value i
++     | None -> Bit_utils.sizeof t)
+   | t -> Bit_utils.sizeof t
+ 
+ let offsetmap_matches_type typ_lv o =
+@@ -91,11 +91,10 @@ let is_compatible_function ~typ_pointed ~typ_fun =
+ 
+ let refine_fun_ptr typ args =
+   match Ast_types.C.unroll typ, args with
+-  | { tnode = TFun (_, Some _, _) }, _ | _, None -> typ
+   | { tnode = TFun (ret, None, var); tattr }, Some l ->
+     let ltyps = List.map (fun arg -> "", arg, []) l in
+     Cil_const.mk_tfun ~tattr ret (Some ltyps) var
+-  | _ -> assert false
++  | _ -> typ
+ 
+ (* Filters the list of kernel function [kfs] to only keep functions compatible
+    with the type [typ_pointer]. *)
+@@ -145,10 +144,12 @@ let range_inclusion r1 r2 =
+   | false, true ->  r1.i_bits <= r2.i_bits-1
+ 
+ let range_lower_bound r =
+-  if r.i_signed then Cil.min_signed_number r.i_bits else Z.zero
++  if r.i_bits <= 0 then Z.zero
++  else if r.i_signed then Cil.min_signed_number r.i_bits else Z.zero
+ 
+ let range_upper_bound r =
+-  if r.i_signed
++  if r.i_bits <= 0 then Z.zero
++  else if r.i_signed
+   then Cil.max_signed_number r.i_bits
+   else Cil.max_unsigned_number r.i_bits
+ 
+@@ -177,12 +178,27 @@ let integer_range ~ptr typ =
+   | { tnode = TPtr _ } when ptr -> Some (pointer_range ())
+   | _ -> None
+ 
++let pointer_alignment typ =
++  let target = Ast_types.C.direct_pointed typ in
++  if Ast_types.C.is_void target || Ast_types.C.is_fun target then 1
++  else
++    try Cil.bytesAlignOf target
++    with Cil.SizeOfError _ -> max_int
++
+ let need_cast t1 t2 =
+   match classify_as_scalar t1, classify_as_scalar t2 with
+   | None, None -> Cil.need_cast t1 t2
+   | None, _ | _, None -> true
+   | Some st1, Some st2 ->
+     match st1, st2 with
+-    | (TSInt ir1 | TSPtr ir1), (TSInt ir2 | TSPtr ir2) -> ir1 <> ir2
++    | TSInt ir1, TSInt ir2 -> ir1 <> ir2
++    | TSPtr ir1, TSPtr ir2 ->
++      ir1 <> ir2
++      || (Kernel.UnalignedPointer.get ()
++          && pointer_alignment t1 <> pointer_alignment t2)
++    | TSPtr ir1, TSInt ir2 | TSInt ir1, TSPtr ir2 ->
++      ir1 <> ir2
++      || Kernel.InvalidPointer.get ()
++      || Kernel.UnalignedPointer.get ()
+     | TSFloat fk1, TSFloat fk2 -> fk1 <> fk2
+     | (TSInt _ | TSPtr _ | TSFloat _), (TSInt _ | TSPtr _ | TSFloat _) -> true
+diff --git a/plugins/eva/tests/float/nan_neg_cond.c b/plugins/eva/tests/float/nan_neg_cond.c
+new file mode 100644
+index 0000000000..f2f29f418f
+--- /dev/null
++++ b/plugins/eva/tests/float/nan_neg_cond.c
+@@ -0,0 +1,15 @@
++/* run.config*
++   OPT: -eva @EVA_OPTIONS@ -warn-special-float none
++*/
++
++volatile int nondet;
++
++int main(void) {
++  double x = nondet ? 0.0 : (0.0 / 0.0);
++  if ((!(x < 1.0)) == 1) {
++    /*@ assert \false; */
++    int y = 1 / 0;
++    return y;
++  }
++  return 0;
++}
+diff --git a/plugins/eva/tests/float/oracle/nan_neg_cond.0.res.oracle b/plugins/eva/tests/float/oracle/nan_neg_cond.0.res.oracle
+new file mode 100644
+index 0000000000..54ecbd9133
+--- /dev/null
++++ b/plugins/eva/tests/float/oracle/nan_neg_cond.0.res.oracle
+@@ -0,0 +1,14 @@
++[kernel] Parsing nan_neg_cond.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++[eva:alarm] nan_neg_cond.c:10: Warning: 
++  assertion got status invalid (stopping propagation).
++[eva:progress] Recording results for main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function main:
++  x ∈ {0}
++  __retres ∈ {0}
+diff --git a/plugins/eva/tests/float/oracle/special_floats.0.res.oracle b/plugins/eva/tests/float/oracle/special_floats.0.res.oracle
+index 5aaa5e4774..8d6f51f65e 100644
+--- a/plugins/eva/tests/float/oracle/special_floats.0.res.oracle
++++ b/plugins/eva/tests/float/oracle/special_floats.0.res.oracle
+@@ -53,7 +53,7 @@
+ [eva:alarm] special_floats.c:78: Warning: assertion got status unknown.
+ [eva:show] special_floats.c:79: Frama_C_show_each_top: [-inf .. inf] ∪ {NaN}
+ [eva:alarm] special_floats.c:82: Warning: assertion got status unknown.
+-[eva:show] special_floats.c:83: Frama_C_show_each_pos_infinity: {inf;NaN}
++[eva:show] special_floats.c:83: Frama_C_show_each_pos_infinity: {inf}
+ [eva:alarm] special_floats.c:86: Warning: assertion got status unknown.
+ [eva:show] special_floats.c:87: Frama_C_show_each_neg_infinity: {-inf}
+ [eva:progress] Recording results for is_infinite
+@@ -91,10 +91,10 @@
+   n ∈ NaN
+   d ∈ [-10. .. 10.]
+   eq1 ∈ {0}
+-  comp1 ∈ {0; 1}
++  comp1 ∈ {0}
+   ne1 ∈ {1}
+   eq2 ∈ {0}
+-  comp2 ∈ {0; 1}
++  comp2 ∈ {0}
+   ne2 ∈ {1}
+ [eva:final-states] Values at end of function main:
+   
+diff --git a/plugins/eva/tests/utils/ast-and-eval-typ.t/dune b/plugins/eva/tests/utils/ast-and-eval-typ.t/dune
+new file mode 100644
+index 0000000000..7784d06a52
+--- /dev/null
++++ b/plugins/eva/tests/utils/ast-and-eval-typ.t/dune
+@@ -0,0 +1,8 @@
++(executable
++  (name "test_ast_and_eval_typ")
++  (modules "test_ast_and_eval_typ")
++  (modes plugin)
++  (libraries frama-c.kernel "frama-c-eva.core")
++  (flags :standard -open Frama_c_kernel)
++  (promote (until-clean))
++)
+diff --git a/plugins/eva/tests/utils/ast-and-eval-typ.t/dune-project b/plugins/eva/tests/utils/ast-and-eval-typ.t/dune-project
+new file mode 100644
+index 0000000000..f97c7ab49b
+--- /dev/null
++++ b/plugins/eva/tests/utils/ast-and-eval-typ.t/dune-project
+@@ -0,0 +1,3 @@
++(lang dune 3.15)
++(name frama-c-test-eva-ast-and-eval-typ)
++(package (name frama-c-test-eva-ast-and-eval-typ))
+diff --git a/plugins/eva/tests/utils/ast-and-eval-typ.t/file.i b/plugins/eva/tests/utils/ast-and-eval-typ.t/file.i
+new file mode 100644
+index 0000000000..cc65bd0f08
+--- /dev/null
++++ b/plugins/eva/tests/utils/ast-and-eval-typ.t/file.i
+@@ -0,0 +1,7 @@
++typedef struct { int x; } TS;
++TS ts_glob;
++const int cx_glob = 1;
++
++int main(void) {
++  return ts_glob.x + cx_glob;
++}
+diff --git a/plugins/eva/tests/utils/ast-and-eval-typ.t/run.t b/plugins/eva/tests/utils/ast-and-eval-typ.t/run.t
+new file mode 100644
+index 0000000000..46de56286d
+--- /dev/null
++++ b/plugins/eva/tests/utils/ast-and-eval-typ.t/run.t
+@@ -0,0 +1,13 @@
++Tests Eva_ast and Eval_typ fixes (const_fold, Build.field, Build.lval,
++compatible_functions, and zero-bit integer ranges).
++
++  $ dune build --cache=disabled --root . _build/default/test_ast_and_eval_typ.cmxs
++
++  $ frama-c -no-autoload-plugins -load-module eva,test_ast_and_eval_typ.cmxs file.i
++  [kernel] Parsing file.i (no preprocessing)
++  const_fold_land: typ=int val=1
++  const_fold_int64_to_float: bits=1518338049
++  build_field_typedef: ts_glob.x
++  build_lval_qualifiers: equal_exp=true equal_typ=true
++  compatible_functions_nonfun: len=0 alarm=false
++  range_zero: [0..0]
+diff --git a/plugins/eva/tests/utils/ast-and-eval-typ.t/test_ast_and_eval_typ.ml b/plugins/eva/tests/utils/ast-and-eval-typ.t/test_ast_and_eval_typ.ml
+new file mode 100644
+index 0000000000..7bdf0f6a6b
+--- /dev/null
++++ b/plugins/eva/tests/utils/ast-and-eval-typ.t/test_ast_and_eval_typ.ml
+@@ -0,0 +1,58 @@
++open Cil_types
++module EA = Eva__Eva_ast
++module ET = Eva__Eval_typ
++
++let run () =
++  (* 1. const_fold on LAnd preserves int type and boolean normalization. *)
++  let one = EA.Build.one in
++  let int_ptr = Cil_const.mk_tptr Cil_const.intType in
++  let e42 = EA.Build.cast int_ptr (EA.Build.int 42) in
++  let land_e = EA.mk_exp (BinOp (LAnd, one, e42, Cil_const.intType)) in
++  let folded = EA.const_fold land_e in
++  let to_i = EA.fold_to_integer land_e in
++  Format.printf "const_fold_land: typ=%a val=%s@."
++    Printer.pp_typ folded.typ
++    (match to_i with Some v -> Z.to_string v | None -> "None");
++
++  (* 2. const_fold on int64 -> float avoids double rounding. *)
++  let big = Z.(add (add (shift_left one 54) (shift_left one 30)) one) in
++  let e_big = EA.Build.integer ~ikind:ILongLong big in
++  let e_cast = EA.Build.cast Cil_const.floatType e_big in
++  let folded_f = EA.const_fold e_cast in
++  let f32_bits =
++    match folded_f.node with
++    | Const (CReal (f, _, _)) -> Int32.bits_of_float f
++    | _ -> 0l
++  in
++  Format.printf "const_fold_int64_to_float: bits=%ld@." f32_bits;
++
++  (* 3. Build.field unrolls typedef'd struct types. *)
++  let vi = Globals.Vars.find_from_astinfo "ts_glob" Global in
++  let ci =
++    match Ast_types.C.unroll_node vi.vtype with TComp ci -> ci | _ -> assert false
++  in
++  let fi = List.hd (Option.get ci.cfields) in
++  let lv = EA.Build.field (EA.Build.var vi) fi in
++  Format.printf "build_field_typedef: %a@." Printer.pp_lval (EA.to_cil_lval lv);
++
++  (* 4. Build.lval strips top-level qualifiers consistently with mk_exp. *)
++  let qvi = Globals.Vars.find_from_astinfo "cx_glob" Global in
++  let qlv = EA.Build.var qvi in
++  let e_mk = EA.mk_exp (Lval qlv) in
++  let e_bl = EA.Build.lval qlv in
++  Format.printf "build_lval_qualifiers: equal_exp=%b equal_typ=%b@."
++    (EA.equal_exp e_mk e_bl)
++    (Cil_datatype.Typ.equal e_mk.typ e_bl.typ);
++
++  (* 5. compatible_functions handles non-function types without asserting. *)
++  let funs, alarm = ET.compatible_functions Cil_const.voidType ~args:[] [] in
++  Format.printf "compatible_functions_nonfun: len=%d alarm=%b@."
++    (List.length funs) alarm;
++
++  (* 6. range_lower_bound / range_upper_bound handle zero-bit ranges. *)
++  let r0 = { ET.i_bits = 0; i_signed = true } in
++  Format.printf "range_zero: [%a..%a]@."
++    Z.pp_print (ET.range_lower_bound r0)
++    Z.pp_print (ET.range_upper_bound r0)
++
++let () = Boot.Main.extend run
+diff --git a/plugins/eva/tests/value/cast_elision_and_bf0.c b/plugins/eva/tests/value/cast_elision_and_bf0.c
+new file mode 100644
+index 0000000000..5c939ee6f5
+--- /dev/null
++++ b/plugins/eva/tests/value/cast_elision_and_bf0.c
+@@ -0,0 +1,25 @@
++/* run.config*
++   OPT: -eva @EVA_OPTIONS@ -warn-unaligned-pointer -eva-warn-copy-indeterminate=-test_align -main test_align
++   OPT: -eva @EVA_OPTIONS@ -warn-invalid-pointer -warn-unaligned-pointer -eva-warn-copy-indeterminate=-test_invptr -main test_invptr
++   OPT: -eva @EVA_OPTIONS@ -main test_bf0
++*/
++
++int test_align(void) {
++  char buf[8] = {0};
++  char *cp = &buf[1];
++  int *ip;
++  ip = (int *)cp;
++  return 0;
++}
++
++int test_invptr(void) {
++  unsigned long addr = 0x1001UL;
++  int *ip;
++  ip = (int *)addr;
++  return 0;
++}
++
++int test_bf0(void) {
++  int __attribute__((FRAMA_C_BITFIELD_SIZE(0))) x = 0;
++  return x + 1;
++}
+diff --git a/plugins/eva/tests/value/oracle/cast_elision_and_bf0.0.res.oracle b/plugins/eva/tests/value/oracle/cast_elision_and_bf0.0.res.oracle
+new file mode 100644
+index 0000000000..b31b95fa05
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/cast_elision_and_bf0.0.res.oracle
+@@ -0,0 +1,16 @@
++[kernel] Parsing cast_elision_and_bf0.c (with preprocessing)
++[eva] Analyzing a complete application starting at test_align
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:alarm] cast_elision_and_bf0.c:11: Warning: 
++  unaligned pointer creation. assert \aligned(cp,alignof(int));
++[eva:progress] Recording results for test_align
++[eva:progress] Done for function test_align
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_align:
++  buf[0..7] ∈ {0}
++  cp ∈ {{ &buf[1] }}
++  ip ∈ {{ (int *)&buf[1] }}
++  __retres ∈ {0}
+diff --git a/plugins/eva/tests/value/oracle/cast_elision_and_bf0.1.res.oracle b/plugins/eva/tests/value/oracle/cast_elision_and_bf0.1.res.oracle
+new file mode 100644
+index 0000000000..bef5452727
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/cast_elision_and_bf0.1.res.oracle
+@@ -0,0 +1,16 @@
++[kernel] Parsing cast_elision_and_bf0.c (with preprocessing)
++[eva] Analyzing a complete application starting at test_invptr
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:alarm] cast_elision_and_bf0.c:18: Warning: 
++  invalid pointer creation.
++  assert \null ≡ (int *)addr ∨ \object_pointer((int *)addr);
++[eva:progress] Recording results for test_invptr
++[eva:progress] Done for function test_invptr
++[eva] cast_elision_and_bf0.c:18: 
++  assertion 'Eva,pointer_value' got final status invalid.
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_invptr:
++  NON TERMINATING FUNCTION
+diff --git a/plugins/eva/tests/value/oracle/cast_elision_and_bf0.2.res.oracle b/plugins/eva/tests/value/oracle/cast_elision_and_bf0.2.res.oracle
+new file mode 100644
+index 0000000000..37cacf1b4f
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/cast_elision_and_bf0.2.res.oracle
+@@ -0,0 +1,12 @@
++[kernel] Parsing cast_elision_and_bf0.c (with preprocessing)
++[eva] Analyzing a complete application starting at test_bf0
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  
++[eva:progress] Recording results for test_bf0
++[eva:progress] Done for function test_bf0
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function test_bf0:
++  x ∈ {0}
++  __retres ∈ {1}
+-- 
+2.47.3
+

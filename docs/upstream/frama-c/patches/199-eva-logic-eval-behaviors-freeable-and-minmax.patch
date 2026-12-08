@@ -1,0 +1,1051 @@
+From 7161664a6a314b4404545e2d4f1e8ee632382058 Mon Sep 17 00:00:00 2001
+From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
+Date: Tue, 8 Dec 2026 09:30:59 +0000
+Subject: [PATCH] [eva] fix logic evaluation, behavior statuses, \freeable,
+ \max/\min, and under-approx
+
+Fix seven defects in Eva's ACSL evaluation and specification transfer:
+
+- In logic_inout.ml, evaluate the over-approximated assigns zone for
+  check_from so Assigns.Memory.find_precise does not query an empty
+  under-approximation on imprecise lvalues.
+- In transfer_logic.ml, do not emit hypothesis-free Valid statuses for
+  assumed postconditions under -eva-use-spec (weaken True to Unknown).
+- In transfer_logic.ml, separate behavior activity from per-behavior
+  reduction in refine_active so Unknown assumes cannot emit Invalid
+  precondition or postcondition statuses on either route.
+- In transfer_logic.ml, weaken Invalid to Unknown in interp_annot for
+  for-behavior assertions and loop invariants when assumes is Unknown.
+- In builtins_malloc.ml and eval_terms.ml, pass the current memory state
+  to Builtins_malloc.freeable and check base liveness via Model.find_base.
+- In eval_terms.ml, guard eval_quantifier_extremum and compute_extremum
+  against empty sub-ranges and bottom values before calling backward_left
+  so real arithmetic bodies do not crash Ival.project_float.
+- In eval_op.ml, check binding end offset and alignment in
+  find_offsm_under's Tr_offset.Interval branch before adding a value to
+  the under-approximation.
+- Add regression test plugins/eva/tests/value/logic_eval_soundness.c and
+  update affected oracles.
+---
+ .../eva/src/domains/cvalue/builtins_malloc.ml |  22 +-
+ .../src/domains/cvalue/builtins_malloc.mli    |  11 +-
+ plugins/eva/src/engine/transfer_logic.ml      |  66 ++-
+ plugins/eva/src/legacy/eval_op.ml             |  17 +-
+ plugins/eva/src/legacy/eval_terms.ml          |  30 +-
+ plugins/eva/src/legacy/logic_inout.ml         |  37 +-
+ .../eva/tests/value/logic_eval_soundness.c    |  87 ++++
+ .../value/oracle/assigns_from.0.res.oracle    |   2 +
+ .../value/oracle/behaviors1.0.res.oracle      |   4 +-
+ .../oracle/logic_eval_soundness.0.res.oracle  | 440 ++++++++++++++++++
+ .../value/oracle/postcond_leaf.0.res.oracle   |  17 +-
+ .../spec/oracle/behavior_assert.0.res.oracle  |   4 +-
+ 12 files changed, 666 insertions(+), 71 deletions(-)
+ create mode 100644 plugins/eva/tests/value/logic_eval_soundness.c
+ create mode 100644 plugins/eva/tests/value/oracle/logic_eval_soundness.0.res.oracle
+
+diff --git a/plugins/eva/src/domains/cvalue/builtins_malloc.ml b/plugins/eva/src/domains/cvalue/builtins_malloc.ml
+index f93c051354..63c8bd7a6f 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_malloc.ml
++++ b/plugins/eva/src/domains/cvalue/builtins_malloc.ml
+@@ -581,14 +581,28 @@ let free ~exact bases state =
+   in
+   state, (from_changed, if exact then !changed else Memory_zone.bottom)
+ 
+-let freeable arg =
+-  (* Categorizes the bases in arg *)
++let freeable state arg =
++  (* Categorizes the bases in arg, verifying liveness in [state]. *)
++  let is_live base =
++    try
++      match Cvalue.Model.find_base base state with
++      | `Value _ -> `True
++      | `Top -> `Unknown
++      | `Bottom -> `False
++    with Not_found -> `False
++  in
+   let f base offset (all_ok, one_ok) =
+     if Base_hptmap.mem base (Dynamic_Alloc_Bases.get ()) &&
+        not (is_automatically_deallocated base)
+     then
+-      all_ok && Ival.is_zero offset,
+-      one_ok || Ival.contains_zero offset
++      match is_live base with
++      | `True ->
++        all_ok && Ival.is_zero offset,
++        one_ok || Ival.contains_zero offset
++      | `Unknown ->
++        false, one_ok || Ival.contains_zero offset
++      | `False ->
++        false, one_ok
+     else (false, one_ok)
+   in
+   match Cvalue.V.fold_topset_ok f arg (true, false) with
+diff --git a/plugins/eva/src/domains/cvalue/builtins_malloc.mli b/plugins/eva/src/domains/cvalue/builtins_malloc.mli
+index 820fb565e7..811146b86d 100644
+--- a/plugins/eva/src/domains/cvalue/builtins_malloc.mli
++++ b/plugins/eva/src/domains/cvalue/builtins_malloc.mli
+@@ -25,8 +25,9 @@ val free_automatic_bases: Callstack.t -> Cvalue.Model.t -> Cvalue.Model.t
+     [alloca()] in the current function (as per [Eva_utils.call_stack ()]).
+     This function must be called during finalization of a function call. *)
+ 
+-val freeable: Cvalue.V.t -> Abstract_interp.truth
+-(** Evaluates the ACSL predicate \freeable(value): holds if and only if the
+-    value points to an allocated memory block that can be safely released using
+-    the C function free. Note that \freeable(\null) does not hold, despite NULL
+-    being a valid argument to the C function free. *)
++val freeable: Cvalue.Model.t -> Cvalue.V.t -> Abstract_interp.truth
++(** Evaluates the ACSL predicate \freeable(value) in the given memory state:
++    holds if and only if the value points to a currently allocated memory block
++    that can be safely released using the C function free. Note that
++    \freeable(\null) does not hold, despite NULL being a valid argument to
++    the C function free. *)
+diff --git a/plugins/eva/src/engine/transfer_logic.ml b/plugins/eva/src/engine/transfer_logic.ml
+index 892643c150..c861fd15d2 100644
+--- a/plugins/eva/src/engine/transfer_logic.ml
++++ b/plugins/eva/src/engine/transfer_logic.ml
+@@ -117,9 +117,15 @@ let pp_predicate behavior kind fmt named_pred =
+   in
+   Format.fprintf fmt "%a%a" pp_p_kind kind pp_predicate named_pred
+ 
+-let emit_contract_status kind kf behavior ~active ~empty property named_pred status =
++let emit_contract_status
++    kind kf behavior ~active ~reduce ~empty property named_pred status =
+   let pp_predicate = pp_predicate behavior kind in
+   let loc = Property.location property in
++  (* A behavior whose assumes clause is Unknown may be inactive on all concrete
++     executions, so a False evaluation must not be emitted as Invalid. *)
++  let status =
++    if not active && status = Alarmset.False then Alarmset.Unknown else status
++  in
+   match kind with
+   | Precondition | Postcondition PostBody ->
+     msg_status status ~once:true ~loc ~stacktrace:true
+@@ -128,13 +134,20 @@ let emit_contract_status kind kf behavior ~active ~empty property named_pred sta
+       (if empty then "no state left, " else "")
+       pp_predicate named_pred
+       Alarmset.Status.pretty status
+-      (if active then (fun _ -> ()) else behavior_inactive);
++      (if reduce then (fun _ -> ()) else behavior_inactive);
+     emit_status property status;
+-  | Postcondition postk ->
++  | Postcondition PostUseSpec ->
++    (* Under -eva-use-spec, the post-state comes from the unverified assigns
++       clauses without analyzing the body, so a True evaluation must not be
++       emitted as a hypothesis-free Valid status. *)
++    let status =
++      if status = Alarmset.True then Alarmset.Unknown else status
++    in
++    emit_status property status
++  | Postcondition (PostLeaf | PostBuiltin) ->
+     (* Do not emit a status for leaf functions or builtins. Otherwise, we would
+        overwrite the "considered valid" status of the kernel. *)
+-    if emit_postcond_status postk
+-    then emit_status property status
++    ()
+   | Assumes ->
+     (* No statuses are emitted for 'assumes' clauses, and for the moment we
+        do not emit text either *) ()
+@@ -392,13 +405,19 @@ module Make (Domain: LogicDomain) = struct
+         pp_header behavior
+         (if active then (fun _ -> ()) else pp_behavior_inactive)
+ 
+-  (* [per_behavior] indicates if we are processing each behavior separately.
+-     If this is the case, then [Unknown] and [True] behaviors are treated
+-     in the same way. *)
++  (* Returns [Some (active, reduce)] when [behavior] should be evaluated:
++     - [active] indicates whether [behavior] is guaranteed to be active
++       (for property status emission);
++     - [reduce] indicates whether states may be reduced by its clauses.
++       When [per_behavior] is true, each behavior is evaluated on its own branch,
++       so reduction is enabled even for [Unknown] behaviors, while [active]
++       remains false so an inactive behavior cannot emit an Invalid status. *)
+   let refine_active ~per_behavior behavior status =
+     match status with
+-    | Alarmset.True -> Some true
+-    | Alarmset.Unknown -> Some (per_behavior || Cil.is_default_behavior behavior)
++    | Alarmset.True -> Some (true, true)
++    | Alarmset.Unknown ->
++      let active = Cil.is_default_behavior behavior in
++      Some (active, per_behavior || active)
+     | Alarmset.False -> None
+ 
+   (* [eval_and_reduce_p_kind kf b active p_kind ips states build_prop build_env]
+@@ -414,12 +433,13 @@ module Make (Domain: LogicDomain) = struct
+        being evaluated.
+      - [build_env] is used to build the environment evaluation, in particular
+        the pre- and post-states. *)
+-  let eval_and_reduce kf behavior active kind ips states build_prop build_env =
+-    let emit = emit_contract_status kind kf behavior ~active in
++  let eval_and_reduce
++      kf behavior ~active ~reduce kind ips states build_prop build_env =
++    let emit = emit_contract_status kind kf behavior ~active ~reduce in
+     let aux_pred states pred =
+       let pr = Logic_const.pred_of_id_pred pred in
+       let record = pred.ip_content.tp_kind <> Admit in
+-      let reduce = active && pred.ip_content.tp_kind <> Check in
++      let reduce = reduce && pred.ip_content.tp_kind <> Check in
+       let ip = build_prop pred in
+       if ignore_predicate pr then
+         states
+@@ -456,12 +476,13 @@ module Make (Domain: LogicDomain) = struct
+       let check_one_behavior states b =
+         match refine_active ~per_behavior b (is_active b) with
+         | None -> states
+-        | Some active ->
++        | Some (active, reduce) ->
+           let posts = List.filter (fun (x, _) -> x = kind) b.b_post_cond in
+           let posts = List.map snd posts in
+           let build_prop p = Property.ip_of_ensures kf Kglobal b (kind, p) in
+           let states =
+-            eval_and_reduce kf b active k posts states build_prop build_env
++            eval_and_reduce
++              kf b ~active ~reduce k posts states build_prop build_env
+           in
+           let interpret_extension extension state =
+             Domain.interpret_acsl_extension extension (build_env state) state
+@@ -508,14 +529,16 @@ module Make (Domain: LogicDomain) = struct
+       let check_one_behavior states b =
+         match refine_active ~per_behavior b (is_active b) with
+         | None -> process_inactive_behavior kf call_ki b; states
+-        | Some active ->
++        | Some (active, reduce) ->
+           let build_prop assume = Property.ip_of_assumes kf Kglobal b assume in
+           let states =
+-            eval_and_reduce kf b active Assumes b.b_assumes states build_prop build_env
++            eval_and_reduce
++              kf b ~active ~reduce Assumes b.b_assumes states build_prop build_env
+           in
+           let build_prop = ip_from_precondition kf call_ki b in
+           let states =
+-            eval_and_reduce kf b active k b.b_requires states build_prop build_env
++            eval_and_reduce
++              kf b ~active ~reduce k b.b_requires states build_prop build_env
+           in
+           if states = []
+           then process_inactive_postconds kf [b];
+@@ -583,8 +606,13 @@ module Make (Domain: LogicDomain) = struct
+         let eval state =
+           let env = here_env ~pre:initial_state ~here:state in
+           let res = Domain.evaluate_predicate env state p in
++          let status =
++            if in_behavior = `Unknown && res = Alarmset.False
++            then Alarmset.Unknown
++            else res
++          in
+           (* if [record] holds, emit kernel status and print a message *)
+-          if record then emit code_annot res;
++          if record then emit code_annot status;
+           if reduce then reduce_state state res else [state]
+         in
+         List.concat_map eval states
+diff --git a/plugins/eva/src/legacy/eval_op.ml b/plugins/eva/src/legacy/eval_op.ml
+index 85a60384d7..bc4b562cb2 100644
+--- a/plugins/eva/src/legacy/eval_op.ml
++++ b/plugins/eva/src/legacy/eval_op.ml
+@@ -223,10 +223,19 @@ let find_offsm_under validity ival size offsm acc =
+     in
+     List.fold_left find acc list
+   | Tr_offset.Interval (min, max, modu) ->
+-    let process (start, _stop) (v, v_size, v_offset) acc =
+-      if Rel.(is_zero v_offset) && Z.equal v_size size
+-         && Z.is_zero (Z.erem (Z.sub start min) modu)
+-      then add_if_singleton v acc
++    let process (start, stop) (v, v_size, v_offset) acc =
++      if Rel.(is_zero v_offset) && Z.equal v_size size then
++        let lo = Z.max min start in
++        let hi = Z.min max (Z.succ (Z.sub stop size)) in
++        if Z.leq lo hi then
++          let rem = Z.erem (Z.sub lo min) modu in
++          let first_o =
++            if Z.is_zero rem then lo else Z.add lo (Z.sub modu rem)
++          in
++          if Z.leq first_o hi && Z.is_zero (Z.erem (Z.sub first_o start) size)
++          then add_if_singleton v acc
++          else acc
++        else acc
+       else acc
+     in
+     Cvalue.V_Offsetmap.fold_between ~entire:true (min, max) process offsm acc
+diff --git a/plugins/eva/src/legacy/eval_terms.ml b/plugins/eva/src/legacy/eval_terms.ml
+index 75db521fe9..f20ccf0453 100644
+--- a/plugins/eva/src/legacy/eval_terms.ml
++++ b/plugins/eva/src/legacy/eval_terms.ml
+@@ -1617,8 +1617,12 @@ and eval_float_builtin_arity1  ~alarm_mode env name arg =
+    according to [backward_left v1 v2] that reduces [v1] by assuming it is
+    greater than (resp. lower than) [v2]. *)
+ and compute_extremum backward_left r1 r2 =
+-  let r1 = { r1 with eover = backward_left r1.eover r2.eover }
+-  and r2 = { r2 with eover = backward_left r2.eover r1.eover } in
++  let backward v1 v2 =
++    if V.is_bottom v1 || V.is_bottom v2 then V.bottom
++    else backward_left v1 v2
++  in
++  let r1 = { r1 with eover = backward r1.eover r2.eover }
++  and r2 = { r2 with eover = backward r2.eover r1.eover } in
+   join_eval_result r1 r2
+ 
+ (* Evaluates ACSL extended quantifiers \max or \min: computes (an approximation
+@@ -1662,11 +1666,21 @@ and eval_quantifier_extremum backward_left ~min ~max eval_term =
+        the evaluation of [eval_term] for these integers, and we can reduce
+        these evaluations to only keep results greater (or lower, according to
+        [backward_left]) than [r]. *)
+-    let below = eval_ival (Ival.inject_range min (Some (Z.pred b)))
+-    and above = eval_ival (Ival.inject_range (Some (Z.succ e)) max) in
+-    let below = { below with eover = backward_left below.eover r.eover }
+-    and above = { above with eover = backward_left above.eover r.eover } in
+-    join_eval_result r (join_eval_result below above)
++    let join_subrange acc ival =
++      if Ival.is_bottom ival then acc
++      else
++        let sub = eval_ival ival in
++        let eover =
++          if V.is_bottom sub.eover || V.is_bottom r.eover then V.bottom
++          else backward_left sub.eover r.eover
++        in
++        join_eval_result acc { sub with eover }
++    in
++    let below_ival = Ival.inject_range min (Some (Z.pred b)) in
++    let above_ival = Ival.inject_range (Some (Z.succ e)) max in
++    let r = join_subrange r below_ival in
++    let r = join_subrange r above_ival in
++    return r
+   | (b, _), (_, e) ->
+     (* If [min] can be greater than [max], the result is unspecified. *)
+     let r = eval_ival (Ival.inject_range b e) in
+@@ -2718,7 +2732,7 @@ and eval_predicate env pred =
+       end
+     | Pfreeable (BuiltinLabel Here, t) ->
+       let r = eval_term ~alarm_mode env t in
+-      Builtins_malloc.freeable r.eover
++      Builtins_malloc.freeable (env_current_state env) r.eover
+     | Pfresh _ | Pallocable _ | Pfreeable _ -> Unknown
+ 
+   (* Logic predicates. Update the list known_predicates above if you
+diff --git a/plugins/eva/src/legacy/logic_inout.ml b/plugins/eva/src/legacy/logic_inout.ml
+index 00c869ed32..64040879a0 100644
+--- a/plugins/eva/src/legacy/logic_inout.ml
++++ b/plugins/eva/src/legacy/logic_inout.ml
+@@ -141,33 +141,34 @@ let tlval_to_zones context state access tlval =
+ (* --- Verify assigns clauses                                             --- *)
+ (* -------------------------------------------------------------------------- *)
+ 
+-(* Eval: under-approximation of the term.  Note that ACSL states
++(* Eval: under- and over-approximations of the term. Note that ACSL states
+    that assigns clauses are evaluated in the pre-state.
+    We skip [\result]: it is meaningless when evaluating the 'assigns' part,
+    and a special treatment must be done in [from] clauses anyway. *)
+-let eval_assigns_from pre_state it =
++let eval_assigns_from_under_over pre_state it =
+   let term = it.it_content in
+   if Logic_utils.is_result it.it_content then
+-    Memory_zone.bottom
++    Memory_zone.bottom, Memory_zone.bottom
+   else
+     try
+       let eval_env = Eval_terms.env_assigns ~pre:pre_state in
+-      let under, _ =
+-        Eval_terms.eval_tlval_as_zone_under_over
+-          ~alarm_mode:Eval_terms.Ignore Locations.Read eval_env term
+-      in
+-      under
+-    with Eval_terms.LogicEvalError _ -> Memory_zone.bottom
++      Eval_terms.eval_tlval_as_zone_under_over
++        ~alarm_mode:Eval_terms.Ignore Locations.Read eval_env term
++    with Eval_terms.LogicEvalError _ ->
++      Memory_zone.bottom, Memory_zone.top
++
++let eval_assigns_from_under pre_state it =
++  fst (eval_assigns_from_under_over pre_state it)
+ 
+ (** Compute the validity status for [from] in [pre_state], assuming the
+     entire clause is [assigns asgn \from from]. The inferred dependencies
+-    are [found_froms], while [asgn] evaluates to [assigns_zone]. *)
+-let check_from pre_state asgn assigns_zone from found_assigns =
++    are [found_assigns], while [asgn] over-approximates to [assigns_over]. *)
++let check_from pre_state asgn assigns_over from found_assigns =
+   let found_deps =
+     if Logic_utils.is_result asgn.it_content then
+       found_assigns.Assigns.return
+     else
+-      Assigns.Memory.find_precise found_assigns.memory assigns_zone
++      Assigns.Memory.find_precise found_assigns.memory assigns_over
+   in
+   let (indirect_deps,direct_deps) =
+     let filter x = List.mem "indirect" x.it_content.term_name in
+@@ -175,7 +176,7 @@ let check_from pre_state asgn assigns_zone from found_assigns =
+   in
+   (* Under-approximation of the union. *)
+   let link zones = List.fold_left Memory_zone.link Memory_zone.bottom zones in
+-  let eval = eval_assigns_from pre_state in
++  let eval = eval_assigns_from_under pre_state in
+   let stated_indirect_deps = link (List.map eval indirect_deps) in
+   let stated_direct_deps = link (List.map eval direct_deps) in
+   let found_direct_deps = found_deps.Deps.data in
+@@ -244,8 +245,10 @@ let check_fct_assigns kf ab ~pre_state found_froms =
+          let loc = Property.location ip in
+          (* First, check the assigns. *)
+          let assigns = List.map fst assigns_deps in
+-         let assigns_zones = List.map (eval_assigns_from pre_state) assigns in
+-         let assigns_union = link assigns_zones in
++         let assigns_zones =
++           List.map (eval_assigns_from_under_over pre_state) assigns
++         in
++         let assigns_union = link (List.map fst assigns_zones) in
+          let status_txt, vstatus, status =
+            if not (Memory_zone.is_included outputs assigns_union)
+            then (
+@@ -267,12 +270,12 @@ let check_fct_assigns kf ab ~pre_state found_froms =
+          in
+          emit_status ip status;
+          (* Now, checks the individual froms. *)
+-         let check_from ((asgn,deps) as from) assigns_zone =
++         let check_from ((asgn,deps) as from) (_, assigns_over) =
+            match deps with
+            | FromAny -> ()
+            | From deps ->
+              let status_txt, status =
+-               check_from pre_state asgn assigns_zone deps found_froms
++               check_from pre_state asgn assigns_over deps found_froms
+              in
+              let ip = Option.get (Property.ip_of_from kf Kglobal bol from) in
+              let loc = asgn.it_content.term_loc in
+diff --git a/plugins/eva/tests/value/logic_eval_soundness.c b/plugins/eva/tests/value/logic_eval_soundness.c
+new file mode 100644
+index 0000000000..604a7bf52b
+--- /dev/null
++++ b/plugins/eva/tests/value/logic_eval_soundness.c
+@@ -0,0 +1,87 @@
++/* run.config*
++   PLUGIN: @EVA_PLUGINS@ report
++   OPT: @EVA_OPTIONS@ -eva -from-verify-assigns -eva-use-spec f_usespec -then -report
++*/
++
++#include <stdlib.h>
++
++volatile int nondet;
++int a, b, g;
++
++/* 1. check_from must query From at the over-approximated assigns zone. */
++/*@ assigns *p \from \nothing; */
++void f_from(int *p) {
++  *p = g;
++}
++
++/* 2. -eva-use-spec must not emit a hypothesis-free Valid postcondition. */
++/*@ assigns \nothing;
++    ensures g == \old(g); */
++void f_usespec(void) {
++  g++;
++}
++
++/* 3. Per-behavior route must weaken Invalid to Unknown on Unknown assumes. */
++/*@ assigns \result \from x, y;
++    behavior never:
++      assumes x != y;
++      requires x == 5;
++      ensures \result == 1; */
++int f_perbhv(int x, int y);
++
++/* 4. Statement-level for-behavior assertion must weaken Invalid to Unknown
++      when assumes is Unknown. */
++/*@ behavior never:
++      assumes x != y; */
++int f_forannot(int x, int y) {
++  int r = x - y;
++  /*@ for never: assert x == 7; */
++  return r;
++}
++
++/* 5. \freeable must reflect deallocation by free(). */
++/*@ ensures not_freeable: !\freeable(\old(p)); */
++void f_release(int *p) {
++  free(p);
++}
++
++int test_freeable(void) {
++  int *q = malloc(sizeof(int));
++  if (!q) return 0;
++  f_release(q);
++  return 1;
++}
++
++/* 6. \max / \min over exact integer ranges with real bodies must not crash. */
++void test_minmax(void) {
++  /*@ check max_real: \max(0, 19, \lambda integer i; (real)i / 2.0) == 9.5; */
++  /*@ check min_real: \min(0, 19, \lambda integer i; (real)i / 2.0) == 0.0; */
++}
++
++/* 7. Eval_op.find_offsm_under must reject truncated bindings on Interval. */
++int ia[16] = {7, 7};
++
++void test_subset(void) {
++  ((unsigned char *)ia)[6] = 1;
++  /*@ check sub_false: \subset(ia[0], ia[1 .. 9]); */
++  /*@ check sub_true: \subset(ia[0], ia[0 .. 9]); */
++}
++
++int main(void) {
++  g = nondet;
++  int *p = nondet ? &a : &b;
++  f_from(p);
++
++  g = 0;
++  f_usespec();
++
++  int x = nondet % 2;
++  int y = x;
++  (void)f_perbhv(x, y);
++  (void)f_forannot(x, y);
++
++  int r3 = test_freeable();
++  test_minmax();
++  test_subset();
++  return r3;
++}
+diff --git a/plugins/eva/tests/value/oracle/assigns_from.0.res.oracle b/plugins/eva/tests/value/oracle/assigns_from.0.res.oracle
+index 1f419b387f..91cf1b5a00 100644
+--- a/plugins/eva/tests/value/oracle/assigns_from.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/assigns_from.0.res.oracle
+@@ -196,6 +196,8 @@
+ [from] Done for function main8
+ [eva:alarm] assigns_from.i:130: Warning: 
+   function main8: assigns got status unknown.
++[eva:alarm] assigns_from.i:130: Warning: 
++  function main8: \from ... part in assign clause got status unknown (cannot validate direct dependencies).
+ [eva:progress] Done for function main8
+ [eva:progress] 
+   computing for function main9 <- main.
+diff --git a/plugins/eva/tests/value/oracle/behaviors1.0.res.oracle b/plugins/eva/tests/value/oracle/behaviors1.0.res.oracle
+index fcbb200aa3..3d740542a2 100644
+--- a/plugins/eva/tests/value/oracle/behaviors1.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/behaviors1.0.res.oracle
+@@ -405,7 +405,7 @@
+ [eva:alarm] behaviors1.i:507: Warning: 
+   function f3: precondition got status unknown.
+ [eva:alarm] behaviors1.i:507: Warning: 
+-  function f3, behavior b1: precondition got status invalid.
++  function f3, behavior b1: precondition got status unknown.
+ [eva:progress] Done for function f3
+ [eva:progress] Recording results for test_small1
+ [eva:progress] Done for function test_small1
+@@ -422,7 +422,7 @@
+ [eva:alarm] behaviors1.i:522: Warning: 
+   function f4: precondition got status unknown.
+ [eva:alarm] behaviors1.i:522: Warning: 
+-  function f4, behavior b1: precondition x ≡ 0 got status invalid.
++  function f4, behavior b1: precondition x ≡ 0 got status unknown.
+ [eva:progress] behaviors1.i:522: 
+   function f4, behavior b1: no state left, precondition x ≢ 1 got status valid.
+ [eva] behaviors1.i:522: 
+diff --git a/plugins/eva/tests/value/oracle/logic_eval_soundness.0.res.oracle b/plugins/eva/tests/value/oracle/logic_eval_soundness.0.res.oracle
+new file mode 100644
+index 0000000000..7d831645ab
+--- /dev/null
++++ b/plugins/eva/tests/value/oracle/logic_eval_soundness.0.res.oracle
+@@ -0,0 +1,440 @@
++[kernel] Parsing logic_eval_soundness.c (with preprocessing)
++[eva] Analyzing a complete application starting at main
++[eva:progress] Computing initial state
++[eva:progress] Initial state computed
++[eva:initial-state] Values of globals at initialization
++  nondet ∈ [--..--]
++  a ∈ {0}
++  b ∈ {0}
++  g ∈ {0}
++  ia[0..1] ∈ {7}
++    [2..15] ∈ {0}
++[eva:progress] 
++  computing for function f_from <- main.
++  Called from logic_eval_soundness.c:73.
++[eva:progress] Recording results for f_from
++[from] Computing for function f_from
++[from] Done for function f_from
++[eva:alarm] logic_eval_soundness.c:12: Warning: 
++  function f_from: assigns got status unknown.
++[eva:alarm] logic_eval_soundness.c:12: Warning: 
++  function f_from: \from ... part in assign clause got status unknown (cannot validate direct and indirect dependencies).
++[eva:progress] Done for function f_from
++[eva:progress] 
++  computing for function f_usespec <- main.
++  Called from logic_eval_soundness.c:76.
++[eva] using specification for function f_usespec
++[eva:progress] Done for function f_usespec
++[eva:progress] 
++  computing for function f_perbhv <- main.
++  Called from logic_eval_soundness.c:80.
++[eva] using specification for function f_perbhv
++[eva:alarm] logic_eval_soundness.c:80: Warning: 
++  function f_perbhv, behavior never: precondition got status unknown.
++[eva:progress] Done for function f_perbhv
++[eva:progress] 
++  computing for function f_forannot <- main.
++  Called from logic_eval_soundness.c:81.
++[eva:alarm] logic_eval_soundness.c:38: Warning: assertion got status unknown.
++[eva:progress] Recording results for f_forannot
++[from] Computing for function f_forannot
++[from] Done for function f_forannot
++[eva:progress] Done for function f_forannot
++[eva:progress] 
++  computing for function test_freeable <- main.
++  Called from logic_eval_soundness.c:83.
++[eva:progress] logic_eval_soundness.c:49: Call to builtin malloc
++[eva:malloc:new] logic_eval_soundness.c:49: 
++  allocating variable __malloc_test_freeable_l49
++[eva:progress] 
++  computing for function f_release <- test_freeable <- main.
++  Called from logic_eval_soundness.c:51.
++[eva:progress] logic_eval_soundness.c:45: Call to builtin free
++[eva:progress] logic_eval_soundness.c:45: 
++  function free: precondition 'freeable' got status valid.
++[eva:progress] logic_eval_soundness.c:43: 
++  function f_release: postcondition 'not_freeable' got status valid.
++[eva:progress] Recording results for f_release
++[from] Computing for function f_release
++[from] Done for function f_release
++[eva:progress] Done for function f_release
++[eva:progress] Recording results for test_freeable
++[from] Computing for function test_freeable
++[from] Done for function test_freeable
++[eva:progress] Done for function test_freeable
++[eva:progress] 
++  computing for function test_minmax <- main.
++  Called from logic_eval_soundness.c:84.
++[eva:progress] logic_eval_soundness.c:57: check 'max_real' got status valid.
++[eva:progress] logic_eval_soundness.c:58: check 'min_real' got status valid.
++[eva:progress] Recording results for test_minmax
++[from] Computing for function test_minmax
++[from] Done for function test_minmax
++[eva:progress] Done for function test_minmax
++[eva:progress] 
++  computing for function test_subset <- main.
++  Called from logic_eval_soundness.c:85.
++[eva:alarm] logic_eval_soundness.c:66: Warning: 
++  check 'sub_false' got status invalid.
++[eva:progress] logic_eval_soundness.c:67: check 'sub_true' got status valid.
++[eva:progress] Recording results for test_subset
++[from] Computing for function test_subset
++[from] Done for function test_subset
++[eva:progress] Done for function test_subset
++[eva:progress] Recording results for main
++[from] Computing for function main
++[from] Done for function main
++[eva:progress] Done for function main
++[eva] ====== VALUES COMPUTED ======
++[eva:final-states] Values at end of function f_forannot:
++  r ∈ {-2; -1; 0; 1; 2}
++[eva:final-states] Values at end of function f_from:
++  a ∈ [--..--]
++  b ∈ [--..--]
++[eva:final-states] Values at end of function f_release:
++  p ∈ ESCAPINGADDR
++  q ∈ ESCAPINGADDR
++[eva:final-states] Values at end of function test_freeable:
++  __fc_heap_status ∈ [--..--]
++  errno ∈ [--..--]
++  q ∈ {0} or ESCAPINGADDR
++  __retres ∈ {0; 1}
++[eva:final-states] Values at end of function test_minmax:
++  
++[eva:final-states] Values at end of function test_subset:
++  ia{[0]; [1][bits 0 to 15]#} ∈ {7} repeated %32, bits 0 to 47 
++    [1][bits 16 to 23] ∈ {1}
++    [1][bits 24 to 31]# ∈ {7}%32, bits 24 to 31 
++    [2..15] ∈ {0}
++[eva:final-states] Values at end of function main:
++  __fc_heap_status ∈ [--..--]
++  errno ∈ [--..--]
++  a ∈ [--..--]
++  b ∈ [--..--]
++  g ∈ {0}
++  ia{[0]; [1][bits 0 to 15]#} ∈ {7} repeated %32, bits 0 to 47 
++    [1][bits 16 to 23] ∈ {1}
++    [1][bits 24 to 31]# ∈ {7}%32, bits 24 to 31 
++    [2..15] ∈ {0}
++  p ∈ {{ &a ; &b }}
++  x ∈ {-1; 0; 1}
++  y ∈ {-1; 0; 1}
++  r3 ∈ {0; 1}
++[from] ====== DISPLAYING CALLWISE DEPENDENCIES ======
++[from] call to free at logic_eval_soundness.c:45 (by f_release):
++  p FROM \nothing
++  p FROM \nothing
++  q FROM \nothing
++[from] call to malloc at logic_eval_soundness.c:49 (by test_freeable):
++  __fc_heap_status FROM __fc_heap_status; size (and SELF)
++  errno FROM __fc_heap_status; size
++  \result FROM __fc_heap_status; size
++[from] call to f_release at logic_eval_soundness.c:51 (by test_freeable):
++  p FROM \nothing
++  q FROM \nothing
++[from] call to f_from at logic_eval_soundness.c:73 (by main):
++  a FROM g; p (and SELF)
++  b FROM g; p (and SELF)
++[from] call to f_usespec at logic_eval_soundness.c:76 (by main):
++  NO EFFECTS
++[from] call to f_perbhv at logic_eval_soundness.c:80 (by main):
++  \result FROM x; y
++[from] call to f_forannot at logic_eval_soundness.c:81 (by main):
++  \result FROM x; y
++[from] call to test_freeable at logic_eval_soundness.c:83 (by main):
++  __fc_heap_status FROM __fc_heap_status (and SELF)
++  errno FROM __fc_heap_status
++  p FROM __fc_heap_status (and SELF)
++  \result FROM __fc_heap_status
++[from] call to test_minmax at logic_eval_soundness.c:84 (by main):
++  NO EFFECTS
++[from] call to test_subset at logic_eval_soundness.c:85 (by main):
++  ia[1][bits 16 to 23] FROM \nothing
++[from] entry point:
++  __fc_heap_status FROM __fc_heap_status (and SELF)
++  errno FROM __fc_heap_status
++  p FROM __fc_heap_status (and SELF)
++  a FROM nondet (and SELF)
++  b FROM nondet (and SELF)
++  g FROM \nothing
++  ia[1][bits 16 to 23] FROM \nothing
++  \result FROM __fc_heap_status
++[from] ====== END OF CALLWISE DEPENDENCIES ======
++[report] Computing properties status...
++--------------------------------------------------------------------------------
++--- Global Properties
++--------------------------------------------------------------------------------
++
++[  Valid  ] Axiomatic 'MemChr'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'MemCmp'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'MemSet'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'StrChr'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'StrCmp'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'StrLen'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'StrNCmp'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'StrTo'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'WMemChr'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'WcsChr'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'WcsCmp'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'WcsLen'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'WcsNCmp'
++            by Frama-C kernel.
++[  Valid  ] Axiomatic 'dynamic_allocation'
++            by Frama-C kernel.
++[ Extern  ] Axiom 'StrToIntRes'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'WcsToIntRes'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memchr_def'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memcmp_strlen_left'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memcmp_strlen_right'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memcmp_strlen_shift_left'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memcmp_strlen_shift_right'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memcmp_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'memset_def'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'never_allocable'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strchr_def'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strcmp_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_at_null'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_before_null'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_create'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_create_shift'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_neg'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_not_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_pos_or_null'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_shift'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_sup'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strlen_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'strncmp_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcschr_def'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcscmp_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_at_null'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_before_null'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_create'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_create_shift'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_neg'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_not_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_pos_or_null'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_shift'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_sup'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcslen_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wcsncmp_zero'
++            Unverifiable but considered Valid.
++[ Extern  ] Axiom 'wmemchr_def'
++            Unverifiable but considered Valid.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'malloc'
++--------------------------------------------------------------------------------
++
++[ Extern  ] Post-condition for 'allocation' 'allocation'
++            Unverifiable but considered Valid.
++[ Extern  ] Post-condition for 'allocation' 'alignment'
++            Unverifiable but considered Valid.
++[ Extern  ] Post-condition for 'allocation' 'errno_same'
++            Unverifiable but considered Valid.
++[ Extern  ] Post-condition for 'no_allocation' 'null_result'
++            Unverifiable but considered Valid.
++[ Extern  ] Post-condition for 'no_allocation' 'errno_set'
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns for 'allocation' ("FRAMAC_SHARE/libc/stdlib.h", line 611)
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns ("FRAMAC_SHARE/libc/stdlib.h", line 607)
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns for 'no_allocation' nothing
++            Unverifiable but considered Valid.
++[ Extern  ] Froms for 'allocation' ("FRAMAC_SHARE/libc/stdlib.h", line 611)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms for 'allocation' ("FRAMAC_SHARE/libc/stdlib.h", line 612)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms ("FRAMAC_SHARE/libc/stdlib.h", line 607)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms ("FRAMAC_SHARE/libc/stdlib.h", line 608)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms ("FRAMAC_SHARE/libc/stdlib.h", line 608)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms for 'no_allocation' ("FRAMAC_SHARE/libc/stdlib.h", line 619)
++            Unverifiable but considered Valid.
++[  Valid  ] Behavior 'allocation'
++            by Frama-C kernel.
++[  Valid  ] Default behavior
++            by Frama-C kernel.
++[  Valid  ] Behavior 'no_allocation'
++            by Frama-C kernel.
++[ Extern  ] Frees/Allocates nothing/("FRAMAC_SHARE/libc/stdlib.h", line 606) 
++            Unverifiable but considered Valid.
++[ Extern  ] Frees/Allocates for 'no_allocation' nothing/nothing 
++            Unverifiable but considered Valid.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'free'
++--------------------------------------------------------------------------------
++
++[  Valid  ] Pre-condition 'freeable'
++            by Call Preconditions.
++[ Extern  ] Post-condition for 'deallocation' 'freed'
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns for 'deallocation' ("FRAMAC_SHARE/libc/stdlib.h", line 632)
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns ("FRAMAC_SHARE/libc/stdlib.h", line 629)
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns for 'no_deallocation' nothing
++            Unverifiable but considered Valid.
++[ Extern  ] Froms for 'deallocation' ("FRAMAC_SHARE/libc/stdlib.h", line 632)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms ("FRAMAC_SHARE/libc/stdlib.h", line 629)
++            Unverifiable but considered Valid.
++[  Valid  ] Behavior 'deallocation'
++            by Frama-C kernel.
++[  Valid  ] Default behavior
++            by Frama-C kernel.
++[  Valid  ] Behavior 'no_deallocation'
++            by Frama-C kernel.
++[ Extern  ] Frees/Allocates ("FRAMAC_SHARE/libc/stdlib.h", line 628)/nothing 
++            Unverifiable but considered Valid.
++[ Extern  ] Frees/Allocates for 'no_deallocation' nothing/nothing 
++            Unverifiable but considered Valid.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f_from'
++--------------------------------------------------------------------------------
++
++[    -    ] Assigns ("logic_eval_soundness.c", line 12)
++            tried with Eva.
++[    -    ] Froms ("logic_eval_soundness.c", line 12)
++            tried with Eva.
++[    -    ] Default behavior
++            tried with Frama-C kernel.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f_usespec'
++--------------------------------------------------------------------------------
++
++[    -    ] Post-condition ("logic_eval_soundness.c", line 19)
++            tried with Eva.
++[    -    ] Default behavior
++            tried with Frama-C kernel.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f_perbhv'
++--------------------------------------------------------------------------------
++
++[    -    ] Pre-condition for 'never' ("logic_eval_soundness.c", line 28)
++            tried with Call Preconditions.
++[ Extern  ] Post-condition for 'never' ("logic_eval_soundness.c", line 29)
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns nothing
++            Unverifiable but considered Valid.
++[ Extern  ] Assigns for 'never' nothing
++            Unverifiable but considered Valid.
++[ Extern  ] Froms ("logic_eval_soundness.c", line 25)
++            Unverifiable but considered Valid.
++[ Extern  ] Froms for 'never' ("logic_eval_soundness.c", line 25)
++            Unverifiable but considered Valid.
++[  Valid  ] Default behavior
++            by Frama-C kernel.
++[  Valid  ] Behavior 'never'
++            by Frama-C kernel.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f_forannot'
++--------------------------------------------------------------------------------
++
++[    -    ] Assertion for 'never' ("logic_eval_soundness.c", line 38)
++            tried with Eva.
++[  Valid  ] Behavior 'never'
++            by Frama-C kernel.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'f_release'
++--------------------------------------------------------------------------------
++
++[  Valid  ] Post-condition 'not_freeable'
++            by Eva.
++[  Valid  ] Default behavior
++            by Frama-C kernel.
++[  Valid  ] Instance of 'Pre-condition 'freeable'' at call 'free' ("logic_eval_soundness.c", line 45)
++
++            by Eva.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'test_minmax'
++--------------------------------------------------------------------------------
++
++[  Valid  ] Check 'max_real' ("logic_eval_soundness.c", line 57)
++            by Eva.
++[  Valid  ] Check 'min_real' ("logic_eval_soundness.c", line 58)
++            by Eva.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'test_subset'
++--------------------------------------------------------------------------------
++
++[  Alarm  ] Check 'sub_false' ("logic_eval_soundness.c", line 66)
++            By Eva, with pending:
++             - Unreachable program point ("logic_eval_soundness.c", line 66)
++[  Valid  ] Check 'sub_true' ("logic_eval_soundness.c", line 67)
++            by Eva.
++
++--------------------------------------------------------------------------------
++--- Properties of Function 'main'
++--------------------------------------------------------------------------------
++
++[    -    ] Instance of 'Pre-condition for 'never' ("logic_eval_soundness.c", line 28)' at call 'f_perbhv' ("logic_eval_soundness.c", line 80)
++
++            tried with Eva.
++
++--------------------------------------------------------------------------------
++--- Status Report Summary
++--------------------------------------------------------------------------------
++    30 Completely validated
++    66 Considered valid
++     8 To be validated
++     1 Alarm emitted
++   105 Total
++--------------------------------------------------------------------------------
+diff --git a/plugins/eva/tests/value/oracle/postcond_leaf.0.res.oracle b/plugins/eva/tests/value/oracle/postcond_leaf.0.res.oracle
+index 719c74f780..b06d2600e6 100644
+--- a/plugins/eva/tests/value/oracle/postcond_leaf.0.res.oracle
++++ b/plugins/eva/tests/value/oracle/postcond_leaf.0.res.oracle
+@@ -32,7 +32,7 @@
+ [eva:alarm] postcond_leaf.c:69: Warning: 
+   function h1: postcondition got status invalid.
+ [eva:alarm] postcond_leaf.c:78: Warning: 
+-  function h2, behavior b: postcondition got status invalid. (Behavior may be inactive, no reduction performed.)
++  function h2, behavior b: postcondition got status unknown. (Behavior may be inactive, no reduction performed.)
+ [eva:alarm] postcond_leaf.c:85: Warning: 
+   function h3: postcondition got status unknown.
+ [eva:alarm] postcond_leaf.c:92: Warning: 
+@@ -156,13 +156,10 @@
+ --- Properties of Function 'h2'
+ --------------------------------------------------------------------------------
+ 
+-[  Alarm  ] Post-condition for 'b' ("postcond_leaf.c", line 78)
+-            By Eva, with pending:
+-             - Unreachable h2
+-[  Alarm  ] Behavior 'b'
+-            By Frama-C kernel, with pending:
+-             - Assigns for 'b' nothing
+-             - Unreachable h2
++[    -    ] Post-condition for 'b' ("postcond_leaf.c", line 78)
++            tried with Eva.
++[    -    ] Behavior 'b'
++            tried with Frama-C kernel.
+ 
+ --------------------------------------------------------------------------------
+ --- Properties of Function 'h3'
+@@ -205,7 +202,7 @@
+ --------------------------------------------------------------------------------
+      5 Completely validated
+     15 Considered valid
+-     6 To be validated
+-    10 Alarms emitted
++     8 To be validated
++     8 Alarms emitted
+     36 Total
+ --------------------------------------------------------------------------------
+diff --git a/tests/spec/oracle/behavior_assert.0.res.oracle b/tests/spec/oracle/behavior_assert.0.res.oracle
+index 16a712e0d8..cb3d188c40 100644
+--- a/tests/spec/oracle/behavior_assert.0.res.oracle
++++ b/tests/spec/oracle/behavior_assert.0.res.oracle
+@@ -9,7 +9,7 @@
+ [eva:progress] 
+   computing for function f <- main.
+   Called from behavior_assert.c:90.
+-[eva:alarm] behavior_assert.c:14: Warning: assertion got status invalid.
++[eva:alarm] behavior_assert.c:14: Warning: assertion got status unknown.
+ [eva:progress] behavior_assert.c:16: assertion got status valid.
+ [eva:progress] Recording results for f
+ [eva:progress] Done for function f
+@@ -49,7 +49,7 @@
+   computing for function k <- main.
+   Called from behavior_assert.c:93.
+ [eva:progress] behavior_assert.c:85: assertion got status valid.
+-[eva:alarm] behavior_assert.c:86: Warning: assertion got status invalid.
++[eva:alarm] behavior_assert.c:86: Warning: assertion got status unknown.
+ [eva:progress] Recording results for k
+ [eva:progress] Done for function k
+ [eva:progress] Recording results for main
+-- 
+2.47.3
+
