@@ -31,6 +31,66 @@
   "mr": 114,
   "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/114"
  },
+ "185": {
+  "mr": 115,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/115"
+ },
+ "186": {
+  "mr": 116,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/116"
+ },
+ "187": {
+  "mr": 117,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/117"
+ },
+ "188": {
+  "mr": 118,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/118"
+ },
+ "189": {
+  "mr": 119,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/119"
+ },
+ "190": {
+  "mr": 120,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/120"
+ },
+ "191": {
+  "mr": 121,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/121"
+ },
+ "192": {
+  "mr": 122,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/122"
+ },
+ "193": {
+  "mr": 123,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/123"
+ },
+ "194": {
+  "mr": 124,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/124"
+ },
+ "195": {
+  "mr": 125,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/125"
+ },
+ "196": {
+  "mr": 126,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/126"
+ },
+ "197": {
+  "mr": 127,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/127"
+ },
+ "198": {
+  "mr": 128,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/128"
+ },
+ "199": {
+  "mr": 129,
+  "mr_url": "https://git.frama-c.com/pub/frama-c/-/merge_requests/129"
+ },
  "28": {
   "issue": 2817,
   "issue_url": "https://git.frama-c.com/pub/frama-c/-/work_items/2817",

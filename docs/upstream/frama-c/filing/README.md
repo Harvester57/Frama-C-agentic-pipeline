@@ -251,9 +251,9 @@ initializers), and `182` (`Hcexprs` signed-zero hash-consing via OCaml float `=`
 
 185 to 200 (16 Tier 1 RTE, Kernel/CIL, WP/Qed, and Eva packages drafted and validated on
 2026-12-08 offline against `master` `438c6df4c2`, consolidating 65 unique defects from `Rte_core`,
-`Cil_core`, `WpQed_core`, `EvaInfra_core`, `LogicEvalExt_core`, and `Equality_core` GH `#198`,
-**not filed**; `185`–`199` have validated single-commit patches and MR texts with `#<issue>`
-placeholders and unticked checkboxes, while `200` remains issue-only): `185` (RTE `float_to_int` missing on typedefs/enums and `Alarms` real-arithmetic
+`Cil_core`, `WpQed_core`, `EvaInfra_core`, `LogicEvalExt_core`, and `Equality_core` GH `#198`;
+`185`–`199` were opened as self-contained single-commit MRs `!115`–`!129` linked to `#2836` with no
+duplicate issues and checkboxes unticked, while `200` remains issue-only and **not filed**): `185` (RTE `float_to_int` missing on typedefs/enums and `Alarms` real-arithmetic
 float sum), `186` (RTE GNU zero-length array upper bound, `INT_MAX << 0` false guaranteed RTE, and
 `Z.Overflow` crash on constant shift counts >= 2^62), `187` (`Cil.constFold` UB wrapping, absorbing
 rules dropping UB operands, `int64->float` double rounding, and `-keep-logical-operators` folding),

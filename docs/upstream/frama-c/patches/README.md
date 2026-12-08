@@ -563,7 +563,7 @@ each passing `./dev/check-files.sh -p HEAD~1`:
   `plugins/eva/tests/value`, `plugins/eva/tests/builtins`, `-c symblocs`, and all 3 installed
   reproducers).
 
-**`185-*` through `199-*` (2026-12-08, not filed; Tier 1 RTE, Kernel/CIL, WP/Qed, and Eva findings)**
+**`185-*` through `199-*` (2026-12-08, opened as `!115`–`!129` linked to `#2836`; Tier 1 RTE, Kernel/CIL, WP/Qed, and Eva findings)**
 are fifteen clean single-commit `git format-patch` commits on upstream `master`
 `438c6df4c2ad8f2de022cf866ed56a30e685117a`, authored and committed with
 `Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>`, with zero file-mode changes,
