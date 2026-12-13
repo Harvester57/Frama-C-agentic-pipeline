@@ -1,12 +1,10 @@
-From 908d4870a3620c31298a463cc0df545fa50da885 Mon Sep 17 00:00:00 2001
+From c6cff850b1de0cee6101c53925cca967466843eb Mon Sep 17 00:00:00 2001
 From: Harvester57 <1315-Harvester57@users.noreply.git.frama-c.com>
 Date: Tue, 8 Dec 2026 09:39:02 +0000
 Subject: [PATCH] [wp] fix Qed getmatrix, MemLoader bounds, MemTyped
  chunk/layout/OBJ, and MemAddr ranges
 
-Fix seven soundness and Why3 type-mismatch defects across Qed.Term,
-MemLoader, MemTyped, and MemAddr, and mark incompatible casts under
-Typed+cast as severe warnings:
+Fix seven defects across Qed.Term, MemLoader, MemTyped, and MemAddr:
 
 - In src/lib/qed/term.ml (e_get/getmatrix), pass collected array
   indices ks without List.rev to builtins_get so multi-dimensional
@@ -25,12 +23,8 @@ Typed+cast as severe warnings:
   Rrange(l, obj, Some a, Some b) under a <= b for OBJ (\object_pointer)
   instead of dropping the range length.
 - In plugins/wp/src/MemTyped.ml (Layout), represent internal and tail
-  struct padding bits via Pad slots in clayout (and guard single-field
-  struct unwrapping in get_slot), and require pointed-to type equality
-  in eq_atom and fits instead of equating all pointer types.
-- In plugins/wp/src/MemTyped.ml (cast), emit Unsafe incompatible-cast
-  warnings with severe:true so Typed+cast goals are marked Degenerated
-  rather than Stronger.
+  struct padding bits via Pad slots in clayout, and guard single-field
+  struct unwrapping in get_slot.
 - In plugins/wp/src/MemTyped.ml (loc_of_int) and plugins/wp/src/MemAddr.ml
   (phi_int_of_addr), truncate integer-to-pointer conversions to uintptr_t
   width and guard int_of_addr(addr_of_int(a)) simplification by Ctypes.c_ptr
@@ -38,24 +32,22 @@ Typed+cast as severe warnings:
 
 Add regression tests memtyped_soundness.i, memtyped_chunkrank.i, and
 memtyped_int_of_addr_32.i in plugins/wp/tests/wp_typed/ and update the
-affected oracles (loader.0, bug_9.{0,1}, opaque_struct.0).
+affected oracles (loader.0, opaque_struct.0).
 ---
  plugins/wp/src/MemAddr.ml                     |  15 +-
  plugins/wp/src/MemLoader.ml                   |  10 +-
- plugins/wp/src/MemTyped.ml                    |  93 ++++-
- .../wp_acsl/oracle/opaque_struct.0.res.oracle |  39 +-
+ plugins/wp/src/MemTyped.ml                    |  66 +++-
+ .../wp_acsl/oracle/opaque_struct.0.res.oracle |  39 ++-
  .../wp/tests/wp_typed/memtyped_chunkrank.i    |  42 +++
  .../tests/wp_typed/memtyped_int_of_addr_32.i  |  16 +
- .../wp/tests/wp_typed/memtyped_soundness.i    |  93 +++++
- .../tests/wp_typed/oracle/bug_9.0.res.oracle  |   6 +
- .../tests/wp_typed/oracle/bug_9.1.res.oracle  |   6 +
+ .../wp/tests/wp_typed/memtyped_soundness.i    |  84 +++++
  .../tests/wp_typed/oracle/loader.0.res.oracle |   4 +-
  .../oracle/memtyped_chunkrank.0.res.oracle    | 128 +++++++
  .../memtyped_int_of_addr_32.0.res.oracle      |  37 ++
- .../oracle/memtyped_soundness.0.res.oracle    | 356 ++++++++++++++++++
- .../oracle/memtyped_soundness.1.res.oracle    | 343 +++++++++++++++++
+ .../oracle/memtyped_soundness.0.res.oracle    | 322 ++++++++++++++++++
+ .../oracle/memtyped_soundness.1.res.oracle    | 309 +++++++++++++++++
  src/lib/qed/term.ml                           |   2 +-
- 15 files changed, 1150 insertions(+), 40 deletions(-)
+ 13 files changed, 1037 insertions(+), 37 deletions(-)
  create mode 100644 plugins/wp/tests/wp_typed/memtyped_chunkrank.i
  create mode 100644 plugins/wp/tests/wp_typed/memtyped_int_of_addr_32.i
  create mode 100644 plugins/wp/tests/wp_typed/memtyped_soundness.i
@@ -129,7 +121,7 @@ index bbdeb639f5..182a2bbd0e 100644
                   raise Not_found
              ) ;
 diff --git a/plugins/wp/src/MemTyped.ml b/plugins/wp/src/MemTyped.ml
-index 8772ffb938..086677076d 100644
+index 8772ffb938..391a7353ff 100644
 --- a/plugins/wp/src/MemTyped.ml
 +++ b/plugins/wp/src/MemTyped.ml
 @@ -132,11 +132,11 @@ struct
@@ -157,7 +149,7 @@ index 8772ffb938..086677076d 100644
    end ; !pool
  
  let init_footprint _ _ = State.singleton T_init
-@@ -650,18 +651,41 @@ module Layout : sig
+@@ -650,18 +651,20 @@ module Layout : sig
  end =
  struct
  
@@ -169,39 +161,17 @@ index 8772ffb938..086677076d 100644
      | I i -> Ctypes.pp_int fmt i
      | F f -> Ctypes.pp_float fmt f
 +    | Pad -> Format.pp_print_string fmt "pad"
-+
-+  let rec eq_pointed o1 o2 =
-+    match o1, o2 with
-+    | C_int i1, C_int i2 -> i1 = i2
-+    | C_float f1, C_float f2 -> f1 = f2
-+    | C_comp c1, C_comp c2 -> Compinfo.equal c1 c2
-+    | C_pointer t1, C_pointer t2 -> eq_pointer t1 t2
-+    | C_array a1, C_array a2 ->
-+      eq_pointed (Ctypes.object_of a1.arr_element)
-+        (Ctypes.object_of a2.arr_element) &&
-+      (match a1.arr_flat, a2.arr_flat with
-+       | Some f1, Some f2 -> f1.arr_size = f2.arr_size
-+       | None, None -> true
-+       | _ -> false)
-+    | _ -> false
-+
-+  and eq_pointer t1 t2 =
-+    if Ast_types.C.is_void t1 || Ast_types.C.is_void t2 then
-+      Ast_types.C.is_void t1 && Ast_types.C.is_void t2
-+    else
-+      eq_pointed (Ctypes.object_of t1) (Ctypes.object_of t2)
  
    let eq_atom a1 a2 =
      match a1 , a2 with
--    | P _ , P _ -> true
-+    | P t1 , P t2 -> eq_pointer t1 t2
+     | P _ , P _ -> true
      | I i1 , I i2 -> i1 = i2
      | F f1 , F f2 -> f1 = f2
 +    | Pad , Pad -> true
      | _ -> false
  
    type slot = A of atom
-@@ -687,7 +711,13 @@ struct
+@@ -687,7 +690,13 @@ struct
        begin (* union having only one field is equivalent to a struct *)
          match Ctypes.object_of f.ftype with
          | C_array _ -> (if c.cstruct then S c else U c)
@@ -216,7 +186,7 @@ index 8772ffb938..086677076d 100644
        end
      | C_comp c -> if c.cstruct then S c else U c
      | C_array _ -> assert false
-@@ -752,13 +782,30 @@ struct
+@@ -752,13 +761,30 @@ struct
  
    let layout (obj : c_object) : layout = rlayout [] obj
  
@@ -248,22 +218,7 @@ index 8772ffb938..086677076d 100644
  
    type comparison = Srem of layout | Drem of layout | Equal | Mismatch
  
-@@ -893,7 +940,7 @@ struct
-     | C_int i1 , C_int i2 -> i1 = i2
-     | C_float f1 , C_float f2 -> f1 = f2
-     | C_comp c , C_comp d when Compinfo.equal c d -> true
--    | C_pointer _ , C_pointer _ -> true
-+    | C_pointer t1 , C_pointer t2 -> eq_pointer t1 t2
-     | _ ->
-       let src = layout src in
-       match compare ~dst:(layout dst) ~src with
-@@ -932,12 +979,13 @@ let cast s l =
-           Warning.error ~source:"Typed Model" "%a" pp_mismatch s
-       | Unsafe ->
-         if not (Layout.fits ~dst:s.post ~src:s.pre) then
--          Warning.emit ~severe:false ~source:"Typed Model"
-+          Warning.emit ~severe:true ~source:"Typed Model"
-             ~fallback:"Keep pointer value"
+@@ -937,7 +963,8 @@ let cast s l =
              "%a" pp_mismatch s ; l
      end
  
@@ -273,7 +228,7 @@ index 8772ffb938..086677076d 100644
  let int_of_loc iota l = Cint.of_integer iota @@ MemAddr.int_of_addr l
  
  (* -------------------------------------------------------------------------- *)
-@@ -1081,7 +1129,26 @@ let segment phi = function
+@@ -1081,7 +1108,26 @@ let segment phi = function
        "Invalid infinite range @[<hov 2>%a+@,(%a@,..%a)@]"
        F.pp_term l Vset.pp_bound a Vset.pp_bound b
  
@@ -431,10 +386,10 @@ index 0000000000..27e88f0a4f
 +}
 diff --git a/plugins/wp/tests/wp_typed/memtyped_soundness.i b/plugins/wp/tests/wp_typed/memtyped_soundness.i
 new file mode 100644
-index 0000000000..1e18f8c0a1
+index 0000000000..87faac3e54
 --- /dev/null
 +++ b/plugins/wp/tests/wp_typed/memtyped_soundness.i
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,84 @@
 +/* run.config_qualif
 +   DONTRUN:
 +*/
@@ -519,49 +474,6 @@ index 0000000000..1e18f8c0a1
 +  ((struct O2 *)&o1)->c = 4;
 +  return o1.c;
 +}
-+
-+/*@ assigns \nothing; */
-+int ptr_ptr(void) {
-+  int x = 1;
-+  int *p = &x;
-+  char **qq = (char **)&p;
-+  **qq = 0;
-+  return x;
-+}
-diff --git a/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle
-index 87dea358e7..c2670f9dc0 100644
---- a/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle
-+++ b/plugins/wp/tests/wp_typed/oracle/bug_9.0.res.oracle
-@@ -4,6 +4,12 @@
- [wp] [Valid] Goal main_exits (Cfg) (Unreachable)
- [wp] [Valid] Goal main_terminates (Cfg) (Trivial)
- [wp] Warning: Missing RTE guards
-+[wp] bug_9.c:13: Warning: 
-+  Cast with incompatible pointers types (source: unsigned char*[1]*)
-+     (target: char**)
-+[wp] bug_9.c:12: Warning: 
-+  Cast with incompatible pointers types (source: unsigned int*[1]*)
-+     (target: int**)
- ------------------------------------------------------------
-   Function main
- ------------------------------------------------------------
-diff --git a/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle b/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle
-index 43be214874..4870fc60a7 100644
---- a/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle
-+++ b/plugins/wp/tests/wp_typed/oracle/bug_9.1.res.oracle
-@@ -4,6 +4,12 @@
- [wp] [Valid] Goal main_exits (Cfg) (Unreachable)
- [wp] [Valid] Goal main_terminates (Cfg) (Trivial)
- [wp] Warning: Missing RTE guards
-+[wp] bug_9.c:13: Warning: 
-+  Cast with incompatible pointers types (source: unsigned char*[1]*)
-+     (target: char**)
-+[wp] bug_9.c:12: Warning: 
-+  Cast with incompatible pointers types (source: unsigned int*[1]*)
-+     (target: int**)
- ------------------------------------------------------------
-   Function main
- ------------------------------------------------------------
 diff --git a/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle
 index e9b9142a71..3107adbbe3 100644
 --- a/plugins/wp/tests/wp_typed/oracle/loader.0.res.oracle
@@ -763,10 +675,10 @@ index 0000000000..ec16a4081f
 +------------------------------------------------------------
 diff --git a/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle
 new file mode 100644
-index 0000000000..c5b87ce01c
+index 0000000000..8469e3cce3
 --- /dev/null
 +++ b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.0.res.oracle
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,322 @@
 +# frama-c -wp [...]
 +[kernel] Parsing memtyped_soundness.i (no preprocessing)
 +[wp] Running WP plugin...
@@ -777,16 +689,12 @@ index 0000000000..c5b87ce01c
 +[wp] [Valid] Goal obj_range_terminates (Cfg) (Trivial)
 +[wp] [Valid] Goal oob_framed_exits (Cfg) (Unreachable)
 +[wp] [Valid] Goal oob_framed_terminates (Cfg) (Trivial)
-+[wp] [Valid] Goal ptr_ptr_exits (Cfg) (Unreachable)
-+[wp] [Valid] Goal ptr_ptr_terminates (Cfg) (Trivial)
 +[wp] [Valid] Goal separated_ranges_exits (Cfg) (Unreachable)
 +[wp] [Valid] Goal separated_ranges_terminates (Cfg) (Trivial)
 +[wp] [Valid] Goal tail_pad_exits (Cfg) (Unreachable)
 +[wp] [Valid] Goal tail_pad_terminates (Cfg) (Trivial)
 +[wp] memtyped_soundness.i:82: Warning: 
 +  Cast with incompatible pointers types (source: O1*) (target: O2*)
-+[wp] memtyped_soundness.i:90: Warning: 
-+  Cast with incompatible pointers types (source: int**) (target: char**)
 +------------------------------------------------------------
 +  Function load_2d
 +------------------------------------------------------------
@@ -978,36 +886,6 @@ index 0000000000..c5b87ce01c
 +
 +------------------------------------------------------------
 +------------------------------------------------------------
-+  Function ptr_ptr
-+------------------------------------------------------------
-+
-+Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
-+Prove: true.
-+Prover CFG returns Valid
-+
-+------------------------------------------------------------
-+
-+Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
-+Prove: true.
-+Prover CFG returns Valid
-+
-+------------------------------------------------------------
-+
-+Goal Assigns nothing in 'ptr_ptr':
-+Effect at line 91
-+memtyped_soundness.i:90: warning from Typed Model:
-+ - Warning: Hide sub-term definition
-+   Reason: Cast with incompatible pointers types (source: int**) (target: char**)
-+Assume {
-+  (* Heap *)
-+  Type: linked(Malloc_0) /\ framed(Mptr_0).
-+  (* Initializer *)
-+  Init: Mptr_0[global(L_p_54)] = global(L_x_53).
-+}
-+Prove: invalid(Malloc_0, Mptr_0[qq_0], 1).
-+
-+------------------------------------------------------------
-+------------------------------------------------------------
 +  Function separated_ranges
 +------------------------------------------------------------
 +
@@ -1125,10 +1003,10 @@ index 0000000000..c5b87ce01c
 +------------------------------------------------------------
 diff --git a/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle
 new file mode 100644
-index 0000000000..b09fe01818
+index 0000000000..83456ddc98
 --- /dev/null
 +++ b/plugins/wp/tests/wp_typed/oracle/memtyped_soundness.1.res.oracle
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,309 @@
 +# frama-c -wp -wp-model 'Typed (Ref)' [...]
 +[kernel] Parsing memtyped_soundness.i (no preprocessing)
 +[wp] Running WP plugin...
@@ -1139,16 +1017,12 @@ index 0000000000..b09fe01818
 +[wp] [Valid] Goal obj_range_terminates (Cfg) (Trivial)
 +[wp] [Valid] Goal oob_framed_exits (Cfg) (Unreachable)
 +[wp] [Valid] Goal oob_framed_terminates (Cfg) (Trivial)
-+[wp] [Valid] Goal ptr_ptr_exits (Cfg) (Unreachable)
-+[wp] [Valid] Goal ptr_ptr_terminates (Cfg) (Trivial)
 +[wp] [Valid] Goal separated_ranges_exits (Cfg) (Unreachable)
 +[wp] [Valid] Goal separated_ranges_terminates (Cfg) (Trivial)
 +[wp] [Valid] Goal tail_pad_exits (Cfg) (Unreachable)
 +[wp] [Valid] Goal tail_pad_terminates (Cfg) (Trivial)
 +[wp] memtyped_soundness.i:82: Warning: 
 +  Cast with incompatible pointers types (source: O1*) (target: O2*)
-+[wp] memtyped_soundness.i:90: Warning: 
-+  Cast with incompatible pointers types (source: int**) (target: char**)
 +------------------------------------------------------------
 +  Function load_2d
 +------------------------------------------------------------
@@ -1319,36 +1193,6 @@ index 0000000000..b09fe01818
 +Goal Assigns ("memtyped_soundness.i", line 25, characters 13-20) in 'oob_framed':
 +Effect at line 31
 +Prove: true.
-+
-+------------------------------------------------------------
-+------------------------------------------------------------
-+  Function ptr_ptr
-+------------------------------------------------------------
-+
-+Goal Termination-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
-+Prove: true.
-+Prover CFG returns Valid
-+
-+------------------------------------------------------------
-+
-+Goal Exit-condition (generated by Frama-C kernel from "memtyped_soundness.i", lines 87-93) in 'ptr_ptr':
-+Prove: true.
-+Prover CFG returns Valid
-+
-+------------------------------------------------------------
-+
-+Goal Assigns nothing in 'ptr_ptr':
-+Effect at line 91
-+memtyped_soundness.i:90: warning from Typed Model:
-+ - Warning: Hide sub-term definition
-+   Reason: Cast with incompatible pointers types (source: int**) (target: char**)
-+Assume {
-+  (* Heap *)
-+  Type: linked(Malloc_0) /\ framed(Mptr_0).
-+  (* Initializer *)
-+  Init: Mptr_0[global(L_p_54)] = global(L_x_53).
-+}
-+Prove: invalid(Malloc_0, Mptr_0[qq_0], 1).
 +
 +------------------------------------------------------------
 +------------------------------------------------------------

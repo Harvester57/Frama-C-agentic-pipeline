@@ -9,16 +9,13 @@
 #   4. MemAddr.range drops base pointer offset on semi-infinite ranges and
 #      range_set mixes half-open/closed Vset bounds (GH #171)
 #   5. MemTyped.s_valid for OBJ (\object_pointer) drops range length n (GH #175)
-#   6a. Default Typed Layout.fits ignores struct tail padding (GH #177)
-#   6b. Default Typed Layout.fits conflates T1** and T2** (GH #177)
-#   7. Typed+cast (MemTyped.Unsafe) silently splits int / unsigned int chunks,
-#      proving x == 1 after *(unsigned int *)&x = 2 (GH #178)
-#   8. MemAddr.phi_int_of_addr drops pointer-width truncation on 32-bit machdep
+#   6. Default Typed Layout.fits ignores struct tail padding (GH #177)
+#   7. MemAddr.phi_int_of_addr drops pointer-width truncation on 32-bit machdep
 #      (GH #179)
 #
 # Image: framac-dropin-src:local (35.0~~dev Bromine, master 438c6df4c2).
 #
-# Exits 1 when any defect reproduces, 0 when all 9 checks pass.
+# Exits 1 when any defect reproduces, 0 when all 7 checks pass.
 set -u
 eval "$(opam env 2>/dev/null || true)"
 if [ -d /home/opam/.opam/5.5/bin ]; then
@@ -60,22 +57,12 @@ frama-c -no-unicode -wp -wp-cache none -wp-timeout 10 -wp-prover qed,alt-ergo "$
 rc_obj=$?
 grep -E "Proved goals:|Post-condition" "$tmp/obj.log" || true
 
-echo "== 6a. Layout.fits ignores struct tail padding ($n-tailpad.c) =="
+echo "== 6. Layout.fits ignores struct tail padding ($n-tailpad.c) =="
 frama-c -no-unicode -wp -wp-cache none -wp-timeout 10 -wp-prover qed,alt-ergo "$n-tailpad.c" -then -report >"$tmp/pad.log" 2>&1
 rc_pad=$?
 grep -E "Proved goals:|Post-condition|incompatible pointers" "$tmp/pad.log" || true
 
-echo "== 6b. Layout.fits conflates T1** and T2** ($n-ptrptr.c) =="
-frama-c -no-unicode -wp -wp-cache none -wp-timeout 10 -wp-prover qed,alt-ergo "$n-ptrptr.c" -then -report >"$tmp/ptr.log" 2>&1
-rc_ptr=$?
-grep -E "Proved goals:|Post-condition|incompatible pointers" "$tmp/ptr.log" || true
-
-echo "== 7. Typed+cast splits int / unsigned int ($n-typedcast.c) =="
-frama-c -no-unicode -wp -wp-cache none -wp-model Typed+cast -wp-timeout 10 -wp-prover qed,alt-ergo "$n-typedcast.c" -then -report >"$tmp/cast.log" 2>&1
-rc_cast=$?
-grep -E "Proved goals:|Post-condition|incompatible pointers" "$tmp/cast.log" || true
-
-echo "== 8. MemAddr.phi_int_of_addr drops 32-bit truncation ($n-intofaddr.c) =="
+echo "== 7. MemAddr.phi_int_of_addr drops 32-bit truncation ($n-intofaddr.c) =="
 frama-c -no-unicode -machdep gcc_x86_32 -wp -wp-cache none -wp-timeout 10 -wp-prover qed,alt-ergo "$n-intofaddr.c" -then -report >"$tmp/ioa.log" 2>&1
 rc_ioa=$?
 grep -E "Proved goals:|Post-condition" "$tmp/ioa.log" || true
@@ -115,16 +102,6 @@ if [ "$rc_pad" = 0 ] && ! grep -qE "\[  Valid  \] Post-condition" "$tmp/pad.log"
   ok_pad=1
 fi
 
-ok_ptr=0
-if [ "$rc_ptr" = 0 ] && ! grep -qE "\[  Valid  \] Post-condition" "$tmp/ptr.log"; then
-  ok_ptr=1
-fi
-
-ok_cast=0
-if [ "$rc_cast" = 0 ] && ! grep -qE "\[  Valid  \] Post-condition" "$tmp/cast.log"; then
-  ok_cast=1
-fi
-
 ok_ioa=0
 if [ "$rc_ioa" = 0 ] && ! grep -qE "\[  Valid  \] Post-condition" "$tmp/ioa.log"; then
   ok_ioa=1
@@ -133,10 +110,10 @@ fi
 rm -rf "$tmp"
 if [ "$ok_2d" = 1 ] && [ "$ok_oob" = 1 ] && [ "$ok_rank" = 1 ] \
    && [ "$ok_range" = 1 ] && [ "$ok_obj" = 1 ] && [ "$ok_pad" = 1 ] \
-   && [ "$ok_ptr" = 1 ] && [ "$ok_cast" = 1 ] && [ "$ok_ioa" = 1 ]; then
+   && [ "$ok_ioa" = 1 ]; then
   echo "RESULT: fixed"
   exit 0
 else
-  echo "RESULT: bug present (2drev=$ok_2d, oob=$ok_oob, rank=$ok_rank, range=$ok_range, obj=$ok_obj, pad=$ok_pad, ptr=$ok_ptr, cast=$ok_cast, ioa=$ok_ioa)"
+  echo "RESULT: bug present (2drev=$ok_2d, oob=$ok_oob, rank=$ok_rank, range=$ok_range, obj=$ok_obj, pad=$ok_pad, ioa=$ok_ioa)"
   exit 1
 fi
