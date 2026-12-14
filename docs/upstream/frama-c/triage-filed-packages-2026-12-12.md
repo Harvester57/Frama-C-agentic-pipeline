@@ -67,6 +67,8 @@ Third go-ahead of the same day, applied and read back: `soundness` removed from 
 
 Fourth go-ahead, 2026-12-14, applied and read back: the seven commits of `main` up to this triage's third go-ahead pushed to `origin`; note 316609 edited in place, its sentence on titles now naming the !122 retitle and why (the `builtin_pow` item is an under-specified definition, not a false statement).
 
+Owner's decisions of 2026-12-14, after the fourth go-ahead, recorded and not yet applied: #209 (`__attribute__((packed))`) keeps the class `soundness_outside_iso_c` that the case table computes, as #195 does, since packed structures are a GNU extension and not ISO C; its `soundness` label is removed when Batch 4b or the ledger's labels are applied. !119 is unchanged: it already describes the GNU packed layout.
+
 Earlier open points, before that go-ahead: the titles of !122 and !123, which still use "soundness" (!122 for `builtin_pow`, which is under-specified rather than false), and !62, whose description says "Related to #2832" rather than #2836.
 
 1. **#376 belongs to package 51 (!84), not 261.** On stock, the `-scf` printed program prints `eq = 0` where the source prints `eq = 1` (CP-2) and writes `inf`, which does not compile (CP-3). With package 51's patch applied and rebuilt on the same tree, it writes `0.3333333333333333` and `(1.0 / 0.0)` and both programs print the same. Proposed: label #376 `upstream-filed` again with a status line linking !84. This reverses the Batch 1 relabel, which rested on the mapping to 261.
@@ -348,7 +350,7 @@ AGENTS.md Section 1 says no severity is assigned by hand until the defect ledger
 | #206 | 190 union | cli | default | rejects-valid-code | (none) | |
 | #207 | 190 vla | cli | default | rejects-valid-code | (none) | |
 | #208 | 190 lnot | cli | default | rejects-valid-code | (none) | |
-| #209 | 189 packed | cli | default | soundness | keep | |
+| #209 | 189 packed | cli | default | soundness_outside_iso_c | drop (at 4b) | owner's ruling: GNU extension, as #195 |
 | #210 | 187 logic | cli | non-default | soundness | keep | |
 | #211 | not run here | none | api-only | unset | hold (O6) | the issue says API level, no C reproducer; relink to !72 |
 | #229 | 201 | cli | default | unset | hold (O1) | close: fixed upstream |
